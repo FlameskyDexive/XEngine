@@ -178,25 +178,35 @@ public readonly ref struct VirtualGeometryClusterCut
     public Enumerator Ranges(bool separateClusters, VirtualGeometryClusterFilter? filter)
         => new(_levels, _active, separateClusters, filter, _first);
 
+    /// <summary>Coalesce neighboring visible clusters only while their displayed
+    /// depth stays equal. A group may contain both terminal and simplified
+    /// clusters, so grouping by level alone changes the inspection image.</summary>
+    public Enumerator RangesByDepth(VirtualGeometryClusterFilter? filter = null)
+        => new(_levels, _active, false, filter, _first, true);
+
     public readonly record struct Range(Level Level, int FirstCluster, int ClusterCount, int FirstIndex, int IndexCount);
 
     public ref struct Enumerator
     {
         private readonly Level[] _levels;
         private readonly ReadOnlySpan<byte> _active;
-        private readonly bool _separate;
+        private readonly bool _separate, _byDepth;
         private readonly VirtualGeometryClusterFilter? _filter;
         private int _group, _cluster, _offset;
         public Range Current { get; private set; }
-        internal Enumerator(Level[] levels, ReadOnlySpan<byte> active, bool separate, VirtualGeometryClusterFilter? filter, int first)
+        internal Enumerator(Level[] levels, ReadOnlySpan<byte> active, bool separate, VirtualGeometryClusterFilter? filter, int first, bool byDepth = false)
         {
             _group = first;
             _levels = levels;
             _active = active;
             _separate = separate;
+            _byDepth = byDepth;
             _filter = filter;
         }
         public readonly Enumerator GetEnumerator() => this;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private readonly int Depth(int child) => child < 0 ? 0 : _levels[child].Depth + 1;
 
         public bool MoveNext()
         {
@@ -217,7 +227,8 @@ public readonly ref struct VirtualGeometryClusterCut
                         if ((child >= 0 && _active[child] == 1) || (_filter != null && !_filter.Visible(in cluster)))
                             break;
                         count += indices;
-                    } while (!_separate && _cluster < level.Clusters.Length);
+                    } while (!_separate && _cluster < level.Clusters.Length &&
+                        (!_byDepth || Depth(level.Refines[start]) == Depth(level.Refines[_cluster])));
                     if (count == 0) continue;
                     // A hidden cluster consumed while finding the end of a run
                     // advances the next start, but is never part of this span.

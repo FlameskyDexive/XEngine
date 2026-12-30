@@ -220,6 +220,22 @@ for (int m = 0; m < dag.Meshes.Length; m++)
                     split += range.IndexCount;
                 }
                 Require(split == expected, "Inspection disagrees with the lit cut");
+                var singles = cut.Ranges(true);
+                foreach (var range in cut.RangesByDepth())
+                {
+                    int depth = part.ClusterDepth(range.Level, range.FirstCluster);
+                    int next = range.FirstIndex;
+                    for (int i = 0; i < range.ClusterCount; i++)
+                    {
+                        Require(singles.MoveNext(), "Extra depth range");
+                        var one = singles.Current;
+                        Require(one.Level == range.Level && one.FirstIndex == next && one.FirstCluster == range.FirstCluster + i &&
+                            part.ClusterDepth(one.Level, one.FirstCluster) == depth, "Depth inspection changed cluster attributes");
+                        next += one.IndexCount;
+                    }
+                    Require(next == range.FirstIndex + range.IndexCount, "Invalid depth span");
+                }
+                Require(!singles.MoveNext(), "Depth inspection lost a range");
                 if (partial) mixed++;
                 sweeps++;
             }
@@ -424,12 +440,13 @@ static void CheckFilter(Batch source)
                 visible++;
                 expected.Add(range.FirstIndex);
             }
-            for (int split = 0; split < 2; split++)
+            for (int split = 0; split < 3; split++)
             {
                 filtered.Clear();
-                foreach (var range in cut.Ranges(split != 0, filter))
+                var ranges = split == 2 ? cut.RangesByDepth(filter) : cut.Ranges(split != 0, filter);
+                foreach (var range in ranges)
                 {
-                    Require(split == 0 || range.ClusterCount == 1, "Merged inspection span");
+                    Require(split != 1 || range.ClusterCount == 1, "Merged inspection span");
                     int first = range.FirstIndex;
                     for (int n=0; n<range.ClusterCount; n++)
                     {
