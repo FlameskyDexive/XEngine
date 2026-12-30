@@ -4,6 +4,22 @@ XEngine selects mesh clusters for rasterization and traces a separate, view-inde
 mesh for indirect diffuse light. A building behind the camera can still occlude a ray.
 The two paths share the same source asset and instance transforms.
 
+## Import a static environment
+
+1. Select the source model in the Project panel and enable **Virtual Geometry**
+   in the model inspector. Start with 128 triangles per cluster. Apply and
+   reimport. A generated static mesh with usable data gets a
+   `VirtualGeometryRenderer` with the source materials. Skinned meshes keep
+   their existing path. Inspect the generated prefab before placing it.
+2. In the scene's **Environment** panel enable **Surface Cache** global
+   illumination. Set the quality, cache size, and number of updates per frame.
+   Use the indirect-light view to inspect the result. Save the scene to
+   persist those settings. Light bounce is configured per scene.
+3. Build for the intended device and deploy its whole content directory.
+   Include `Content/WorldPages` in storage, in HTTP hosting and in any update
+   manifests. Loading the entry scene only exercises the permanent detail
+   level. Test near views, rapid travel and the return trip as well.
+
 ## Configure a runtime mesh
 
 Enable **Virtual Geometry** in the mesh importer and assign the mesh to
@@ -35,16 +51,55 @@ transient. The caller owns the runtime hierarchy and disposes it once after all
 instances have finished using it. Imported data follows the asset manager's lifetime.
 Runtime baking is synchronous and can stall a frame on a large scan.
 
+## Streaming and platform budgets
+
+The player builder separates detail from serialized virtual geometry assets
+at least 256 KiB on desktop or 128 KiB on handheld devices. A mesh needs finer
+clusters beyond its root and ray proxy levels. Those two levels stay available
+through camera cuts and failed reads. The builder groups finer clusters into
+pages targeting 256 KiB and 96 KiB respectively. The streaming path selects
+complete cuts on the CPU, reuses GPU slots and draws a resident ancestor while
+a requested child is unavailable.
+
+The same build checks for RGBA8 color or linear textures used exclusively by
+eligible model materials. A raw texture of at least 512 KiB starts with a
+preview up to 256 pixels on the longest side on desktop, or 128 on handheld
+devices. A material requests detail based on projected coverage. Reads deliver
+strips of an image and swaps happen at complete resolution levels. Compressed
+and independently referenced textures keep their original loading path.
+Individual UV tiles cannot be evicted independently.
+
+For a custom instanced scene, `VirtualGeometryBatchData.FromAsset` and
+`WorldTextureAtlas.FromAsset` accept a `TextAsset` containing an `XVBATCH1`
+mesh batch or `XWATLAS1` atlas. A content compiler supplies those formats and
+the application-specific placement metadata. Use `BeginSelection` and
+`PublishSelection` to keep the current draw valid while selecting a replacement.
+`RecordView` and `Prefetch` can prioritize an upcoming viewpoint. The editor
+caches desktop and handheld artifacts separately. It reads their directory
+and requests pages on demand while preserving the original text asset bytes.
+Building reuses matching artifacts and exports separate binary pages.
+Ordinary static models use the importer workflow above without a custom batch.
+
+Each camera exposes `WorldBudget`. Its governor uses available device limits,
+reported memory and frame intervals. A zero memory reading means unknown.
+Desktop browsers use the desktop quality target. On handheld devices pressure
+can reduce the GI update quota, relax geometric error and reduce render scale.
+Pressure clears gradually after frame times recover. Both device classes
+respect actual storage and upload limits. Compare missing groups and sets
+with `BudgetLimitedGroups` and `BudgetLimitedSets` when diagnosing a soft
+image. Budget-limited resources can remain at preview quality even after all
+pending reads have finished.
+
 ## Cost and limits
 
-- A zero cluster limit shares one full vertex buffer. With compute and indexed indirect
+- For fully resident assets a zero cluster limit shares one full vertex buffer. With compute and indexed indirect
   drawing, Vulkan, D3D11, D3D12 and WebGPU can count visible clusters, calculate
   submesh offsets and write the selected indices on the GPU. Set `UseGpuCulling = false`
   for CPU selection. Metal and WebGL2 currently use the CPU selector.
 - Positive limits use CPU selection with per-instance GPU pages. The selector reserves
   space for every root and relaxes the pixel threshold until a complete cut fits.
-  Only changed vertex pages are uploaded. The full baked asset stays in CPU memory.
-  This covers GPU residency, with no disk or network streaming or software rasterizer.
+  Only changed vertex pages are uploaded. For unpaged assets the full baked
+  hierarchy stays in CPU memory. All paths use hardware rasterization.
 - Each material's GI proxy uses a complete LOD targeting 512 triangles. A stalled
   simplification can exceed this target. Moving instances reuse mesh acceleration
   structures. Each pending hardware build owns its transforms and mesh references.
@@ -65,14 +120,23 @@ dotnet run --file Tools/validate_world_render.cs
 dotnet run --file Tools/validate_world_render.cs -- Vulkan
 dotnet run --file Tools/validate_world_render.cs -- WebGPU
 dotnet run --file Tools/validate_webgpu_compute.cs
+dotnet run --file Tools/validate_world_rendering.cs
+dotnet run --file Tools/validate_world_import.cs
+dotnet run --file Tools/validate_world_budget.cs
+dotnet run --file Tools/validate_world_streaming.cs
+dotnet run --file Tools/validate_geometry_streaming.cs
+dotnet run --file Tools/validate_texture_streaming.cs
+dotnet run --file Tools/validate_batch_streaming.cs
+dotnet run --file Tools/validate_atlas_streaming.cs
+dotnet run --file Tools/validate_world_preview.cs
 ```
 
 The first command exercises CPU hierarchy traversal, page limits, GI ray hits,
 camera travel and history. The GPU runs compare selected indices, read page vertices
 and measure color bleeding beside a red wall. On inline ray tracing hardware the
 test also records two pending top-level builds with different transforms. Optional
-`.bytes` arguments after the backend exercise ET.Game scan fixtures such as
-`Stone0.bytes` and `Crag0.bytes` with a bounded simplification time.
+`.bytes` arguments after the backend exercise scan fixtures with a bounded
+simplification time.
 
 The desktop WebGPU test uses wgpu-native. Browser, Android and mini-game releases
 need a separate run on their target host. Check shader compilation, frame output,
