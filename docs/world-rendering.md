@@ -70,7 +70,7 @@ and independently referenced textures keep their original loading path.
 Individual UV tiles cannot be evicted independently.
 
 For a custom instanced scene, `VirtualGeometryBatchData.FromAsset` and
-`WorldTextureAtlas.FromAsset` accept a `TextAsset` containing an `XVBATCH1`
+`WorldTextureAtlas.FromAsset` accept a `TextAsset` containing an `XVBATCH1` or `XVBATCH2`
 mesh batch or `XWATLAS1` atlas. A content compiler supplies those formats and
 the application-specific placement metadata. Use `BeginSelection` and
 `PublishSelection` to keep the current draw valid while selecting a replacement.
@@ -103,6 +103,46 @@ respect actual storage and upload limits. Compare missing groups and sets
 with `BudgetLimitedGroups` and `BudgetLimitedSets` when diagnosing a soft
 image. Budget-limited resources can remain at preview quality even after all
 pending reads have finished.
+
+## Regional detail for instanced batches
+
+Start with an XVBATCH1 file containing the source triangles for every
+material range. The editor build API `BatchGeometryHierarchyBuilder.Build`
+writes XVBATCH2. It shares the source vertices, builds connected refinement
+groups across meshlets and protects borders at material splits. The optional
+resident error controls the coarsest fallback in model space. Use the same
+hierarchy for every device. Page sizes and working sets can vary independently.
+
+Build the offline helper once on a little-endian host with CMake and a C++17
+compiler. CMake fetches the pinned meshoptimizer archive. For offline builds
+pass `-DFETCHCONTENT_SOURCE_DIR_MESHOPTIMIZER=/absolute/path/to/meshoptimizer-1.3`.
+The native helper and its dependencies are only used during cooking.
+
+```sh
+cmake -S Tools/VirtualGeometry -B out/clusters -DCMAKE_BUILD_TYPE=Release
+cmake --build out/clusters --config Release
+dotnet run --file Tools/bake_batch_hierarchy.cs -- source.bytes scene.bytes out/clusters/xengine-clusters
+dotnet run --file Tools/validate_cluster_hierarchy.cs -- source.bytes scene.bytes
+```
+
+With Visual Studio generators use `out/clusters/Release/xengine-clusters.exe`.
+The verifier compares source coverage and winding and exercises partial residency.
+
+For each visible instance construct a `VirtualGeometryProjection` using its
+transform, world-space camera position, the near plane and the target pixel
+error. For perspective views use `2 * tan(verticalFovRadians / 2) / renderHeight`
+as the units per pixel at unit depth. Keep one byte per group per instance
+and view for hysteresis. Between selection and publication, construct a
+`VirtualGeometryClusterCut` for each part with this history and the batch
+stream. Consume `cut.Ranges()` before reusing the span. Pass `true` to
+inspect individual clusters. The selector requests finer groups in parallel
+and retains every coarser representation until all contributors are active
+and its replacement is resident. A group can also contain terminal clusters.
+
+This path uses CPU selection and GPU indexed draws. An error threshold and
+hysteresis reduce visible changes. Missing pages, extreme magnification or
+a tight memory budget can still expose a transition. For a legacy XVBATCH1
+asset, `HasHierarchy` is false and a separate legacy selector is required.
 
 ## Cost and limits
 

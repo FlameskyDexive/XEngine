@@ -138,6 +138,8 @@ public sealed class VirtualGeometryBatchStream : IDisposable
         int rootV = data.Vertices.Length, rootI = data.Indices.Length;
         int maxWidth = Graphics.BackendDevice?.Capabilities.MaxTextureSize ?? 0;
         int limitV = textureStorage ? (int)Math.Min(1L << 23, (long)maxWidth * MapWidth / 2) : 1 << 23;
+        if (rootV > (1 << 23) || rootI > (1 << 25))
+            throw new InvalidDataException("Pack the authoring hierarchy into streaming pages before GPU upload.");
         if (textureStorage && (maxWidth < MapWidth || rootV > limitV))
             throw new InvalidDataException("The permanent mesh cut exceeds this device's vertex texture limit");
         int stride = textureStorage ? 32 : 16;
@@ -205,10 +207,28 @@ public sealed class VirtualGeometryBatchStream : IDisposable
 
     public void BeginSelection() => Array.Clear(_pending);
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal bool RequestGroup(Level level, int priority)
+    {
+        if (level.Page == null) return true;
+        ref var request = ref _pending[level.Group];
+        // Coarse dependencies precede their fine descendants under pressure.
+        int rank = Math.Clamp(priority, 1, 1048575) + Math.Min(level.Depth, 1022) * 1048576;
+        request.Priority = Math.Max(request.Priority, rank);
+        return level.Ready && (_admitted == null || _admitted[level.Group]);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void PinGroup(Level level)
+    {
+        if (level.Group >= 0) _pending[level.Group].Drawn = true;
+    }
+
     /// <summary>Request a preferred cut and return a usable cut immediately. Higher
     /// priority wins. All instances and reflection views share one residency decision.</summary>
     public int ResolveLevel(Part part, int preferred, int priority)
     {
+        if (part.HasHierarchy) throw new InvalidOperationException("Use VirtualGeometryClusterCut for hierarchical batches.");
         var level = part.Levels[preferred];
         if (level.Page == null) return preferred;
         ref var request = ref _pending[level.Group];

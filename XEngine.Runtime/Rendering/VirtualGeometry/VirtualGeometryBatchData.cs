@@ -14,12 +14,21 @@ using XEngine.Vector;
 
 namespace XEngine.Runtime.Rendering.VirtualGeometry;
 
-/// <summary>Static indexed meshes for an instanced batch. XVBATCH1 is an interchange
-/// format with optional application data after the geometry. Cooked assets keep the
-/// coarsest level and cluster bounds available independently of detail residency.</summary>
+/// <summary>Static indexed meshes with optional application data. XVBATCH1 reads
+/// discrete cuts, XVBATCH2 reads hierarchies of independently refinable regions.
+/// Cooked assets keep a complete root and all bounds available while pages stream.</summary>
 public sealed class VirtualGeometryBatchData
 {
     public static ReadOnlySpan<byte> Signature => "XVBATCH1"u8;
+    public static ReadOnlySpan<byte> HierarchySignature => "XVBATCH2"u8;
+    public static bool IsSource(ReadOnlySpan<byte> bytes)
+        => bytes.StartsWith(Signature) || bytes.StartsWith(HierarchySignature);
+
+    /// <summary>In v2, a level is a connected refinement group. Groups are
+    /// child-first and the last group holds the complete resident frontier.</summary>
+    public bool HasHierarchy { get; }
+    public int RefinementCount { get; private set; }
+    public long SourceTriangleCount { get; private set; }
     public static ReadOnlySpan<byte> PagedSignature => "XVBCOOK1"u8;
     private const int MaxVertices = 1 << 23;
     private const int MaxIndices = 1 << 25;
@@ -47,6 +56,12 @@ public sealed class VirtualGeometryBatchData
         public int Count { get; internal init; }
         public int ClusterBase { get; internal init; }
         public float Error { get; internal init; }
+        public Float3 Center { get; internal init; }
+        public float Radius { get; internal init; }
+        public int Depth { get; internal init; }
+        /// <summary>Child group replacing each cluster. A negative entry is source geometry.</summary>
+        public int[] Refines { get; internal set; } = [];
+        internal int[] Parents = [];
         public Cluster[] Clusters { get; internal init; } = [];
     }
 
@@ -55,6 +70,18 @@ public sealed class VirtualGeometryBatchData
         public int Slot { get; internal init; }
         public int VertexCount { get; internal init; }
         public Level[] Levels { get; internal init; } = [];
+        /// <summary>Total indices at full fidelity, including terminal clusters in internal groups.</summary>
+        public int SourceIndexCount { get; internal set; }
+
+        /// <summary>Depth above the source represented by a single displayed cluster.</summary>
+        public int ClusterDepth(Level group, int cluster)
+        {
+            if (group.Refines.Length == 0) return group.Depth;
+            int child = group.Refines[cluster];
+            return child < 0 ? 0 : Levels[child].Depth + 1;
+        }
+
+        public bool HasHierarchy => Levels.Length > 0 && Levels[^1].Refines.Length != 0;
     }
 
     public sealed class Mesh
@@ -121,9 +148,13 @@ public sealed class VirtualGeometryBatchData
         }
 
         using var reader = new BinaryReader(Open(data));
-        if (!reader.ReadBytes(8).AsSpan().SequenceEqual(Signature)) throw Invalid();
-        Vertices = new Vertex[Count(reader, MaxVertices, 1)];
-        Indices = new uint[Count(reader, MaxIndices, 3)];
+        var format = reader.ReadBytes(8);
+        if (!IsSource(format)) throw Invalid();
+        HasHierarchy = format.AsSpan().SequenceEqual(HierarchySignature);
+        Vertices = new Vertex[Count(reader, cooked ? MaxVertices : MaxVertices * 4, 1)];
+        // The authoring DAG can exceed a single GPU binding. Cooked root
+        // indices and individual page allocations still obey the device cap.
+        Indices = new uint[Count(reader, cooked ? MaxIndices : MaxIndices * 4, 3)];
         Meshes = new Mesh[Count(reader, 65536, 1)];
         if (cooked)
         {
@@ -185,19 +216,22 @@ public sealed class VirtualGeometryBatchData
             var part = mesh.Parts[j] = new Part
             {
                 Slot = Count(r, 65535), VertexCount = Count(r, 65536, 1),
-                Levels = new Level[Count(r, 16, 1)]
+                Levels = new Level[Count(r, HasHierarchy ? 65536 : 16, 1)]
             };
             if (Archive == null)
             {
                 if (part.VertexCount > Vertices.Length - vertex) throw Invalid();
                 r.BaseStream.ReadExactly(MemoryMarshal.AsBytes(Vertices.AsSpan(vertex, part.VertexCount)));
             }
-            foreach (ref var level in part.Levels.AsSpan())
+            for (int node = 0; node < part.Levels.Length; node++)
             {
-                level = new Level
+                var level = part.Levels[node] = new Level
                 {
                     Count = Count(r, MaxIndices, 3), ClusterBase = ClusterCount,
                     Clusters = new Cluster[Count(r, 1 << 20, 1)], Error = r.ReadSingle(),
+                    Center = HasHierarchy ? Vector(r) : default,
+                    Radius = HasHierarchy ? r.ReadSingle() : 0,
+                    Depth = HasHierarchy ? Count(r, 1024) : node,
                     VertexOffset = vertex, IndexOffset = index
                 };
                 if (level.Count % 3 != 0 || !float.IsFinite(level.Error) || level.Error < 0) throw Invalid();
@@ -206,11 +240,39 @@ public sealed class VirtualGeometryBatchData
                 int total = 0;
                 foreach (ref readonly var c in level.Clusters.AsSpan())
                 {
-                    if (c.Count <= 0 || c.Count > 3 * VirtualGeometryBatch.ClusterTriangles ||
+                    if (!float.IsFinite(c.Center.X + c.Center.Y + c.Center.Z) ||
+                        c.Count <= 0 || c.Count > 3 * VirtualGeometryBatch.ClusterTriangles ||
                         c.Count % 3f != 0 || !float.IsFinite(c.Radius) || c.Radius < 0) throw Invalid();
                     total = checked(total + (int)c.Count);
                 }
                 if (total != level.Count) throw Invalid();
+                if (HasHierarchy)
+                {
+                    if (!float.IsFinite(level.Center.X + level.Center.Y + level.Center.Z) ||
+                        !float.IsFinite(level.Radius) || level.Radius < 0) throw Invalid();
+                    level.Refines = new int[level.Clusters.Length];
+                    r.BaseStream.ReadExactly(MemoryMarshal.AsBytes(level.Refines.AsSpan()));
+                    for (int k = 0; k < level.Refines.Length; k++)
+                    {
+                        int child = level.Refines[k];
+                        if (child == -1)
+                        {
+                            part.SourceIndexCount = checked(part.SourceIndexCount + (int)level.Clusters[k].Count);
+                            continue;
+                        }
+                        // Topological ordering rules out cycles. A region can
+                        // be split across several coarser groups. A child can
+                        // only replace all its incoming edges together.
+                        if ((uint)child >= (uint)node || part.Levels[child].Error > level.Error) throw Invalid();
+                        ref int[] parents = ref part.Levels[child].Parents;
+                        if (parents.Length == 0 || parents[^1] != node)
+                        {
+                            Array.Resize(ref parents, parents.Length + 1);
+                            parents[^1] = node;
+                        }
+                    }
+                }
+                else if (node == 0) part.SourceIndexCount = level.Count;
                 if (Archive != null)
                 {
                     level.Group = r.ReadInt32();
@@ -237,7 +299,15 @@ public sealed class VirtualGeometryBatchData
                 foreach (uint id in ids) if (id >= part.VertexCount) throw Invalid();
                 index += level.Count;
             }
-            if (!part.Levels[^1].Ready) throw Invalid();
+            if (part.SourceIndexCount == 0 || !part.Levels[^1].Ready) throw Invalid();
+            SourceTriangleCount += part.SourceIndexCount / 3;
+            if (HasHierarchy)
+            {
+                if (part.Levels[^1].Error != float.MaxValue) throw Invalid();
+                for (int k = 0; k < part.Levels.Length - 1; k++)
+                    if (part.Levels[k].Parents.Length == 0) throw Invalid();
+                RefinementCount = checked(RefinementCount + part.Levels.Length - 1);
+            }
             vertex += part.VertexCount;
         }
     }

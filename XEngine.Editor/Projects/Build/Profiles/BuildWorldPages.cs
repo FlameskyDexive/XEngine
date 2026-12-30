@@ -56,6 +56,7 @@ internal static class BuildWorldPages
         bool geometry = payload.Length >= (handheld ? 128 : 256) * 1024 && payload.AsSpan().IndexOf("VGData"u8) >= 0;
         if (!geometry && !streamTexture && payload.AsSpan().IndexOf("XWPAGE1\0"u8) < 0
             && payload.AsSpan().IndexOf(VirtualGeometryBatchData.Signature) < 0
+            && payload.AsSpan().IndexOf(VirtualGeometryBatchData.HierarchySignature) < 0
             && payload.AsSpan().IndexOf(WorldTextureAtlas.Signature) < 0) return payload;
         using var input = new MemoryStream(payload, writable: false);
         using var reader = new BinaryReader(input);

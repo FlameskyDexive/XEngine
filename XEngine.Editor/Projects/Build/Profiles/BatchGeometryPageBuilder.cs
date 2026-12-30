@@ -101,7 +101,7 @@ internal static class BatchGeometryPageBuilder
 
         using var tables = new MemoryStream();
         using var writer = new BinaryWriter(tables, Encoding.UTF8, leaveOpen: true);
-        writer.Write(Batch.Signature);
+        writer.Write(batch.HasHierarchy ? Batch.HierarchySignature : Batch.Signature);
         writer.Write(roots.Vertices.Count);
         writer.Write(roots.Indices.Count);
         writer.Write(batch.Meshes.Length);
@@ -138,7 +138,14 @@ internal static class BatchGeometryPageBuilder
                     writer.Write(level.Count);
                     writer.Write(level.Clusters.Length);
                     writer.Write(level.Error);
+                    if (batch.HasHierarchy)
+                    {
+                        WriteVector(level.Center);
+                        writer.Write(level.Radius);
+                        writer.Write(level.Depth);
+                    }
                     writer.Write(MemoryMarshal.AsBytes(level.Clusters.AsSpan()));
+                    if (batch.HasHierarchy) writer.Write(MemoryMarshal.AsBytes(level.Refines.AsSpan()));
                     var entry = placements[level];
                     writer.Write(entry.Group);
                     writer.Write(entry.Vertex);

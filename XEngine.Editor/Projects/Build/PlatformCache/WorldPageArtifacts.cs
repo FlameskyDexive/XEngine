@@ -27,14 +27,14 @@ internal static class WorldPageArtifacts
             ? manager.Store : PlatformArtifactStore.ForProject(project);
 
     internal static bool Recognizes(ReadOnlySpan<byte> data)
-        => data.StartsWith(VirtualGeometryBatchData.Signature) || data.StartsWith(WorldTextureAtlas.Signature);
+        => VirtualGeometryBatchData.IsSource(data) || data.StartsWith(WorldTextureAtlas.Signature);
 
     // Use a common desktop layout across PC, desktop browser and editor. Likewise
     // the handheld package is reusable by native or browser-based mobile hosts.
     internal static WorldPageArchive Resolve(PlatformArtifactStore? store, Guid guid, byte[] source,
         bool handheld, bool preview = false)
     {
-        bool mesh = source.AsSpan().StartsWith(VirtualGeometryBatchData.Signature);
+        bool mesh = VirtualGeometryBatchData.IsSource(source);
         if (!mesh && !source.AsSpan().StartsWith(WorldTextureAtlas.Signature))
             throw new InvalidDataException("Unrecognized world asset");
         string target = handheld ? Handheld : Desktop;
