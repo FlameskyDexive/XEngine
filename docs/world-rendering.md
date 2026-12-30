@@ -279,6 +279,23 @@ worker and camera. Set the guarded frustum once, then set the transform for
 each instance. Pass an optional `VirtualGeometryOcclusion` built with the same
 viewpoint and solid occluders. `cut.Ranges(false, filter)` merges only adjacent
 visible spans. Use `true` with the same filter to inspect individual clusters.
+Depth visualization can use `cut.RangesByDepth(filter)` and
+`part.ClusterDepth(range.Level, range.FirstCluster)`. This merges adjacent
+visible clusters of equal depth while preserving the individual colors on
+both sides of each depth transition.
+
+A selector running on a worker or across browser frames can lag a moving
+camera. Use a `VirtualGeometryViewEnvelope` centered on the expected display
+pose. Call `TryInclude` with camera samples throughout the interval where the
+selection will be visible. Include zoom, translation and rotation. Rebuild
+at the actual pose if a sample falls behind the reference camera. At each
+coarse and fine frustum test use the envelope's half-angle tangents and
+expand the sphere radius by `Translation`. For example, the horizontal
+test is `abs(x) <= z * tanX + (r + Translation) * sqrt(1 + tanX * tanX)`.
+Pass the same allowance as the world-space margin to `SetFrustum`. Keep the
+raster camera and units per pixel tied to the lens. The envelope covers the
+sampled views. Increase the sampling rate or reserve extra margin for motion
+between samples and use conservative occlusion bounds.
 
 For a horizontal mirror viewed from above, call `BuildReflection` on a separate
 occlusion buffer with the reflected eye and world-space plane height. Only use
@@ -300,6 +317,13 @@ volume is cleared by the next `SetFrustum`. Account for wave distortion and
 camera motion in the aperture padding and the angular guard band. Test
 visibility for each receiver independently and use separate selection
 history for each view.
+
+Use `window.EncloseMotion(eye, otherEyes)` on a finite mirror before building
+the volume when delayed publication can move the reflected image across
+its boundary. The inputs are real camera positions. The resulting bounds
+are only for visibility. Keep the original receiver for shading. For a
+moving opening or clipped window, first include the whole area visible
+from all of the sampled cameras.
 
 For predictable camera moves, record several `stream.RecordView()` plans.
 `TryPrefetchSequence` combines their requests if the pool can retain them.
