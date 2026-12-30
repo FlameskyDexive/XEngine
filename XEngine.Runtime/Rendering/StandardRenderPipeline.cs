@@ -1514,6 +1514,8 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         float previousScale = camera.RenderScale;
         float scale = GetEffectiveRenderScale(camera);
         ctx.IsHdr = camera.HDR || (Asset != null && Asset.Hdr);
+        ctx.UseSrgbLdrTarget = !ctx.IsHdr && QualitySettings.ColorSpace == ColorSpace.Linear &&
+            StandardAdditionalCameraData.Find(camera)?.UseSrgbLdrTarget == true;
         try
         {
             PixelPerfectCamera.TryApply(camera);
@@ -1836,7 +1838,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         CameraSnapshot css = ctx.Snapshot;
         RenderTexture? target = ctx.Target;
 
-        TextureImageFormat[] colorFormat = ctx.IsHdr ? s_hdrColorFormat : s_ldrColorFormat;
+        TextureImageFormat[] colorFormat = CameraColorFormats(ctx);
         _rtHandles.SetReferenceSize((int)css.PixelWidth, (int)css.PixelHeight);
         RenderTexture colorRT = ResolveOrAllocCameraColor(data.StackShareColor, colorFormat, msaaSamples: 1);
         if (!data.StackShareColor) colorRT.MainTexture.Srgb = false;
@@ -1931,7 +1933,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         bool[] culledRenderableIndices = ctx.CulledRenderableIndices;
         RenderTexture? target = ctx.Target;
 
-        TextureImageFormat[] colorFormat = ctx.IsHdr ? s_hdrColorFormat : s_ldrColorFormat;
+        TextureImageFormat[] colorFormat = CameraColorFormats(ctx);
         _rtHandles.SetReferenceSize((int)css.PixelWidth, (int)css.PixelHeight);
 
         // Editor grid/gizmos no longer force a prepass: grid is drawn right after the opaque
@@ -2167,7 +2169,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         bool[] culledRenderableIndices = ctx.CulledRenderableIndices;
         RenderTexture? target = ctx.Target;
 
-        TextureImageFormat[] colorFormat = ctx.IsHdr ? s_hdrColorFormat : s_ldrColorFormat;
+        TextureImageFormat[] colorFormat = CameraColorFormats(ctx);
         _rtHandles.SetReferenceSize((int)css.PixelWidth, (int)css.PixelHeight);
         RenderTexture colorRT = ResolveOrAllocCameraColor(data.StackShareColor, colorFormat, msaaSamples: 1);
         if (!data.StackShareColor) colorRT.MainTexture.Srgb = false;
@@ -2333,7 +2335,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         if (colorRT == null)
             return;
 
-        TextureImageFormat[] formats = ctx.IsHdr ? s_hdrColorFormat : s_ldrColorFormat;
+        TextureImageFormat[] formats = CameraColorFormats(ctx);
         RenderTexture copy = _rtHandles.AllocCameraOpaque(formats);
         var cmd = Graphics.GetCommandBuffer("CopyColor");
         // The opaque copy is same-size, so with MSAA the resolve *is* the copy — one
@@ -2430,7 +2432,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         if (!color.IsMultisampled)
             return;
 
-        TextureImageFormat[] formats = ctx.IsHdr ? s_hdrColorFormat : s_ldrColorFormat;
+        TextureImageFormat[] formats = CameraColorFormats(ctx);
         RenderTexture resolved = _rtHandles.AllocCameraResolve(color.Width, color.Height, formats);
         var cmd = Graphics.GetCommandBuffer("MsaaResolve");
         cmd.ResolveTexture(color, resolved);
@@ -2466,12 +2468,15 @@ internal sealed class StandardRenderPipeline : RenderPipeline
                 for (int i = 0; i < replacedRTs.Count; i++)
                 {
                     RenderTexture oldRT = replacedRTs[i];
-                    if (_rtHandles.CameraColor.Owns(oldRT))
-                        _rtHandles.CameraColor.Release();
-                    else
+                    if (!_rtHandles.CameraColor.Owns(oldRT) && !_rtHandles.CameraResolve.Owns(oldRT))
                         RenderTexture.ReleaseTemporaryRT(oldRT);
                 }
-                if (ctx.ColorRT != null)
+
+                // Only another camera in the stack needs the replacement to survive
+                // this view. Otherwise ExecuteFinal returns it after presenting. Keep
+                // the original HDR/depth target alive for reuse on the next frame.
+                if (ctx.RenderingData.StackSkipFinalBlit && ctx.ColorRT != null &&
+                    !_rtHandles.CameraColor.Owns(ctx.ColorRT))
                     _rtHandles.CameraColor.Adopt(ctx.ColorRT, pooled: true);
             }
             _postProcessContext.Dispose();
@@ -2520,9 +2525,8 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             if (overlayBeforePresent)
             {
                 bool sourceEncoded = !gammaColorSpace && colorRT.MainTexture.Srgb;
-                TextureImageFormat[] presentationFormat = sourceEncoded
-                    ? [TextureImageFormat.Color4bSrgb]
-                    : s_ldrColorFormat;
+                TextureImageFormat[] presentationFormat = sourceEncoded || ctx.UseSrgbLdrTarget
+                    ? s_ldrSrgbColorFormat : s_ldrColorFormat;
                 presentSource = _rtHandles.AllocPresentation((int)css.ViewportWidth, (int)css.ViewportHeight, presentationFormat);
                 presentSource.MainTexture.Srgb = sourceEncoded;
                 Material presentationCopy = RenderPipeline.GetBlitMaterial();
@@ -2572,10 +2576,10 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             {
                 Material? targetPresentation = null;
                 GraphicsBackend backend = Graphics.BackendDevice?.Backend ?? GraphicsBackend.Null;
-                // The browser's preferred WebGPU canvas format is UNORM. Its sampler returns
-                // linear color, so the presentation pass must encode it exactly once.
-                bool encodeWebGpuCanvas = target == null && backend == GraphicsBackend.WebGPU
-                    && !gammaColorSpace && !(Graphics.BackendDevice?.IsSwapchainSrgb ?? false);
+                // Browser WebGPU and WebGL2 canvases are UNORM. Encode linear
+                // scene samples once. Desktop sRGB framebuffers do this in hardware.
+                bool encodeCanvas = target == null && NeedsCanvasSrgbEncoding(backend,
+                    gammaColorSpace, Graphics.BackendDevice?.IsSwapchainSrgb ?? false);
                 bool decodeGammaForSrgbSwapchain = target == null
                     && gammaColorSpace
                     && (Graphics.BackendDevice?.IsSwapchainSrgb ?? false);
@@ -2589,12 +2593,12 @@ internal sealed class StandardRenderPipeline : RenderPipeline
                     targetPresentation.SetFloat("_EncodeSrgb", sourceEncoded && !destinationHardwareSrgb ? 1f : 0f);
                     targetPresentation.SetFloat("_ForceOpaqueAlpha", forceOpaqueAlpha);
                 }
-                else if (forceOpaqueAlpha > 0.5f || decodeGammaForSrgbSwapchain || encodeWebGpuCanvas)
+                else if (forceOpaqueAlpha > 0.5f || decodeGammaForSrgbSwapchain || encodeCanvas)
                 {
                     targetPresentation = RenderPipeline.GetBlitMaterial();
                     float defaultFlip = CommandBuffer.ResolveDefaultBlitFlipY(backend);
                     targetPresentation.SetFloat("_FlipY", defaultFlip);
-                    targetPresentation.SetFloat("_EncodeSrgb", encodeWebGpuCanvas ? 1f : 0f);
+                    targetPresentation.SetFloat("_EncodeSrgb", encodeCanvas ? 1f : 0f);
                     targetPresentation.SetFloat("_DecodeSrgb", decodeGammaForSrgbSwapchain ? 1f : 0f);
                     targetPresentation.SetFloat("_ForceOpaqueAlpha", forceOpaqueAlpha);
                 }
@@ -2683,6 +2687,9 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             _ => null,
         };
 
+    internal static bool NeedsCanvasSrgbEncoding(GraphicsBackend backend, bool gamma, bool hardwareSrgb) =>
+        backend is GraphicsBackend.WebGPU or GraphicsBackend.WebGL2 && !gamma && !hardwareSrgb;
+
     /// <summary>
     /// Offscreen camera targets share the backend's native row order for both linear and
     /// sRGB/tonemapped camera buffers (Tonemapper and UberPost preserve rows via fragment
@@ -2699,6 +2706,9 @@ internal sealed class StandardRenderPipeline : RenderPipeline
     /// attachments) as the draw framebuffer, and the gizmos-only path (no grid) records no
     /// SetRenderTarget of its own before the color pass is submitted.
     /// </summary>
+    private static TextureImageFormat[] CameraColorFormats(ScriptableRenderContext ctx)
+        => ctx.IsHdr ? s_hdrColorFormat : ctx.UseSrgbLdrTarget ? s_ldrSrgbColorFormat : s_ldrColorFormat;
+
     private RenderTexture ResolveOrAllocCameraColor(bool stackShareColor, TextureImageFormat[] colorFormat, int msaaSamples)
     {
         if (stackShareColor && _rtHandles.CameraColor.RenderTexture is { IsDisposed: false } existing)

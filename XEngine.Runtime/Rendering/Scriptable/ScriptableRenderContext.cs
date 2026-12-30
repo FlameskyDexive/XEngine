@@ -28,6 +28,7 @@ public sealed class ScriptableRenderContext
     public bool[] CulledRenderableIndices = Array.Empty<bool>();
     public SceneLightSystem? LightSystem;
     public bool IsHdr;
+    internal bool UseSrgbLdrTarget;
     public RenderFeatureRequirements RequiredFeatures;
     internal bool OpaqueCopyConditionalOnShader;
     internal bool AnyVisibleRequiresOpaqueTexture;

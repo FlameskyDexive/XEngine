@@ -26,6 +26,9 @@ public sealed class StandardAdditionalCameraData : MonoBehaviour
     [Tooltip("Run post-process ImageEffects and Volume-driven Bloom / Tonemap / DoF.")]
     [SerializeField] public bool RenderPostProcessing;
 
+    [Tooltip("Preserve dark tones in a linear project using an 8-bit hardware sRGB camera target. Ignored for HDR.")]
+    [SerializeField] public bool UseSrgbLdrTarget;
+
     [Tooltip("Camera anti-aliasing. None defers to the pipeline asset / QualitySettings.")]
     [SerializeField] public CameraAntialiasing Antialiasing = CameraAntialiasing.None;
 
