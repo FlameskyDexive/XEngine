@@ -348,6 +348,10 @@ internal static class WebPlayerProjectGenerator
                      Keep private SDKs on non-system drives working when building next to the SDK. -->
                 <WasmCachePath>$(MSBuildThisFileDirectory)obj/emcc-cache/</WasmCachePath>
                 <WasmCachePath Condition="'$(OS)' == 'Windows_NT' and '$([System.IO.Path]::GetPathRoot($(MSBuildSDKsPath)))' == '$([System.IO.Path]::GetPathRoot($(LocalAppData)))'">$(LocalAppData)\Temp\xengine-emcc-cache\</WasmCachePath>
+                <!-- Long project-local paths can exceed the Windows process command line
+                     limit while building libc. Allow a short shared per-SDK cache on the
+                     toolchain drive without modifying SDK files or freezing the cache. -->
+                <WasmCachePath Condition="'$(XEngineWasmCachePath)' != ''">$(XEngineWasmCachePath)</WasmCachePath>
                 {extraFlags}
                 <IsBrowserTarget>true</IsBrowserTarget>
                 <DefineConstants>$(DefineConstants);XENGINE_WEB;XENGINE_MOBILE{subTargetDefine}</DefineConstants>

@@ -107,6 +107,7 @@ public class WebBuildPipeline : BuildPipeline
             IReadOnlyList<WebManagedAssemblyInput> userAssemblies = Array.Empty<WebManagedAssemblyInput>();
             IReadOnlyList<WebManagedTypeRoot> typeRoots = Array.Empty<WebManagedTypeRoot>();
             MiniGamePlatformDescriptor targetDescriptor = MiniGamePlatformRegistry.Get(profile.SubTarget);
+            int assetCount = 0;
             bool webGpu = targetDescriptor.ResolveEffectiveWebGpu(profile.GraphicsMode == WebGraphicsMode.WebGpuWithWebGL2Fallback);
             WebResolvedFeatureManifest resolvedFeatures = BuildFeatureDetector.DetectWebFeatures(
                 profile.FeatureStrip,
@@ -124,6 +125,7 @@ public class WebBuildPipeline : BuildPipeline
                     progress,
                     assetBundleOnly: options.PackagingMode == AssetPackagingMode.AssetBundle);
 
+                assetCount = assets.AllAssets.Count;
                 resolvedFeatures = BuildFeatureDetector.DetectWebFeatures(
                     profile.FeatureStrip,
                     assets.AllAssets,
@@ -232,6 +234,7 @@ public class WebBuildPipeline : BuildPipeline
                 return new BuildResult
                 {
                     Success = true,
+                    AssetCount = assetCount,
                     OutputPath = layout.RootDirectory,
                     Log = "Exported Web player project to " + layout.RootDirectory + " (" + profile.SubTarget + ")",
                     Duration = stopwatch.Elapsed,
@@ -334,6 +337,7 @@ public class WebBuildPipeline : BuildPipeline
             return new BuildResult
             {
                 Success = true,
+                AssetCount = assetCount,
                 OutputPath = layout.RootDirectory,
                 Log = "Published " + publish.WwwRootDirectory + " (" + profile.SubTarget + ")",
                 Duration = stopwatch.Elapsed,
@@ -550,6 +554,7 @@ public class WebBuildPipeline : BuildPipeline
             context.CacheStore,
             context.CacheSpec);
 
+        BuildBinaryAssetVariants.Merge(project, context.Profile, assets.AllAssets, textureOverrides, progress);
         bool compressMeshes = context.CompressMeshVertexData;
         _ = options.PackagingMode switch
         {
