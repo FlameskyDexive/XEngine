@@ -1,0 +1,17 @@
+{
+  "$id": 1,
+  "$type": "XEngine.Runtime.Rendering.StandardRenderData, XEngine.Runtime",
+  "DepthPriming": false,
+  "RenderingPath": 0L,
+  "Kind": 0L,
+  "LodCrossFade": 0L,
+  "RendererFeatures": {
+    "$id": 2,
+    "$values": [
+
+    ]
+  },
+  "AssetPath": "Settings/Pipeline/New Standard Render Pipeline Asset_Renderer.renderer",
+  "AssetID": "00000000-0000-0000-0000-000000000000",
+  "Name": "New Standard Render Pipeline Asset_Renderer"
+}

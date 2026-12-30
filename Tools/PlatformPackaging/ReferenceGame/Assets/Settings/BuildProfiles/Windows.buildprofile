@@ -1,0 +1,64 @@
+{
+  "$id": 1,
+  "$type": "XEngine.Editor.Build.Profiles.BuildProfile, XEngine.Editor",
+  "PipelineId": "xengine.desktop",
+  "PlatformSettings": {
+    "$id": 2,
+    "$type": "XEngine.Editor.Build.DesktopBuildProfile, XEngine.Editor",
+    "Platform": 0L,
+    "OutputName": "",
+    "RuntimeBackend": 0L,
+    "SelfContained": false,
+    "PublishSingleFile": true,
+    "PublishTrimmed": false,
+    "InvariantGlobalization": true,
+    "VideoCodecs": 0L,
+    "GraphicsBackends": 0L,
+    "StripDebugSymbolsInRelease": true,
+    "WindowWidth": 1280,
+    "WindowHeight": 720,
+    "MacOSArch": 0L,
+    "ScriptingDefineSymbols": {
+      "$id": 3,
+      "$values": [
+
+      ]
+    }
+  },
+  "OverrideScenes": true,
+  "Scenes": {
+    "$id": 4,
+    "$values": [
+      {
+        "$id": 5,
+        "Path": "Scenes/SampleScene.scene",
+        "SceneGuid": "629066fb-8d3d-42cd-9a3d-d2c0cc1a238d",
+        "Enabled": true
+      }
+    ]
+  },
+  "OverrideOutputDirectory": false,
+  "OutputDirectory": "Builds",
+  "OverrideConfiguration": false,
+  "Configuration": 1L,
+  "OverridePackaging": false,
+  "PackagingMode": 1L,
+  "AssetMode": 1L,
+  "MaxPakSizeMB": 2048,
+  "SettingOverrides": {
+    "$id": 6,
+    "$values": [
+
+    ]
+  },
+  "AssetImportOverrides": {
+    "$id": 7,
+    "Enabled": false,
+    "MaxTextureSize": 0,
+    "ForceUncompressed": false,
+    "CompressMeshVertexData": false
+  },
+  "AssetPath": "Settings/BuildProfiles/Windows.buildprofile",
+  "AssetID": "24777e32-eb74-4fb2-95d4-c581fbf1484b",
+  "Name": "Windows"
+}

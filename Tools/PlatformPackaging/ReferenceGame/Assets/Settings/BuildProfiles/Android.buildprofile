@@ -1,0 +1,84 @@
+{
+  "$id": 1,
+  "$type": "XEngine.Editor.Build.Profiles.BuildProfile, XEngine.Editor",
+  "PipelineId": "xengine.android",
+  "PlatformSettings": {
+    "$id": 2,
+    "$type": "XEngine.Editor.Projects.Build.AndroidBuildProfile, XEngine.Editor",
+    "TargetAbis": {
+      "$id": 3,
+      "$values": [
+        "arm64-v8a"
+      ]
+    },
+    "OutputMode": 1L,
+    "OutputName": "",
+    "RuntimeBackend": 0L,
+    "NativeAotAbi": "",
+    "ManagedStripping": 1L,
+    "ApplicationId": "com.xengine.game",
+    "VersionCode": 1,
+    "MinSdkVersion": 24,
+    "TargetSdkVersion": 37,
+    "ScreenOrientation": 0L,
+    "ResizableActivity": true,
+    "AdditionalPermissions": {
+      "$id": 4,
+      "$values": [
+
+      ]
+    },
+    "MaxPackageSizeMiB": 0,
+    "MaxManagedSizeMiB": 0,
+    "MaxNativeSizeMiB": 0,
+    "MaxAssetSizeMiB": 0,
+    "MaxShaderSizeMiB": 0,
+    "TextureFormat": 0L,
+    "TextureMaxSize": 2048,
+    "TextureCompressionQuality": 50,
+    "DeploymentDeviceSerial": "",
+    "ApprovedShaderVariantTracePath": "",
+    "ScriptingDefineSymbols": {
+      "$id": 5,
+      "$values": [
+
+      ]
+    }
+  },
+  "OverrideScenes": true,
+  "Scenes": {
+    "$id": 6,
+    "$values": [
+      {
+        "$id": 7,
+        "Path": "Scenes/SampleScene.scene",
+        "SceneGuid": "629066fb-8d3d-42cd-9a3d-d2c0cc1a238d",
+        "Enabled": true
+      }
+    ]
+  },
+  "OverrideOutputDirectory": false,
+  "OutputDirectory": "Builds",
+  "OverrideConfiguration": false,
+  "Configuration": 1L,
+  "OverridePackaging": false,
+  "PackagingMode": 1L,
+  "AssetMode": 1L,
+  "MaxPakSizeMB": 2048,
+  "SettingOverrides": {
+    "$id": 8,
+    "$values": [
+
+    ]
+  },
+  "AssetImportOverrides": {
+    "$id": 9,
+    "Enabled": false,
+    "MaxTextureSize": 0,
+    "ForceUncompressed": false,
+    "CompressMeshVertexData": false
+  },
+  "AssetPath": "Settings/BuildProfiles/Android.buildprofile",
+  "AssetID": "6cacdd45-9542-4a57-ad5c-edd2372d1d8a",
+  "Name": "Android"
+}

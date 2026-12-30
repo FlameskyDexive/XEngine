@@ -231,7 +231,7 @@
        skills/ip-hygiene-and-public-sync/SKILL.md) so they never enter Editor installers or zips. -->
   <ItemGroup>
     <None Include="..\Packages\com.xengine.*\**\*"
-          Exclude="..\Packages\com.xengine.rpgvfx\**\*;..\Packages\com.xengine.*\Tests~\**\*;..\Packages\com.xengine.*\Build~\**\*;..\Packages\com.xengine.*\**\obj\**\*;..\Packages\com.xengine.*\**\bin\**\*;..\Packages\com.xengine.*\Documentation~\evidence\**\*"
+          Exclude="..\Packages\com.xengine.rpgvfx\**\*;..\Packages\com.xengine.tile3dcreator\**\*;..\Packages\com.xengine.*\Tests~\**\*;..\Packages\com.xengine.*\Build~\**\*;..\Packages\com.xengine.*\**\obj\**\*;..\Packages\com.xengine.*\**\bin\**\*;..\Packages\com.xengine.*\Documentation~\evidence\**\*"
           Link="Packages\%(RecursiveDir)%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

@@ -1,0 +1,64 @@
+{
+  "$id": 1,
+  "$type": "XEngine.Editor.Build.Profiles.BuildProfile, XEngine.Editor",
+  "PipelineId": "xengine.ios",
+  "PlatformSettings": {
+    "$id": 2,
+    "$type": "XEngine.Editor.Projects.Build.IosBuildProfile, XEngine.Editor",
+    "ApplicationId": "com.xengine.game",
+    "TeamId": "",
+    "SigningStyle": 0L,
+    "ProvisioningProfilePath": "",
+    "SigningCertificate": "Apple Development",
+    "DeploymentDeviceUdid": "",
+    "UseSimulator": true,
+    "ManagedStripping": 0L,
+    "MaxPackageSizeMiB": 0,
+    "MaxManagedSizeMiB": 0,
+    "MaxNativeSizeMiB": 0,
+    "MaxAssetSizeMiB": 0,
+    "MaxShaderSizeMiB": 0,
+    "ScriptingDefineSymbols": {
+      "$id": 3,
+      "$values": [
+
+      ]
+    }
+  },
+  "OverrideScenes": true,
+  "Scenes": {
+    "$id": 4,
+    "$values": [
+      {
+        "$id": 5,
+        "Path": "Scenes/SampleScene.scene",
+        "SceneGuid": "629066fb-8d3d-42cd-9a3d-d2c0cc1a238d",
+        "Enabled": true
+      }
+    ]
+  },
+  "OverrideOutputDirectory": false,
+  "OutputDirectory": "Builds",
+  "OverrideConfiguration": false,
+  "Configuration": 1L,
+  "OverridePackaging": false,
+  "PackagingMode": 1L,
+  "AssetMode": 1L,
+  "MaxPakSizeMB": 2048,
+  "SettingOverrides": {
+    "$id": 6,
+    "$values": [
+
+    ]
+  },
+  "AssetImportOverrides": {
+    "$id": 7,
+    "Enabled": false,
+    "MaxTextureSize": 0,
+    "ForceUncompressed": false,
+    "CompressMeshVertexData": false
+  },
+  "AssetPath": "Settings/BuildProfiles/iOSSimulator.buildprofile",
+  "AssetID": "915447ed-fd3f-4280-9ae5-49575771dcce",
+  "Name": "iOSSimulator"
+}

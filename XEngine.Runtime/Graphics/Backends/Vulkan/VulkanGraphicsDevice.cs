@@ -3233,7 +3233,9 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
         // In Vulkan 1.1+ this functionality is core but the extension name is still
         // accepted by drivers, so we always request it.
         var availableExts = new HashSet<string>(EnumerateDeviceExtensionNames(), StringComparer.Ordinal);
-        var deviceExtList = new List<string>(8) { KhrSwapchain.ExtensionName, "VK_KHR_maintenance1" };
+        var deviceExtList = new List<string>(8) { KhrSwapchain.ExtensionName };
+        if (availableExts.Contains("VK_KHR_maintenance1"))
+            deviceExtList.Add("VK_KHR_maintenance1");
 
         // VK_EXT_device_fault is diagnostics-only: when the device is lost we ask the driver
         // what faulted instead of logging a bare ErrorDeviceLost.
@@ -4515,6 +4517,34 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
         return names;
     }
 
+    /// <summary>
+    /// Validates the Vulkan 1.0+ <c>VkPipelineCacheHeaderVersionOne</c> 32-byte header before
+    /// handing a persisted disk blob to <c>vkCreatePipelineCache</c>. Guards drivers (notably some
+    /// AMD Windows Vulkan builds) that fail or fault on truncated, corrupted, or UUID-mismatched
+    /// cache files left behind by an abrupt exit or driver update.
+    /// </summary>
+    internal static bool IsCompatiblePipelineCacheBlob(
+        ReadOnlySpan<byte> blob,
+        uint vendorId,
+        uint deviceId,
+        ReadOnlySpan<byte> pipelineCacheUuid)
+    {
+        if (blob.Length < 32 || pipelineCacheUuid.Length != 16)
+            return false;
+
+        uint headerSize = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(blob[..4]);
+        uint headerVersion = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(blob.Slice(4, 4));
+        uint blobVendorId = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(blob.Slice(8, 4));
+        uint blobDeviceId = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(blob.Slice(12, 4));
+
+        return headerSize >= 32
+            && headerSize <= (uint)blob.Length
+            && headerVersion == 1
+            && blobVendorId == vendorId
+            && blobDeviceId == deviceId
+            && blob.Slice(16, 16).SequenceEqual(pipelineCacheUuid);
+    }
+
     private void CreatePipelineCache()
     {
         string identity = _capabilities.Baseline == null
@@ -4524,17 +4554,31 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
         string directory = Path.Combine(Application.NoBackupDataPath, "PipelineCache");
         _pipelineCachePath = Path.Combine(directory, $"vulkan-{identity}.bin");
 
+        _vk.GetPhysicalDeviceProperties(_physicalDevice, out PhysicalDeviceProperties props);
         byte[] initialData = Array.Empty<byte>();
         try
         {
             if (File.Exists(_pipelineCachePath))
-                initialData = File.ReadAllBytes(_pipelineCachePath);
+            {
+                byte[] candidate = File.ReadAllBytes(_pipelineCachePath);
+                var uuidSpan = new ReadOnlySpan<byte>(props.PipelineCacheUuid, 16);
+                if (IsCompatiblePipelineCacheBlob(candidate, props.VendorID, props.DeviceID, uuidSpan))
+                {
+                    initialData = candidate;
+                }
+                else
+                {
+                    Debug.LogWarning(
+                        $"[Vulkan] discarding incompatible or corrupt pipeline cache ({candidate.Length} bytes) at {_pipelineCachePath}");
+                }
+            }
         }
         catch (Exception exception)
         {
             Debug.LogWarning($"[Vulkan] pipeline cache read failed: {exception.Message}");
         }
 
+        Result createResult;
         fixed (byte* initialPointer = initialData)
         {
             var cacheInfo = new PipelineCacheCreateInfo
@@ -4543,8 +4587,24 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
                 InitialDataSize = (nuint)initialData.Length,
                 PInitialData = initialData.Length == 0 ? null : initialPointer,
             };
-            Check(_vk.CreatePipelineCache(_device, &cacheInfo, null, out _pipelineCache), "vkCreatePipelineCache");
+            createResult = _vk.CreatePipelineCache(_device, &cacheInfo, null, out _pipelineCache);
         }
+
+        if (createResult != Result.Success && initialData.Length > 0)
+        {
+            Debug.LogWarning(
+                $"[Vulkan] vkCreatePipelineCache rejected persisted cache ({createResult}); retrying with an empty cache.");
+            initialData = Array.Empty<byte>();
+            var emptyInfo = new PipelineCacheCreateInfo
+            {
+                SType = StructureType.PipelineCacheCreateInfo,
+                InitialDataSize = 0,
+                PInitialData = null,
+            };
+            createResult = _vk.CreatePipelineCache(_device, &emptyInfo, null, out _pipelineCache);
+        }
+
+        Check(createResult, "vkCreatePipelineCache");
         _pipelineCacheLoadedBytes = initialData.Length;
         Debug.Log($"[Vulkan] pipeline-cache initialized bytes={_pipelineCacheLoadedBytes} persistent={_pipelineCachePath}");
     }

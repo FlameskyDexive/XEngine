@@ -1,0 +1,53 @@
+Tags:
+  $id: 2
+  $values:
+    - "Untagged"
+    - "Main Camera"
+    - "Player"
+    - "Editor Only"
+    - "Re-spawn"
+    - "Finish"
+    - "Game Controller"
+Layers:
+  array:
+    - "Default"
+    - "TransparentFX"
+    - "Ignore Raycast"
+    - "Water"
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+  $id: 3
+SortingLayers:
+  $id: 4
+  $values:
+    - Id: 0
+      Name: "Default"
+      Order: 0
+$id: 1
+$type: "XEngine.Editor.Projects.Settings.TagsAndLayersSettings, XEngine.Editor"

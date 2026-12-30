@@ -155,7 +155,9 @@ public static class CrashSessionSentinel
         IEnumerable<string> directories,
         Func<int, DateTimeOffset, bool>? isProcessAlive = null,
         int? currentPidOverride = null,
-        string? diagnosticReportsDirOverride = null)
+        string? diagnosticReportsDirOverride = null,
+        string? windowsWerRootOverride = null,
+        string? windowsCrashDumpsDirOverride = null)
     {
         var recovered = new List<CrashRecord>();
         isProcessAlive ??= DefaultIsProcessAlive;
@@ -190,7 +192,9 @@ public static class CrashSessionSentinel
 
                 try
                 {
-                    CrashRecord record = CreateAbruptExitRecord(fullDir, data, diagnosticReportsDirOverride);
+                    CrashRecord record = CreateAbruptExitRecord(
+                        fullDir, data, diagnosticReportsDirOverride,
+                        windowsWerRootOverride, windowsCrashDumpsDirOverride);
                     recovered.Add(record);
                 }
                 catch
@@ -206,15 +210,19 @@ public static class CrashSessionSentinel
     private static CrashRecord CreateAbruptExitRecord(
         string crashesDir,
         SentinelData sentinel,
-        string? diagnosticReportsDirOverride = null)
+        string? diagnosticReportsDirOverride = null,
+        string? windowsWerRootOverride = null,
+        string? windowsCrashDumpsDirOverride = null)
     {
         string? logSource = ResolvePreviousLogForSentinel(sentinel);
         string editorLogTail = !string.IsNullOrWhiteSpace(logSource)
             ? EditorLog.ReadTail(logSource, 128 * 1024)
             : "";
 
-        NativeCrashDiagnostic? nativeCrash = TryFindMacOsCrashReport(
-            sentinel.Pid, sentinel.StartedUtc, diagnosticReportsDirOverride);
+        NativeCrashDiagnostic? nativeCrash =
+            TryFindMacOsCrashReport(sentinel.Pid, sentinel.StartedUtc, diagnosticReportsDirOverride)
+            ?? TryFindWindowsCrashReport(
+                sentinel.Pid, sentinel.StartedUtc, windowsWerRootOverride, windowsCrashDumpsDirOverride);
 
         string crashId = CrashHandler.AllocateCrashId(crashesDir);
         string textPath = Path.Combine(crashesDir, crashId + ".txt");
@@ -573,6 +581,267 @@ public static class CrashSessionSentinel
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// On Windows (or when test override directories are supplied), inspects Windows Error
+    /// Reporting (<c>Report.wer</c> in <c>ReportArchive</c>/<c>ReportQueue</c>) and LocalDumps
+    /// (<c>%LOCALAPPDATA%\CrashDumps\XEngine.Editor.exe.&lt;pid&gt;.dmp</c>) for a matching native
+    /// crash from the dead session so reports carry the faulting DLL, exception code, and offset.
+    /// </summary>
+    internal static NativeCrashDiagnostic? TryFindWindowsCrashReport(
+        int pid,
+        DateTimeOffset startedUtc,
+        string? werRootOverride = null,
+        string? crashDumpsDirOverride = null)
+    {
+        if (pid <= 0) return null;
+        if (werRootOverride == null && crashDumpsDirOverride == null && !OperatingSystem.IsWindows())
+            return null;
+
+        DateTime minWriteUtc = startedUtc.UtcDateTime.AddSeconds(-5);
+        string? matchingDump = TryFindWindowsCrashDump(pid, minWriteUtc, crashDumpsDirOverride);
+
+        var werDirs = new List<string>(4);
+        if (!string.IsNullOrWhiteSpace(werRootOverride))
+        {
+            werDirs.Add(werRootOverride);
+        }
+        else if (OperatingSystem.IsWindows())
+        {
+            string localWer = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Microsoft", "Windows", "WER");
+            string programWer = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "Microsoft", "Windows", "WER");
+            werDirs.Add(Path.Combine(localWer, "ReportArchive"));
+            werDirs.Add(Path.Combine(localWer, "ReportQueue"));
+            werDirs.Add(Path.Combine(programWer, "ReportArchive"));
+            werDirs.Add(Path.Combine(programWer, "ReportQueue"));
+        }
+
+        var candidates = new List<(string Path, DateTime LastWriteUtc)>();
+        for (int d = 0; d < werDirs.Count; d++)
+        {
+            string root = werDirs[d];
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) continue;
+            string[] subDirs;
+            try { subDirs = Directory.GetDirectories(root); }
+            catch { continue; }
+
+            for (int i = 0; i < subDirs.Length; i++)
+            {
+                string folderName = Path.GetFileName(subDirs[i]);
+                if (!folderName.Contains("XEngine.Editor", StringComparison.OrdinalIgnoreCase) &&
+                    !folderName.Contains("dotnet", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string werFile = Path.Combine(subDirs[i], "Report.wer");
+                if (!File.Exists(werFile)) continue;
+                try
+                {
+                    DateTime lastWriteUtc = File.GetLastWriteTimeUtc(werFile);
+                    if (lastWriteUtc >= minWriteUtc)
+                        candidates.Add((werFile, lastWriteUtc));
+                }
+                catch { }
+            }
+        }
+
+        candidates.Sort(static (a, b) => b.LastWriteUtc.CompareTo(a.LastWriteUtc));
+        int limit = Math.Min(candidates.Count, 20);
+        for (int i = 0; i < limit; i++)
+        {
+            if (TryParseWindowsWerFile(candidates[i].Path, startedUtc, matchingDump, out NativeCrashDiagnostic diagnostic))
+                return diagnostic;
+        }
+
+        if (!string.IsNullOrEmpty(matchingDump))
+        {
+            return new NativeCrashDiagnostic(
+                $"Windows crash dump captured ({Path.GetFileName(matchingDump)})",
+                $"  CrashDump: {matchingDump}",
+                matchingDump,
+                "Windows:CrashDump");
+        }
+
+        return null;
+    }
+
+    private static string? TryFindWindowsCrashDump(int pid, DateTime minWriteUtc, string? crashDumpsDirOverride)
+    {
+        string dir = crashDumpsDirOverride ?? (OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CrashDumps")
+            : "");
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return null;
+
+        string candidate = Path.Combine(dir, $"XEngine.Editor.exe.{pid}.dmp");
+        if (!File.Exists(candidate)) return null;
+        try
+        {
+            return File.GetLastWriteTimeUtc(candidate) >= minWriteUtc ? candidate : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static bool TryParseWindowsWerFile(
+        string path,
+        DateTimeOffset minEventUtc,
+        string? matchingDumpPath,
+        out NativeCrashDiagnostic diagnostic)
+    {
+        diagnostic = default;
+        try
+        {
+            var sigNames = new Dictionary<int, string>();
+            var sigValues = new Dictionary<int, string>();
+            string eventType = "";
+            string appName = "";
+            long eventFileTime = 0;
+
+            using var reader = new StreamReader(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            string? rawLine;
+            while ((rawLine = reader.ReadLine()) != null)
+            {
+                int eq = rawLine.IndexOf('=');
+                if (eq <= 0) continue;
+                string key = rawLine[..eq].Trim();
+                string value = rawLine[(eq + 1)..].Trim();
+                if (value.Length == 0) continue;
+
+                if (key.Equals("EventType", StringComparison.OrdinalIgnoreCase))
+                    eventType = value;
+                else if (key.Equals("AppName", StringComparison.OrdinalIgnoreCase))
+                    appName = value;
+                else if (key.Equals("EventTime", StringComparison.OrdinalIgnoreCase))
+                    long.TryParse(value, System.Globalization.NumberStyles.Integer,
+                        System.Globalization.CultureInfo.InvariantCulture, out eventFileTime);
+                else if (key.StartsWith("Sig[", StringComparison.OrdinalIgnoreCase))
+                {
+                    int close = key.IndexOf(']');
+                    if (close > 4 && int.TryParse(key.AsSpan(4, close - 4), out int idx))
+                    {
+                        if (key.EndsWith(".Name", StringComparison.OrdinalIgnoreCase))
+                            sigNames[idx] = value;
+                        else if (key.EndsWith(".Value", StringComparison.OrdinalIgnoreCase))
+                            sigValues[idx] = value;
+                    }
+                }
+            }
+
+            if (eventFileTime > 0)
+            {
+                try
+                {
+                    DateTimeOffset eventTimeUtc = DateTimeOffset.FromFileTime(eventFileTime).ToUniversalTime();
+                    if (eventTimeUtc < minEventUtc.AddSeconds(-5))
+                        return false;
+                }
+                catch { }
+            }
+
+            string resolvedApp = !string.IsNullOrEmpty(appName)
+                ? appName
+                : (sigValues.TryGetValue(0, out string? s0) ? s0 : "");
+            if (string.IsNullOrEmpty(resolvedApp) ||
+                (!resolvedApp.Equals("XEngine.Editor.exe", StringComparison.OrdinalIgnoreCase) &&
+                 !resolvedApp.Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+
+            string faultModule = ResolveWerSig(sigNames, sigValues, "Fault Module Name", fallbackIndex: 3);
+            string faultVersion = ResolveWerSig(sigNames, sigValues, "Fault Module Version", fallbackIndex: 4);
+            string excCode = ResolveWerSig(sigNames, sigValues, "Exception Code", fallbackIndex: 6);
+            string excOffset = ResolveWerSig(sigNames, sigValues, "Exception Offset", fallbackIndex: 7);
+
+            if (string.IsNullOrEmpty(eventType) && string.IsNullOrEmpty(faultModule) && string.IsNullOrEmpty(excCode))
+                return false;
+
+            string codeDesc = DescribeWindowsExceptionCode(excCode);
+            var sumSb = new StringBuilder();
+            sumSb.Append(string.IsNullOrEmpty(eventType) ? "WindowsCrash" : eventType);
+            if (!string.IsNullOrEmpty(excCode))
+            {
+                sumSb.Append(": 0x").Append(excCode.TrimStart('0', 'x', 'X') is { Length: > 0 } trimmed ? trimmed : excCode);
+                if (!string.IsNullOrEmpty(codeDesc))
+                    sumSb.Append(" (").Append(codeDesc).Append(')');
+            }
+            if (!string.IsNullOrEmpty(faultModule))
+            {
+                sumSb.Append(" in ").Append(faultModule);
+                if (!string.IsNullOrEmpty(faultVersion))
+                    sumSb.Append(" (").Append(faultVersion).Append(')');
+            }
+            if (!string.IsNullOrEmpty(excOffset))
+                sumSb.Append(" + 0x").Append(excOffset.TrimStart('0') is { Length: > 0 } off ? off : "0");
+
+            var stackSb = new StringBuilder();
+            stackSb.AppendLine($"  EventType:    {(string.IsNullOrEmpty(eventType) ? "APPCRASH" : eventType)}");
+            if (!string.IsNullOrEmpty(faultModule))
+                stackSb.AppendLine($"  FaultModule:  {faultModule}{(string.IsNullOrEmpty(faultVersion) ? "" : $" ({faultVersion})")}");
+            if (!string.IsNullOrEmpty(excCode))
+                stackSb.AppendLine($"  Exception:    0x{excCode}{(string.IsNullOrEmpty(codeDesc) ? "" : $" ({codeDesc})")}");
+            if (!string.IsNullOrEmpty(excOffset))
+                stackSb.AppendLine($"  FaultOffset:  0x{excOffset}");
+            if (!string.IsNullOrEmpty(matchingDumpPath))
+                stackSb.AppendLine($"  CrashDump:    {matchingDumpPath}");
+
+            string fpKey = $"Windows:{eventType}:{excCode}:{faultModule}";
+            diagnostic = new NativeCrashDiagnostic(
+                sumSb.ToString(),
+                stackSb.ToString().TrimEnd(),
+                path,
+                fpKey);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string ResolveWerSig(
+        Dictionary<int, string> names,
+        Dictionary<int, string> values,
+        string expectedName,
+        int fallbackIndex)
+    {
+        foreach (var kv in names)
+        {
+            if (kv.Value.Equals(expectedName, StringComparison.OrdinalIgnoreCase) &&
+                values.TryGetValue(kv.Key, out string? v))
+            {
+                return v;
+            }
+        }
+        return values.TryGetValue(fallbackIndex, out string? fallback) ? fallback : "";
+    }
+
+    private static string DescribeWindowsExceptionCode(string code)
+    {
+        if (string.IsNullOrWhiteSpace(code)) return "";
+        string normalized = code.Trim();
+        if (normalized.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            normalized = normalized[2..];
+        return normalized.ToLowerInvariant() switch
+        {
+            "c0000005" => "Access Violation",
+            "c00000fd" => "Stack Overflow",
+            "c0000409" => "Stack Buffer Overrun / FastFail",
+            "c000001d" => "Illegal Instruction",
+            "c0000094" => "Integer Divide by Zero",
+            "c0000374" => "Heap Corruption",
+            "e0434352" => "CLR Unhandled Exception",
+            "80000003" => "Breakpoint",
+            _ => "",
+        };
     }
 
     private static string ExtractLastErrorLine(string logTail)

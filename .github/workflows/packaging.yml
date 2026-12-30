@@ -1,0 +1,354 @@
+# Per-platform player packaging of Tools/PlatformPackaging/ReferenceGame.
+#
+# Every platform is built by Tools/PlatformPackaging/build_player.py into one package-report.json,
+# checked by verify_platform_package.py, (desktop) measured by capture_player.py, (mini-game) run
+# through the Node.js smoke test in Tools/MiniGameSmokeTest, and tabulated by summarize.py into
+# the job summary.
+#
+# Which platforms run is decided by Tools/PlatformPackaging/plan_targets.py:
+#   push / pull_request on main  -> the cheap subset (desktop-linux, desktop-windows, web)
+#   workflow_dispatch            -> `targets` (comma list or "all") and `upload`
+#   schedule                     -> every available platform, on the public repository only
+# Reports are always uploaded as artifacts; player packages only when `upload` is true or on the
+# schedule, and then kept for one day (artifact storage is limited).
+
+name: Packaging
+
+"on":
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: 'Platform keys to build, comma-separated, or "all"'
+        required: false
+        default: 'all'
+        type: string
+      upload:
+        description: 'Also upload the player packages (reports are always uploaded)'
+        required: false
+        default: false
+        type: boolean
+  schedule:
+    - cron: '0 3 * * *'
+  push:
+    branches: [main]
+    paths:
+      - 'XEngine.Editor/Projects/Build/**'
+      - 'XEngine.Editor/Program.cs'
+      - 'XEngine.Runtime/Platforms/**'
+      - 'Packages/com.xengine.platform.*/**'
+      - 'ThirdParty/Slang/**'
+      - 'Tools/PlatformPackaging/**'
+      - '.github/workflows/packaging.yml'
+      - '.github/actions/**'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'XEngine.Editor/Projects/Build/**'
+      - 'XEngine.Editor/Program.cs'
+      - 'XEngine.Runtime/Platforms/**'
+      - 'Packages/com.xengine.platform.*/**'
+      - 'ThirdParty/Slang/**'
+      - 'Tools/PlatformPackaging/**'
+      - '.github/workflows/packaging.yml'
+      - '.github/actions/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packaging-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      keys: ${{ steps.plan.outputs.keys }}
+      upload: ${{ steps.plan.outputs.upload }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Decide the matrix
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          TARGETS: ${{ inputs.targets }}
+          UPLOAD: ${{ inputs.upload }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # The daily schedule is for the public repository, where runner minutes are free.
+          if [ "$EVENT" = "schedule" ] && [ "$REPOSITORY" != "FlameskyDexive/XEngine" ]; then
+            echo "matrix=" >> "$GITHUB_OUTPUT"
+            echo "::notice::The schedule runs on FlameskyDexive/XEngine only; nothing to build here."
+            exit 0
+          fi
+          # plan_targets.py writes matrix / keys / upload to $GITHUB_OUTPUT itself; the matrix has to be
+          # JSON there (the package job reads it back with fromJson), which a Python repr of the list is not.
+          python3 Tools/PlatformPackaging/plan_targets.py --event "$EVENT" --targets "$TARGETS" --upload "$UPLOAD" \
+            --repository "$REPOSITORY" --github-output "$GITHUB_OUTPUT" > /dev/null
+
+  package:
+    name: package (${{ matrix.key }})
+    needs: plan
+    if: needs.plan.outputs.matrix != ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    env:
+      KEY: ${{ matrix.key }}
+      OUT: Build/PlatformPackaging/${{ matrix.key }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      # The action installs the SDK, then the platform's .NET workload (wasm-tools for Web, ios for
+      # iOS), then builds the editor, so the editor is built with the SDK the workload ends up on.
+      - uses: ./.github/actions/setup-editor
+        with:
+          workloads: ${{ matrix.workload }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Pillow
+        run: python -m pip install --disable-pip-version-check pillow
+
+      - name: Set up Node.js
+        if: matrix.toolchain == 'wasm' || matrix.toolchain == 'node'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # The Android SDK is a few GB of vendor downloads. The manifest hash keys the cache; the
+      # install step still runs every time so EditorSettings point at the restored root.
+      - name: Cache Android toolchain
+        if: matrix.toolchain == 'android'
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/XEngine/PlatformSDKs
+          key: android-toolchain-${{ runner.os }}-${{ hashFiles('Packages/com.xengine.platform.android/toolchain.json') }}
+
+      # --accept-sdk-licenses is the project's explicit consent to the Google Android SDK licenses
+      # (developer.android.com/studio/terms), given by the repository owner for this workflow.
+      # The installer output is kept: it is the only place that says what the sdkmanager channel did.
+      - name: Install Android toolchain
+        id: toolchain_android
+        if: matrix.toolchain == 'android'
+        shell: bash
+        run: |
+          set -uo pipefail
+          dotnet "$XENGINE_EDITOR_DLL" --install-platform-tools android --accept-sdk-licenses \
+            --project Tools/PlatformPackaging/ReferenceGame > "$RUNNER_TEMP/toolchain.log" 2>&1
+          INSTALL_EXIT=$?
+          set -e
+          tail -n 40 "$RUNNER_TEMP/toolchain.log"
+          python Tools/PlatformPackaging/toolchain_report.py \
+            --input "$RUNNER_TEMP/toolchain.log" --key "$KEY" \
+            --output "$RUNNER_TEMP/toolchain-report-$KEY.json" --github-output "$GITHUB_OUTPUT"
+          exit "$INSTALL_EXIT"
+
+      # The Android build validates a toolchain lock instead of resolving a toolchain, and the
+      # installer above does not write one: on a fresh runner nothing has. Resolve it from the
+      # managed roots (the NDK is found under the SDK root); this probes every tool and builds a
+      # minimal APK, and needs the `android` workload the setup action installed.
+      - name: Resolve Android toolchain lock
+        if: matrix.toolchain == 'android'
+        shell: bash
+        env:
+          JDK_ROOT: ${{ steps.toolchain_android.outputs.jdk_root }}
+          SDK_ROOT: ${{ steps.toolchain_android.outputs.sdk_root }}
+          BUNDLETOOL_ROOT: ${{ steps.toolchain_android.outputs.bundletool_root }}
+        run: |
+          set -uo pipefail
+          LOCK="$LOCALAPPDATA/XEngine/AndroidToolchains/android-toolchain-lock.json"
+          dotnet "$XENGINE_EDITOR_DLL" --resolve-android-toolchain "$LOCK" \
+            --android-jdk "$JDK_ROOT" --android-sdk "$SDK_ROOT" --android-bundletool "$BUNDLETOOL_ROOT" \
+            --android-target-api 37 > "$RUNNER_TEMP/toolchain-resolve.log" 2>&1
+          RESOLVE_EXIT=$?
+          tail -n 60 "$RUNNER_TEMP/toolchain-resolve.log"
+          [ "$RESOLVE_EXIT" -eq 0 ] && [ -f "$LOCK" ] && cp "$LOCK" "$RUNNER_TEMP/android-toolchain-lock-$KEY.json"
+          exit "$RESOLVE_EXIT"
+
+      - name: Locate Xcode (iOS preflight)
+        id: toolchain_ios
+        if: matrix.toolchain == 'ios'
+        shell: bash
+        run: |
+          set -uo pipefail
+          xcodebuild -version
+          dotnet "$XENGINE_EDITOR_DLL" --install-platform-tools ios > "$RUNNER_TEMP/toolchain.log" 2>&1
+          INSTALL_EXIT=$?
+          set -e
+          tail -n 40 "$RUNNER_TEMP/toolchain.log"
+          python Tools/PlatformPackaging/toolchain_report.py \
+            --input "$RUNNER_TEMP/toolchain.log" --key "$KEY" \
+            --output "$RUNNER_TEMP/toolchain-report-$KEY.json"
+          exit "$INSTALL_EXIT"
+
+      # The SDK Bundle that HarmonyOS builds need is not hosted yet, so this key only stages the
+      # official OpenHarmony SDK (toolchain + hdc) and stops there.
+      - name: Install OpenHarmony SDK (no SDK Bundle)
+        id: toolchain_harmonyos
+        if: matrix.toolchain == 'harmonyos'
+        shell: bash
+        run: |
+          set -uo pipefail
+          dotnet "$XENGINE_EDITOR_DLL" --install-platform-tools harmonyos --harmonyos-skip-bundle \
+            --project Tools/PlatformPackaging/ReferenceGame > "$RUNNER_TEMP/toolchain.log" 2>&1
+          INSTALL_EXIT=$?
+          set -e
+          tail -n 40 "$RUNNER_TEMP/toolchain.log"
+          python Tools/PlatformPackaging/toolchain_report.py \
+            --input "$RUNNER_TEMP/toolchain.log" --key "$KEY" \
+            --output "$RUNNER_TEMP/toolchain-report-$KEY.json" --github-output "$GITHUB_OUTPUT"
+          exit "$INSTALL_EXIT"
+
+      - name: Check hdc (HarmonyOS)
+        if: matrix.toolchain == 'harmonyos'
+        shell: bash
+        env:
+          HDC: ${{ steps.toolchain_harmonyos.outputs.hdc }}
+        run: |
+          set -euo pipefail
+          test -n "$HDC"
+          "$HDC" version
+
+      # output_mode is empty for most platforms; the mini-game keys export instead of publishing.
+      - name: Build player package (${{ matrix.key }})
+        if: matrix.profile != ''
+        id: build
+        shell: bash
+        env:
+          UPLOAD: ${{ needs.plan.outputs.upload }}
+          PROFILE: ${{ matrix.profile }}
+          OUTPUT_MODE: ${{ matrix.output_mode }}
+        run: |
+          set -euo pipefail
+          FLAGS=""
+          if [ "$UPLOAD" = "true" ]; then FLAGS="--zip"; fi
+          if [ -n "$OUTPUT_MODE" ]; then FLAGS="$FLAGS --output-mode $OUTPUT_MODE"; fi
+          python Tools/PlatformPackaging/build_player.py --build-profile "$PROFILE" \
+            --output "$OUT/player" --report "$OUT/package-report.json" $FLAGS
+
+      - name: Verify package
+        if: ${{ !cancelled() && matrix.profile != '' }}
+        shell: bash
+        run: python Tools/PlatformPackaging/verify_platform_package.py "$OUT/package-report.json"
+
+      - name: Verify APK signature (apksigner)
+        if: ${{ !cancelled() && matrix.profile == 'Android' && steps.build.outcome == 'success' }}
+        shell: bash
+        env:
+          SDK_ROOT: ${{ steps.toolchain_android.outputs.sdk_root }}
+          JDK_ROOT: ${{ steps.toolchain_android.outputs.jdk_root }}
+        run: |
+          set -euo pipefail
+          APKSIGNER="$(ls "$SDK_ROOT"/build-tools/*/apksigner.bat | head -n 1)"
+          APK="$(find "$OUT/player" -name '*.apk' | head -n 1)"
+          test -n "$APK"
+          JAVA_HOME="$JDK_ROOT" "$APKSIGNER" verify --verbose --print-certs "$APK"
+
+      # The exported mini-game runtime is exercised in Node.js by the mini-game smoke test (it
+      # exports its own copy; on CI only the Release editor exists, which is what it picks up).
+      # The harness is not part of every checkout of this workflow: where it is absent the export
+      # is covered by the artifact checks above.
+      - name: Mini-game Node.js smoke test (${{ matrix.smoke_target }})
+        if: ${{ !cancelled() && matrix.smoke_target != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SMOKE=Tools/MiniGameSmokeTest/verify_minigame_build.py
+          if [ ! -f "$SMOKE" ]; then
+            echo "::notice::$SMOKE is not in this checkout; the export was verified by its artifact checks only."
+            exit 0
+          fi
+          python3 "$SMOKE" --project Tools/PlatformPackaging/ReferenceGame \
+            --targets "${{ matrix.smoke_target }}" --export-only --output "$RUNNER_TEMP/minigame-smoke"
+
+      # Informational for now: the hosted runners have no GPU, so a platform whose player cannot
+      # open a graphics device there reports a failed capture without failing the job.
+      - name: Capture player frames
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.capture }}
+        continue-on-error: true
+        shell: bash
+        run: python Tools/PlatformPackaging/capture_player.py --report "$OUT/package-report.json"
+
+      # One artifact per platform, with the key in every file name so the summary job can merge
+      # them into one folder.
+      - name: Stage report
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/package-report-$KEY"
+          mkdir -p "$STAGE"
+          copy() { if [ -f "$1" ]; then cp "$1" "$STAGE/$2"; fi; }
+          copy "$OUT/package-report.json"      "package-report-$KEY.json"
+          copy "$OUT/package-report.log"       "package-report-$KEY.log"
+          copy "$RUNNER_TEMP/toolchain-report-$KEY.json" "toolchain-report-$KEY.json"
+          copy "$RUNNER_TEMP/toolchain.log"            "toolchain-install-$KEY.txt"
+          copy "$RUNNER_TEMP/toolchain-resolve.log"    "toolchain-resolve-$KEY.txt"
+          copy "$RUNNER_TEMP/android-toolchain-lock-$KEY.json" "android-toolchain-lock-$KEY.json"
+          copy "$OUT/capture/capture-report.json" "capture-report-$KEY.json"
+          copy "$OUT/capture/player.log"       "player-$KEY.log"
+          copy "$OUT/capture/frame-000029.png" "capture-$KEY.png"
+          ls -la "$STAGE"
+
+      - name: Upload report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-report-${{ env.KEY }}
+          path: ${{ runner.temp }}/package-report-${{ env.KEY }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload player package
+        if: ${{ !cancelled() && needs.plan.outputs.upload == 'true' && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: player-${{ env.KEY }}
+          path: ${{ env.OUT }}/*.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  summary:
+    needs: [plan, package]
+    if: always() && needs.plan.outputs.matrix != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          sparse-checkout: Tools/PlatformPackaging
+
+      - name: Collect reports
+        if: always()
+        uses: actions/download-artifact@v4
+        with:
+          pattern: package-report-*
+          path: reports
+          merge-multiple: true
+
+      - name: Summarize
+        run: >-
+          python3 Tools/PlatformPackaging/summarize.py
+          --reports-dir reports
+          --expect "${{ needs.plan.outputs.keys }}"
+          --json reports/merged-reports.json
+
+      - name: Upload merged reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaging-summary
+          path: reports/
+          retention-days: 30

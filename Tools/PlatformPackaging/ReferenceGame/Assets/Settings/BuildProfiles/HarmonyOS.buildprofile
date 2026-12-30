@@ -1,0 +1,68 @@
+{
+  "$id": 1,
+  "$type": "XEngine.Editor.Build.Profiles.BuildProfile, XEngine.Editor",
+  "PipelineId": "xengine.harmonyos",
+  "PlatformSettings": {
+    "$id": 2,
+    "$type": "XEngine.Editor.Projects.Build.HarmonyOSBuildProfile, XEngine.Editor",
+    "TargetAbis": {
+      "$id": 3,
+      "$values": [
+        "arm64-v8a"
+      ]
+    },
+    "TargetApi": 13,
+    "OutputMode": 0L,
+    "ApplicationId": "com.xengine.game",
+    "VersionCode": 1,
+    "SigningReference": "None",
+    "RunDeviceId": "",
+    "AbilityName": "EntryAbility",
+    "InstallMode": 0L,
+    "CaptureRunScreenshot": true,
+    "CleanupNewInstallationOnFailure": false,
+    "VideoCodecs": 0L,
+    "ScriptingDefineSymbols": {
+      "$id": 4,
+      "$values": [
+
+      ]
+    }
+  },
+  "OverrideScenes": true,
+  "Scenes": {
+    "$id": 5,
+    "$values": [
+      {
+        "$id": 6,
+        "Path": "Scenes/SampleScene.scene",
+        "SceneGuid": "629066fb-8d3d-42cd-9a3d-d2c0cc1a238d",
+        "Enabled": true
+      }
+    ]
+  },
+  "OverrideOutputDirectory": false,
+  "OutputDirectory": "Builds",
+  "OverrideConfiguration": false,
+  "Configuration": 1L,
+  "OverridePackaging": false,
+  "PackagingMode": 1L,
+  "AssetMode": 1L,
+  "MaxPakSizeMB": 2048,
+  "SettingOverrides": {
+    "$id": 7,
+    "$values": [
+
+    ]
+  },
+  "AssetImportOverrides": {
+    "$id": 8,
+    "Enabled": false,
+    "MaxTextureSize": 0,
+    "ForceUncompressed": false,
+    "CompressMeshVertexData": false
+  },
+  "AssetPath": "Settings/BuildProfiles/HarmonyOS.buildprofile",
+  "AssetID": "dc835c9b-5ee4-40a0-9945-87291bc45ab1",
+  "Name": "HarmonyOS"
+}
