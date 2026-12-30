@@ -69,6 +69,16 @@ public sealed class GraphicsSettings : ProjectSettingsBase
     /// <summary>Point <see cref="StandardRenderPipeline.Default"/> at <see cref="DefaultPipeline"/>.</summary>
     public void ApplyPipeline()
     {
+        // Opening a project loads import settings before the asset backend
+        // exists. Clear the previous project's bindings and resolve these
+        // references once the new metadata has been indexed.
+        if (Runtime.Application.IsEditor && Runtime.AssetDatabase.Current == null)
+        {
+            StandardRenderPipelineGlobalSettings.Active = null;
+            StandardPipelineAssignment.GraphicsDefault = null;
+            return;
+        }
+
         ApplyGlobalSettings();
 
         // AssetRef.Res is non-blocking when async loading is on (the project default), so a

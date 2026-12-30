@@ -1920,9 +1920,17 @@ public partial class EditorApplication : Game
                 // menus, inspectors, and redirects are visible on first launch rather than only
                 // after the first script recompilation.
                 ReinitializeRegistries();
-                // Asset metadata is now loaded; re-apply GraphicsSettings so DefaultPipeline and
-                // PipelineGlobalSettings resolve in Edit Mode without waiting for Play Mode.
-                try { EditorRegistries.GetSettings<GraphicsSettings>().Apply(); } catch { }
+                // Both project defaults and tier overrides can reference imported assets.
+                // Step 1 applied scalar settings before the backend had any metadata.
+                try
+                {
+                    EditorRegistries.GetSettings<GraphicsSettings>().Apply();
+                    EditorRegistries.GetSettings<QualitySettingsPanel>().ApplyPipelineOverrides();
+                }
+                catch (Exception ex)
+                {
+                    Runtime.Debug.LogError($"Failed to bind project rendering settings: {ex}");
+                }
                 return true;
             case 3:
                 ApplyPendingDockLayout();
