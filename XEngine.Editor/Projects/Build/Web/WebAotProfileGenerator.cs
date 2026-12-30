@@ -102,6 +102,9 @@ internal static class WebAotProfileGenerator
         // boundary as the caller, including the common per-instance projection.
         "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryProjection",
         "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryClusterFilter",
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryViewEnvelope",
+        "XEngine.Runtime.Rendering.VirtualGeometry.PlanarReflectionVolume",
+        "XEngine.Runtime.Rendering.VirtualGeometry.PlanarReflectionWindow",
         "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryClusterCut",
         "XEngine.Runtime.VirtualGeometry.VirtualGeometryStream",
         "XEngine.Runtime.Rendering.WorldRenderGovernor",

@@ -22,6 +22,7 @@ CheckFrameLifetime();
 CheckOcclusion();
 CheckReflection();
 CheckReflectionWindow();
+CheckViewEnvelope();
 CheckProperties();
 CheckBrowserShaders();
 Console.WriteLine("PASS: page indexing, stable scene selection, portal visibility, frame boundaries, history, shader globals and WebGL2 interfaces.");
@@ -55,6 +56,57 @@ static void CheckIndexStaging()
     }
     catch (ArgumentException) { }
     Check(before == command._streamPos, "Invalid update left a partial command.");
+}
+
+static void CheckViewEnvelope()
+{
+    var eye = new Float3(3, 2, 7);
+    var f = Float3.Normalize(new Float3(.27f, -.32f, .9f));
+    var r = Float3.Normalize(Float3.Cross(Float3.UnitY, f));
+    var u = Float3.Cross(f, r);
+    var envelope = new VirtualGeometryViewEnvelope(eye, f, r, u, .65f, .4f);
+    Check(envelope.TryInclude(eye, f, r, u, .65f, .4f), "Stationary view rejected.");
+    Check(envelope.Translation == 0 && envelope.TanHalfWidth < .651f && envelope.TanHalfHeight < .401f,
+        "Stationary view expanded.");
+    int count = 0;
+    long allocated = GC.GetAllocatedBytesForCurrentThread();
+    for (int i = -40; i <= 40; i++)
+    {
+        float t = i / 40f;
+        var e = eye + new Float3(2*t, .2f*t, -.6f*t);
+        var forward = Float3.Normalize(f + r*(.27f*t) + u*(.13f*t*t));
+        var right = Float3.Normalize(Float3.Cross(Float3.UnitY, forward));
+        var up = Float3.Cross(forward, right);
+        float x = .85f + .18f*t, y = .55f - .12f*t;
+        Check(envelope.TryInclude(e, forward, right, up, x, y), "Valid moving lens rejected.");
+        float w = envelope.TanHalfWidth, h = envelope.TanHalfHeight;
+        float pad = envelope.Translation + .0002f;
+        for (int ix = -10; ix <= 10; ix++)
+            for (int iy = -6; iy <= 6; iy++)
+            {
+                var ray = forward + right*(x*ix/10) + up*(y*iy/6);
+                for (float z = .125f; z < 250; z *= 3)
+                {
+                    var p = e + ray*z - eye;
+                    float depth = Float3.Dot(p, f);
+                    Check(depth >= -pad &&
+                        MathF.Abs(Float3.Dot(p, r)) <= w*depth + pad*MathF.Sqrt(1+w*w) &&
+                        MathF.Abs(Float3.Dot(p, u)) <= h*depth + pad*MathF.Sqrt(1+h*h),
+                        "Motion guard lost a visible point.");
+                    count++;
+                }
+            }
+    }
+    long bytes = GC.GetAllocatedBytesForCurrentThread() - allocated;
+    Check(bytes == 0, "Motion envelope allocated per sample.");
+    var saved = envelope;
+    Check(!envelope.TryInclude(eye + new Float3(0,20,0), r, f, u, 1, 1) &&
+        !envelope.TryInclude(eye, f, r, u, float.NaN, .5f) &&
+        !envelope.TryInclude(new Float3(float.NaN,0,0), f, r, u, .8f, .5f),
+        "Invalid motion or a corner behind the optical plane needs a fresh view.");
+    Check(saved.Translation == envelope.Translation && saved.TanHalfWidth == envelope.TanHalfWidth &&
+        saved.TanHalfHeight == envelope.TanHalfHeight, "A rejected sample mutated the accepted frustum.");
+    Console.WriteLine($"PASS streamed motion envelope: {count} projected points, {bytes} allocated bytes.");
 }
 
 static void CheckReflectionWindow()
