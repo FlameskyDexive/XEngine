@@ -214,6 +214,18 @@ public readonly ref struct VirtualGeometryClusterCut
             {
                 if (_active[_group] == 0) continue;
                 var level = _levels[_group];
+                if (_cluster == 0 && level.CommonChild != Level.Mixed)
+                {
+                    // The same decision and depth apply to every cluster.
+                    // Per-cluster inspection still needs separate indices.
+                    if (level.CommonChild >= 0 && _active[level.CommonChild] == 1) continue;
+                    if (!_separate && _filter == null)
+                    {
+                        Current = new Range(level, 0, level.Clusters.Length, level.First, level.Count);
+                        _group++;
+                        return true;
+                    }
+                }
                 while (_cluster < level.Clusters.Length)
                 {
                     int start = _cluster, first = _offset, count = 0;

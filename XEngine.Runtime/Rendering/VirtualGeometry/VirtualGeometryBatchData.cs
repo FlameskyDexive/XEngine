@@ -61,6 +61,11 @@ public sealed class VirtualGeometryBatchData
         public int Depth { get; internal init; }
         /// <summary>Child group replacing each cluster. A negative entry is source geometry.</summary>
         public int[] Refines { get; internal set; } = [];
+        // A terminal group or a span with just one replacement never needs
+        // a per-cluster walk in an unfiltered, coalesced cut. Derived when
+        // loading the manifest, independent of geometry page residency.
+        internal const int Mixed = -2;
+        internal int CommonChild = Mixed;
         internal int[] Parents = [];
         public Cluster[] Clusters { get; internal init; } = [];
     }
@@ -113,6 +118,10 @@ public sealed class VirtualGeometryBatchData
         public Float3 Low { get; internal init; }
         public Float3 Extent { get; internal init; }
         public Part[] Parts { get; internal init; } = [];
+        /// <summary>Sphere about the decoded box center enclosing both the mesh
+        /// and all cluster centers. Scale by the largest absolute instance axis
+        /// before passing to VirtualGeometryOcclusion.MayHideCenters.</summary>
+        public float BoundsRadius { get; internal set; }
     }
 
     // One atomic unit of residency. It can span several IO pages. A group is never
@@ -234,6 +243,8 @@ public sealed class VirtualGeometryBatchData
     private void ReadParts(BinaryReader r, Mesh mesh, ref int vertex, ref int index)
     {
         byte[]? shorts = null;
+        Float3 pivot = mesh.Low + mesh.Extent * .5f;
+        float radiusSquared = Float3.Dot(mesh.Extent, mesh.Extent) * .25f;
         for (int j = 0; j < mesh.Parts.Length; j++)
         {
             var part = mesh.Parts[j] = new Part
@@ -267,6 +278,8 @@ public sealed class VirtualGeometryBatchData
                         c.Count <= 0 || c.Count > 3 * VirtualGeometryBatch.ClusterTriangles ||
                         c.Count % 3f != 0 || !float.IsFinite(c.Radius) || c.Radius < 0) throw Invalid();
                     total = checked(total + (int)c.Count);
+                    Float3 offset = c.Center - pivot;
+                    radiusSquared = MathF.Max(radiusSquared, Float3.Dot(offset, offset));
                 }
                 if (total != level.Count) throw Invalid();
                 if (HasHierarchy)
@@ -275,6 +288,8 @@ public sealed class VirtualGeometryBatchData
                         !float.IsFinite(level.Radius) || level.Radius < 0) throw Invalid();
                     level.Refines = new int[level.Clusters.Length];
                     r.BaseStream.ReadExactly(MemoryMarshal.AsBytes(level.Refines.AsSpan()));
+                    int firstChild = level.Refines[0];
+                    if (!level.Refines.AsSpan().ContainsAnyExcept(firstChild)) level.CommonChild = firstChild;
                     for (int k = 0; k < level.Refines.Length; k++)
                     {
                         int child = level.Refines[k];
@@ -334,6 +349,7 @@ public sealed class VirtualGeometryBatchData
             }
             vertex += part.VertexCount;
         }
+        mesh.BoundsRadius = MathF.Sqrt(radiusSquared);
     }
 
     /// <summary>Build a compact, stable ray proxy from the permanent cut.</summary>

@@ -284,6 +284,14 @@ Depth visualization can use `cut.RangesByDepth(filter)` and
 visible clusters of equal depth while preserving the individual colors on
 both sides of each depth transition.
 
+For large instances that pass the coarse visibility test, call
+`occlusion.MayHideCenters(center, radius)` before enabling per-cluster
+occlusion. Use the world position of `mesh.Low + mesh.Extent * 0.5f` and
+`mesh.BoundsRadius` multiplied by the greatest absolute scale component.
+This sphere encloses the cluster centers. A false result avoids all further
+occlusion queries on that instance in this view. Continue clipping against
+the frustum and any finite reflection window.
+
 A selector running on a worker or across browser frames can lag a moving
 camera. Use a `VirtualGeometryViewEnvelope` centered on the expected display
 pose. Call `TryInclude` with camera samples throughout the interval where the

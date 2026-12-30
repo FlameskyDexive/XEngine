@@ -34,6 +34,8 @@ public sealed class VirtualGeometryOcclusion
     private const float PerRadian = Columns / (2f * MathF.PI);
     private static readonly Float2[] s_directions = Directions();
     private readonly float[] _depth = new float[Columns * Rows];
+    private const int Shift = 3;
+    private readonly float[] _nearest = new float[Columns >> Shift];
     private Float3 _eye;
     private float _margin;
     private bool _valid;
@@ -86,6 +88,7 @@ public sealed class VirtualGeometryOcclusion
         _valid = false;
         if (walls.Length == 0 || !(maxDistance > 0f)) return;
         Array.Fill(_depth, float.PositiveInfinity);
+        Array.Fill(_nearest, float.PositiveInfinity);
         var origin = new Float2(eye.X, eye.Z);
         float far2 = maxDistance * maxDistance;
         foreach (ref readonly var wall in walls)
@@ -160,12 +163,42 @@ public sealed class VirtualGeometryOcclusion
             int row0 = (int)MathF.Ceiling(Row(lo));
             int row1 = (int)MathF.Floor(Row(hi));
             int column = (i & (Columns - 1)) * Rows;
+            if (row0 >= row1) continue;
+            ref float nearest = ref _nearest[(i & (Columns - 1)) >> Shift];
+            nearest = MathF.Min(nearest, zFar);
             for (int row = row0; row < row1; row++)
             {
                 ref float depth = ref _depth[column + row];
                 depth = MathF.Min(depth, zFar);
             }
         }
+    }
+
+    /// <summary>
+    /// Can any meshlet whose center lies inside this world sphere be hidden?
+    /// A false result lets a visible instance skip further occlusion queries.
+    /// A true result is inconclusive. Keep the individual tests in that case.
+    /// </summary>
+    public bool MayHideCenters(in Float3 center, float radius)
+    {
+        if (!_valid) return false;
+        Float3 v = center - _eye;
+        float d = MathF.Sqrt(v.X * v.X + v.Z * v.Z);
+        if (!float.IsFinite(d) || !(radius >= 0f)) return true;
+        // A hidden sphere must be blocked in the column through its center.
+        // Cover every such column, including at the azimuth wrap. Inflate
+        // for roundoff close to the eye. Enlarging the meshlet itself can
+        // only bring its front nearer, so it needs no additional allowance.
+        float r = radius + (d + radius + 1f) * 1e-5f;
+        if (!(d > r)) return true;
+        float far = d + r;
+        float angle = MathF.Atan2(v.X, v.Z) * PerRadian;
+        float extent = PerRadian * MathF.Min(MathF.PI * .5f, r / (d - r)) + .001f;
+        int first = (int)MathF.Floor(angle - extent) >> Shift;
+        int last = (int)MathF.Floor(angle + extent) >> Shift;
+        for (int i = first; i <= last; ++i)
+            if (_nearest[i & (_nearest.Length - 1)] < far) return true;
+        return false;
     }
 
     /// <summary>True only if every bin touched by the sphere has a nearer blocker.</summary>

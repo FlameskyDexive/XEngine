@@ -120,6 +120,14 @@ for (int m = 0; m < dag.Meshes.Length; m++)
         }
         foreach (var g in part.Levels)
         {
+            foreach (var cluster in g.Clusters)
+            {
+                Float3 p = cluster.Center - (b.Low + b.Extent * .5f);
+                Require(MathF.Sqrt(Float3.Dot(p, p)) <= b.BoundsRadius, "Cluster center beyond occlusion bound");
+            }
+            int firstChild = g.Refines[0];
+            Require(g.CommonChild == (g.Refines.All(v => v == firstChild) ? firstChild : Batch.Level.Mixed),
+                "Wrong uniform replacement classification");
             if (g.Parents.Length > 1) parents++;
             int first = g.First;
             Require(g.Vertex == src.Vertex, "Wrong base vertex");
@@ -206,13 +214,24 @@ for (int m = 0; m < dag.Meshes.Length; m++)
                     partial |= draw > 0 && draw < g.Count;
                     expected += draw;
                 }
+                var referenceRanges = cut.Ranges(true);
                 foreach (var range in cut.Ranges())
                 {
+                    int cursor = range.FirstIndex;
+                    for (int i = 0; i < range.ClusterCount; i++)
+                    {
+                        Require(referenceRanges.MoveNext(), "Merged cut emitted a spurious cluster");
+                        var one = referenceRanges.Current;
+                        Require(one.Level == range.Level && one.FirstCluster == range.FirstCluster + i &&
+                            one.FirstIndex == cursor && one.ClusterCount == 1, "Reordered merged cut");
+                        cursor += one.IndexCount;
+                    }
+                    Require(cursor == range.FirstIndex + range.IndexCount, "Merged cut crossed an invisible cluster");
                     Require(range.IndexCount > 0 && range.FirstIndex >= range.Level.First &&
                         range.FirstIndex + range.IndexCount <= range.Level.First + range.Level.Count, "Invalid merged range");
                     emitted += range.IndexCount;
                 }
-                Require(expected > 0 && emitted == expected, "Wrong range coverage");
+                Require(!referenceRanges.MoveNext() && expected > 0 && emitted == expected, "Wrong range coverage");
                 int split = 0;
                 foreach (var range in cut.Ranges(true))
                 {

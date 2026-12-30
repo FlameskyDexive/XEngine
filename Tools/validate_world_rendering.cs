@@ -291,6 +291,44 @@ static void CheckOcclusion()
     }
     buffer.Build(eye, []);
     Check(!buffer.IsOccluded(new(11, 2, 20), 1f), "Empty buffer retained a stale occluder.");
+    Check(!buffer.MayHideCenters(new(11, 2, 20), 1f), "Empty sectors retained a stale occluder.");
+    var random = new Random(7823);
+    int checkedCenters = 0, visible = 0, hidden = 0;
+    for (int view = 0; view < 32; view++)
+    {
+        eye = new Float3(2, view % 2 == 0 ? 1.5f : -3, 1);
+        var walls = new VerticalOccluder[4];
+        for (int j = 0; j < walls.Length; j++)
+        {
+            float a = 2f * MathF.PI * (j + view / 32f) / walls.Length;
+            float d = 8 + j * 10;
+            var middle = new Float2(eye.X + MathF.Sin(a) * d, eye.Z + MathF.Cos(a) * d);
+            var side = new Float2(MathF.Cos(a) * d * .5f, -MathF.Sin(a) * d * .5f);
+            walls[j] = new(middle - side, middle + side, -1, 12);
+        }
+        if (eye.Y > 0) buffer.Build(eye, walls);
+        else buffer.BuildReflection(eye, 0, walls);
+        for (int i = 0; i < 1024; ++i)
+        {
+            float a = 2f * MathF.PI * i / 1024;
+            float d = random.NextSingle() * 70f;
+            var center = eye + new Float3(MathF.Sin(a) * d, random.NextSingle() * 10, MathF.Cos(a) * d);
+            float radius = random.NextSingle() * 5;
+            bool mayHide = buffer.MayHideCenters(center, radius);
+            for (int k = 0; k < 4; ++k)
+            {
+                float b = random.NextSingle() * 2f * MathF.PI;
+                var sub = center + new Float3(MathF.Cos(b), 0, MathF.Sin(b)) * (k == 0 ? 0 : radius);
+                bool occluded = buffer.IsOccluded(sub, random.NextSingle());
+                Check(mayHide || !occluded, "A rejected sector contained an occluded cluster center");
+                if (!mayHide) visible++;
+                if (occluded) hidden++;
+                checkedCenters++;
+            }
+        }
+    }
+    Check(visible > 10000 && hidden > 10000, "Sector classification not exercised");
+    Console.WriteLine($"PASS {checkedCenters} meshlet centers, {visible} early visible, {hidden} hidden");
 }
 
 static void CheckExpansion()
