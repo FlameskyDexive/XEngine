@@ -705,6 +705,7 @@
   "buildprofile.import_overrides": "에셋 임포트 재정의",
   "buildprofile.import_enabled": "재정의 활성화",
   "buildprofile.import_max_texture": "최대 텍스처 크기",
+  "buildprofile.binary_variant": "바이너리 변형 폴더",
   "buildprofile.import_uncompressed": "비압축 강제",
   "buildprofile.create_title": "빌드 프로필 추가",
   "buildprofile.create": "만들기",

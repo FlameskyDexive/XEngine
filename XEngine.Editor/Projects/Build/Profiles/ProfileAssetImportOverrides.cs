@@ -31,6 +31,9 @@ public sealed class ProfileAssetImportOverrides
     /// <summary>Pack bounded normal/tangent/color GPU vertex streams; preserves CPU data and skinning precision.</summary>
     public bool CompressMeshVertexData;
 
+    /// <summary>Optional BuildVariants subfolder mirroring project .bytes paths relative to Assets.</summary>
+    public string BinaryVariant = string.Empty;
+
     /// <summary>
     /// Effective clamp, or 0 when no clamping applies. Non-power-of-two requests round down to the
     /// nearest power of two so the value always matches what the encoders can emit.

@@ -705,6 +705,7 @@
   "buildprofile.import_overrides": "Переопределения импорта ресурсов",
   "buildprofile.import_enabled": "Включить переопределения",
   "buildprofile.import_max_texture": "Максимальный размер текстуры",
+  "buildprofile.binary_variant": "Папка варианта двоичных данных",
   "buildprofile.import_uncompressed": "Принудительно без сжатия",
   "buildprofile.create_title": "Добавить профиль сборки",
   "buildprofile.create": "Создать",

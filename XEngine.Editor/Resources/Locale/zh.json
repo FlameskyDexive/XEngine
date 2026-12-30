@@ -530,6 +530,7 @@
   "buildprofile.import_overrides": "资源导入覆盖",
   "buildprofile.import_enabled": "启用覆盖",
   "buildprofile.import_max_texture": "最大贴图尺寸",
+  "buildprofile.binary_variant": "二进制资源变体目录名",
   "buildprofile.import_uncompressed": "强制不压缩",
   "buildprofile.create_title": "新增构建配置文件",
   "buildprofile.create": "创建",

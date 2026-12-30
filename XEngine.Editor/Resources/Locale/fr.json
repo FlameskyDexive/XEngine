@@ -705,6 +705,7 @@
   "buildprofile.import_overrides": "Remplacements d’importation",
   "buildprofile.import_enabled": "Activer les remplacements",
   "buildprofile.import_max_texture": "Taille maximale des textures",
+  "buildprofile.binary_variant": "Dossier de variante binaire",
   "buildprofile.import_uncompressed": "Forcer sans compression",
   "buildprofile.create_title": "Ajouter un profil de compilation",
   "buildprofile.create": "Créer",

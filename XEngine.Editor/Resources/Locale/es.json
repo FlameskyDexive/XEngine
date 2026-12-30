@@ -705,6 +705,7 @@
   "buildprofile.import_overrides": "Sobrescrituras de importación",
   "buildprofile.import_enabled": "Activar sobrescrituras",
   "buildprofile.import_max_texture": "Tamaño máximo de textura",
+  "buildprofile.binary_variant": "Carpeta de variantes binarias",
   "buildprofile.import_uncompressed": "Forzar sin compresión",
   "buildprofile.create_title": "Añadir perfil de compilación",
   "buildprofile.create": "Crear",

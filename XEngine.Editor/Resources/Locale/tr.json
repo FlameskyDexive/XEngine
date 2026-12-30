@@ -705,6 +705,7 @@
   "buildprofile.import_overrides": "Varlık içe aktarma geçersiz kılmaları",
   "buildprofile.import_enabled": "Geçersiz kılmaları etkinleştir",
   "buildprofile.import_max_texture": "En büyük doku boyutu",
+  "buildprofile.binary_variant": "İkili varlık çeşidi klasörü",
   "buildprofile.import_uncompressed": "Sıkıştırmayı devre dışı bırak",
   "buildprofile.create_title": "Derleme profili ekle",
   "buildprofile.create": "Oluştur",

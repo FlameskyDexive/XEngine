@@ -538,6 +538,7 @@
   "buildprofile.import_overrides": "Asset Import Overrides",
   "buildprofile.import_enabled": "Enable Overrides",
   "buildprofile.import_max_texture": "Max Texture Size",
+  "buildprofile.binary_variant": "Binary variant folder",
   "buildprofile.import_uncompressed": "Force Uncompressed",
   "buildprofile.create_title": "Add Build Profile",
   "buildprofile.create": "Create",
