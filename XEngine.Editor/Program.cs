@@ -140,6 +140,9 @@ public static class Program
     /// <summary>Optional output PNG path for <see cref="PanelScreenshotType"/>.</summary>
     public static string? PanelScreenshotOut { get; private set; }
 
+    /// <summary>Optional case-sensitive log prefix to wait for before settling a panel capture.</summary>
+    public static string? PanelScreenshotReadyPrefix { get; private set; }
+
     /// <summary>When set, select this asset (project-relative path or GUID) after the project is ready.</summary>
     public static string? SelectAssetPath { get; private set; }
 
@@ -343,6 +346,9 @@ public static class Program
 
         (["--screenshot-out"], (args) => PanelScreenshotOut = args[0], 1,
             "Output PNG path for --panel-screenshot"),
+
+        (["--screenshot-ready"], (args) => PanelScreenshotReadyPrefix = args[0], 1,
+            "Wait for a new info or success log starting with this text before settling --panel-screenshot (120s default timeout)"),
 
         (["--select-asset"], (args) => SelectAssetPath = args[0], 1,
             "Select an asset (project-relative path or GUID) after the project is ready"),

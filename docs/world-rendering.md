@@ -255,6 +255,18 @@ asset, `HasHierarchy` is false and a separate legacy selector is required.
   `VgPageUploadBytes` and `SurfaceCachePasses`. Resident bytes cover managed VG
   geometry buffers and exclude per-draw scratch buffers and driver overhead.
 
+## Capture a streamed editor view
+
+For `--play-on-load --panel-screenshot` you can pass
+`--screenshot-ready "[World] first view ready"` and emit an info or success
+log with this prefix once the initial visible pages and draw lists are ready.
+Matching is literal and case-sensitive. The editor arms the match just before
+Play, so a previous import or old log file cannot satisfy it. The optional
+`XENGINE_SCREENSHOT_DELAY` interval begins after that signal. A missing signal
+exits with an error without writing the screenshot after 120 seconds by
+default. Set `XENGINE_SCREENSHOT_TIMEOUT` to a positive integer number of
+seconds to change this wait. Captures without the option keep their timer.
+
 ## Verify from the engine root
 
 ```powershell

@@ -123,6 +123,7 @@ public partial class EditorApplication : Game
     private string _activeLayoutName = "Default";
     private float _autoPanelScreenshotReadyAt = -1f;
     private bool _autoPanelScreenshotDone;
+    private bool _panelCaptureArmed;
     private bool _playOnLoadTriggered;
     private bool _startupSelectionApplied;
     private bool _startupVisibilityApplied;
@@ -3719,6 +3720,17 @@ public partial class EditorApplication : Game
         if (!_startupVisibilityApplied)
             return;
 
+        // Arm before EnterPlayMode and before opening the panel. Either can
+        // emit the signal synchronously. Ignore stale records from import.
+        if (!_panelCaptureArmed && !string.IsNullOrWhiteSpace(Program.PanelScreenshotReadyPrefix))
+        {
+            _panelCaptureArmed = true;
+            int limit = int.TryParse(Environment.GetEnvironmentVariable("XENGINE_SCREENSHOT_TIMEOUT"), out int seconds)
+                && seconds > 0 ? seconds : 120;
+            EditorLog.PanelCapture = new PanelCaptureGate(Program.PanelScreenshotReadyPrefix,
+                TimeSpan.FromSeconds(limit), System.Diagnostics.Stopwatch.GetTimestamp());
+        }
+
         // --play-on-load: enter play mode before the capture window so the shot shows the
         // ANIMATED state (skinning/animation acceptance), then quit as usual.
         if (Program.PlayOnLoad && !_playOnLoadTriggered && !Application.IsPlaying)
@@ -3737,6 +3749,27 @@ public partial class EditorApplication : Game
             EditorRuntimeTools.EnsurePanelOpenForCapture(Program.PanelScreenshotType);
             InvalidateSurface(EditorSurfaceDirtyReason.ExplicitRepaint);
             return;
+        }
+        if (EditorLog.PanelCapture is { } gate)
+        {
+            var status = gate.Poll(System.Diagnostics.Stopwatch.GetTimestamp());
+            if (status == PanelCaptureGate.Status.Waiting)
+            {
+                InvalidateSurface(EditorSurfaceDirtyReason.ExplicitRepaint);
+                return;
+            }
+            EditorLog.PanelCapture = null;
+            if (status == PanelCaptureGate.Status.TimedOut)
+            {
+                _autoPanelScreenshotDone = true;
+                Runtime.Debug.LogError($"Panel screenshot timed out waiting for log prefix '{gate.Prefix}'.");
+                Environment.ExitCode = 1;
+                Game.Quit();
+                return;
+            }
+            // Let post-processing history settle after the signal, even
+            // when importing the level took longer than the usual delay.
+            _autoPanelScreenshotReadyAt = Time.UnscaledTotalTime;
         }
         float settleSeconds = 4f;
         if (float.TryParse(Environment.GetEnvironmentVariable("XENGINE_SCREENSHOT_DELAY"), out float parsed))
