@@ -12,6 +12,7 @@ internal sealed record CaptureManifest(
     [property: JsonPropertyName("Height")] int Height,
     [property: JsonPropertyName("Fps")] int Fps,
     int RequestedFrames,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int WarmupFrames,
     int CapturedFrames,
     IReadOnlyList<string> FrameHashes,
     string? InputScript,

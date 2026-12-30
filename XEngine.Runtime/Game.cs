@@ -85,6 +85,7 @@ public abstract class Game
     private bool _platformOwnsCaptureLoop;
     private InputReplay? _captureInputReplay;
     private int _captureFrameIndex;
+    private int _captureWarmup;
     private long _captureSimulationFrame;
     private readonly List<string> _captureFrameHashes = [];
     private readonly List<double> _captureFrameTimes = [];
@@ -158,12 +159,13 @@ public abstract class Game
     private void ConfigureCapture(CaptureOptions options, bool platformOwnsLoop)
     {
         ArgumentNullException.ThrowIfNull(options);
-        if (options.Width <= 0 || options.Height <= 0 || options.Frames <= 0 ||
+        if (options.Width <= 0 || options.Height <= 0 || options.Frames <= 0 || options.WarmupFrames < 0 ||
             options.Fps <= 0 || (long)options.Width * options.Height > Array.MaxLength / 4)
             throw new ArgumentOutOfRangeException(nameof(options), "Invalid dimensions or duration.");
         _platformOwnsCaptureLoop = platformOwnsLoop;
         _captureOptions = options;
         _captureFrameIndex = 0;
+        _captureWarmup = options.WarmupFrames;
         _captureSimulationFrame = 0;
         _captureFrameHashes.Clear();
         _captureFrameTimes.Clear();
@@ -280,7 +282,7 @@ public abstract class Game
                 EndUpdate();
                 _profilerTelemetryPublisher?.TryPublish();
 
-                if (_captureOptions != null)
+                if (_captureOptions != null && _captureWarmup == 0)
                 {
                     _captureFrameTimes.Add((System.Diagnostics.Stopwatch.GetTimestamp() - frameStartTicks)
                         * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
@@ -480,6 +482,13 @@ public abstract class Game
         }
 
         Graphics.FlushDeferredDisposes();
+        // Execute the real simulation, replay, rendering, residency and temporal
+        // history. Never read back, hash or write the disposable preroll frames.
+        if (_captureWarmup > 0)
+        {
+            _captureWarmup--;
+            return;
+        }
         byte[] pixels = _capturePixels ??= new byte[options.Width * options.Height * 4];
         _captureTarget.MainTexture.GetData<byte>(pixels);
         // glGetTexImage and glReadPixels start at the bottom-left. Only normalize
@@ -527,6 +536,7 @@ public abstract class Game
             Height: options.Height,
             Fps: options.Fps,
             RequestedFrames: options.Frames,
+            WarmupFrames: options.WarmupFrames,
             CapturedFrames: _captureFrameIndex,
             FrameHashes: _captureFrameHashes,
             InputScript: options.InputScriptPath,
@@ -1110,6 +1120,9 @@ public sealed class CaptureOptions
     public int Height = 720;
     public int Fps = 30;
     public int Frames = 90;
+    /// <summary>Additional simulation and render frames before file zero. Replay
+    /// frame indices include this lead-in. Frames counts only the saved images.</summary>
+    public int WarmupFrames;
     public string OutputDirectory = "capture";
     public float FixedDeltaSeconds = 1f / 30f;
     public string? InputScriptPath;

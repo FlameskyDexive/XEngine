@@ -679,6 +679,7 @@ public class DesktopBuildPipeline : BuildPipeline
                 var __opts = new XEngine.Runtime.HeadlessRunOptions();
                 string __captureDir = null;
                 int __captureFrames = 0;
+                int __captureWarmup = 0;
                 int __captureFps = 30;
                 int __captureWidth = {{desktopProfile.WindowWidth}};
                 int __captureHeight = {{desktopProfile.WindowHeight}};
@@ -693,6 +694,7 @@ public class DesktopBuildPipeline : BuildPipeline
                     else if (__args[__i] == "--telemetry") __opts.TelemetryPath = __args[__i + 1];
                     else if (__args[__i] == "--stop-on-error") __opts.StopOnError = true;
                     else if (__args[__i] == "--capture-dir") __captureDir = __args[__i + 1];
+                    else if (__args[__i] == "--capture-warmup" && int.TryParse(__args[__i + 1], out var __pre)) __captureWarmup = __pre;
                     else if (__args[__i] == "--capture-frames" && int.TryParse(__args[__i + 1], out var __cf)) __captureFrames = __cf;
                     else if (__args[__i] == "--capture-fps" && int.TryParse(__args[__i + 1], out var __cfps)) __captureFps = __cfps;
                     else if (__args[__i] == "--capture-width" && int.TryParse(__args[__i + 1], out var __cw)) __captureWidth = __cw;
@@ -704,6 +706,7 @@ public class DesktopBuildPipeline : BuildPipeline
                     {
                         OutputDirectory = __captureDir,
                         Frames = __captureFrames > 0 ? __captureFrames : 90,
+                        WarmupFrames = __captureWarmup,
                         Fps = __captureFps,
                         Width = __captureWidth,
                         Height = __captureHeight,
