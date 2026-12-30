@@ -8,6 +8,7 @@
 using System.Runtime.InteropServices;
 using XEngine.Vector;
 using XEngine.Runtime.Rendering;
+using XEngine.Runtime.Rendering.VirtualGeometry;
 using XEngine.Runtime;
 using XEngine.Runtime.Backends.WebGPU;
 using XEngine.Runtime.Resources;
@@ -29,12 +30,17 @@ try
 {
     var gpu = (WebGPUGraphicsDevice)Graphics.BackendDevice!;
     Console.WriteLine(gpu.Capabilities.BackendName);
+    VerifyTextureUpload(gpu);
+    VerifyMaterialSnapshots();
     VerifyCulling(gpu);
+    VerifyExpansion(gpu);
+    VerifyPartitions(gpu);
     VerifyGi(gpu);
+    VerifyFilter(gpu);
     VerifyScene(gpu);
-    if (errors != 0 || gpu.ComputePipelineCount != 5)
+    if (errors != 0 || gpu.ComputePipelineCount != 6)
         throw new Exception($"Validation errors={errors}, cached compute pipelines={gpu.ComputePipelineCount}.");
-    Console.WriteLine("PASS: five WebGPU pipelines, direct + indirect dispatch, readback, indexed indirect drawing and GI.");
+    Console.WriteLine("PASS: six WebGPU pipelines, direct + indirect dispatch, page expansion, indexed indirect drawing and GI.");
 }
 finally
 {
@@ -47,6 +53,67 @@ static ShaderVariant Kernel(DefaultShader asset, string name)
     if (!shader.GetPass(name).TryGetVariant(null, out var variant) || variant == null || !variant.Bytecode!.HasCompute)
         throw new Exception($"Could not compile {asset}/{name}.");
     return variant;
+}
+
+static void VerifyMaterialSnapshots()
+{
+    var shader = Shader.LoadDefault(DefaultShader.Standard);
+    using var material = new Material(shader);
+    material.SetFloat("_SnapshotValue", 1f);
+    RenderStats.AdvanceFrameIndex();
+    var initial = material.GetOrRentRenderSnapshot(shader, out bool initialPooled);
+    material.SetFloat("_SnapshotValue", 2f);
+    var secondPass = material.GetOrRentRenderSnapshot(shader, out bool secondPooled);
+    RenderStats.AdvanceFrameIndex();
+    var nextPass = material.GetOrRentRenderSnapshot(shader, out bool nextPooled);
+    material.SetFloat("_SnapshotValue", 3f);
+    var lastPass = material.GetOrRentRenderSnapshot(shader, out bool lastPooled);
+    if (initialPooled || !secondPooled || !nextPooled || !lastPooled ||
+        initial.GetFloat("_SnapshotValue") != 1 || secondPass.GetFloat("_SnapshotValue") != 2 ||
+        nextPass.GetFloat("_SnapshotValue") != 2 || lastPass.GetFloat("_SnapshotValue") != 3)
+        throw new Exception("Material versions must not alias across queued draws.");
+    PropertyStatePool.Return(secondPass);
+    PropertyStatePool.Return(nextPass);
+    PropertyStatePool.Return(lastPass);
+    RenderStats.AdvanceFrameIndex();
+    RenderStats.AdvanceFrameIndex();
+    var stable = material.GetOrRentRenderSnapshot(shader, out bool stablePooled);
+    if (stablePooled || stable.GetFloat("_SnapshotValue") != 3 ||
+        !ReferenceEquals(stable, material.GetOrRentRenderSnapshot(shader, out _)))
+        throw new Exception("Stable materials did not resume caching after a dynamic pass.");
+}
+
+static void VerifyTextureUpload(WebGPUGraphicsDevice gpu)
+{
+    byte[] rows = [4,7,9,255, 12,14,29,64, 244,102,15,19, 20,21,23,71];
+    byte[] png = XEngine.Runtime.Capture.PngEncoder.Encode(rows, 2, 2);
+    using var input = new MemoryStream(png, writable: false);
+    var image = Texture2D.DecodeForUpload(input);
+    Graphics.BeginFrame();
+    using var sampled = image.Upload(generateMipmaps: true);
+    using var cached = image.Upload(retainSourcePixels: true);
+    input.Position = 0;
+    using var legacy = Texture2D.FromStream(input);
+    sampled.SetTextureSamplerParameters(0, 4);
+    Graphics.EndFrameAndWait();
+    Texture2D.FlipRows(rows, 2, 2);
+    if (sampled._importedPixels != null || cached._importedPixels == null ||
+        !rows.AsSpan().SequenceEqual(cached._importedPixels) ||
+        !rows.AsSpan().SequenceEqual(legacy._importedPixels))
+        throw new Exception("Runtime and imported textures have inconsistent CPU pixel ownership.");
+    var native = gpu.Textures[sampled.Handle.Handle];
+    if (!rows.AsSpan().SequenceEqual(gpu.ReadTexture2D(native, 0)))
+        throw new Exception("Decoded RGBA payload changed during texture upload.");
+    if (native.AnisoLevel != 4 || native.EffectiveAnisotropy(QualitySettings.AnisotropicFilteringMode.Enable) != 4 ||
+        native.EffectiveAnisotropy(QualitySettings.AnisotropicFilteringMode.Disable) != 1 ||
+        native.EffectiveAnisotropy(QualitySettings.AnisotropicFilteringMode.ForceEnable) != 8)
+        throw new Exception("WebGPU did not honor the texture sampler override or quality setting.");
+    Graphics.BeginFrame();
+    sampled.SetTextureFilters(TextureMin.LinearMipmapNearest, TextureMag.Linear);
+    Graphics.EndFrameAndWait();
+    if (native.EffectiveAnisotropy(QualitySettings.AnisotropicFilteringMode.ForceEnable) != 1)
+        throw new Exception("Anisotropy requires a linear mipmap filter on WebGPU.");
+    Console.WriteLine("Texture upload, cache retention, orientation and sampler quality passed.");
 }
 
 static void VerifyCulling(WebGPUGraphicsDevice gpu)
@@ -112,6 +179,134 @@ static void VerifyCulling(WebGPUGraphicsDevice gpu)
             throw new Exception("GPU cluster selection or indexed indirect render failed.");
     }
     fb.Dispose();
+}
+
+static void VerifyExpansion(WebGPUGraphicsDevice gpu)
+{
+    const int count = 65539; // Cross the WebGPU X limit and leave a partial last row.
+    var (x, y) = VirtualGeometryBatch.ExpansionGrid(count);
+    uint[] descriptors = new uint[(count + 1) * 4];
+    uint[] source = new uint[VirtualGeometryBatch.ClusterTriangles * 3];
+    for (int i = 0; i < source.Length; i++) source[i] = (uint)(65535 - i);
+    uint[] expected = new uint[(count - 1) * 3 + source.Length];
+    descriptors[0] = count;
+    descriptors[1] = x;
+    for (int i = 0; i < count; i++)
+    {
+        int offset = (i + 1) * 4;
+        int n = i == count - 1 ? source.Length : 3;
+        uint section = (uint)i % 65535u;
+        descriptors[offset] = 0;
+        descriptors[offset + 1] = (uint)(i * 3);
+        descriptors[offset + 2] = (uint)n;
+        descriptors[offset + 3] = section;
+        VirtualGeometryBatch.ExpandCpu(source.AsSpan(0, n), expected.AsSpan(i * 3, n), section);
+    }
+    using var pages = Graphics.CreateBuffer(BufferType.StructuredBuffer, descriptors);
+    using var indices = Graphics.CreateBuffer(BufferType.StructuredBuffer, source);
+    using var expanded = Graphics.CreateBuffer(BufferType.IndirectBuffer, new uint[expected.Length]);
+    using var cmd = Graphics.GetCommandBuffer();
+    cmd.SetComputeShader(Kernel(DefaultShader.VirtualGeometryCull, "ExpandPages"));
+    cmd.SetBuffer("_PageIndices", indices);
+    cmd.SetBuffer("_ExpandedIndices", expanded);
+    cmd.SetBuffer("_PageClusters", pages);
+    cmd.DispatchCompute(x, y, 1);
+    cmd.ResourceBarrier(GpuBarrierKind.ComputeToVertex, expanded);
+    Graphics.SubmitAndWait(cmd);
+    var result = MemoryMarshal.Cast<byte, uint>(gpu.ReadBuffer(gpu.Buffers[expanded.Handle], 0, expected.Length * 4));
+    if (!result.SequenceEqual(expected)) throw new Exception("Expanded page indices differ from the CPU cut.");
+    Console.WriteLine($"Pages {count}: {x} x {y} grid, {expected.Length} indices matched.");
+}
+
+static void VerifyPartitions(WebGPUGraphicsDevice gpu)
+{
+    using var scene = new Scene();
+    var owner = new GameObject("Partitions");
+    scene.Add(owner);
+    using var material = new Material(Shader.LoadDefault(DefaultShader.Standard));
+    using var input = Graphics.CreateBuffer(BufferType.StructuredBuffer, new uint[] { 2, 0, 1 });
+    using var dummy = Graphics.CreateBuffer(BufferType.StructuredBuffer, new uint[32]);
+    var storage = new VirtualGeometryBatch.Storage(dummy, input, dummy, dummy, 3);
+    using var batch = new VirtualGeometryBatch(owner, default, storage, [material], []);
+    var visible = new List<IRenderable>();
+    foreach (int sections in new[] { 1, 65535, 65536, 0, 65539, 7 })
+    {
+        batch.Begin();
+        for (int i = 0; i < sections; i++) batch.Select(0, 0, 3, 0, 0, 0);
+        batch.Publish();
+        visible.Clear();
+        batch.Collect(visible);
+        if (visible.Count != (sections + 65534) / 65535 || batch.VisibleTriangles != sections ||
+            batch.VisibleClusters != sections)
+            throw new Exception($"Partitioning failed for {sections} sections.");
+        int triangles = 0;
+        foreach (VirtualGeometryBatch.BatchDraw draw in visible)
+        {
+            using var cmd = Graphics.GetCommandBuffer();
+            draw.Batch.Expand(cmd);
+            Graphics.SubmitAndWait(cmd);
+            var element = gpu.Buffers[draw.VertexArray.Indices!.Handle];
+            var output = MemoryMarshal.Cast<byte, uint>(gpu.ReadBuffer(element, 0, draw.Count * sizeof(uint)));
+            for (int i = 0; i < draw.Count; i += 3)
+            {
+                uint start = (uint)(i / 3) << 16;
+                if (output[i] != start + 2 || output[i + 1] != start || output[i + 2] != start + 1)
+                    throw new Exception($"Lost or reordered section at {i / 3}.");
+            }
+            triangles += draw.Count / 3;
+        }
+        if (triangles != sections) throw new Exception("Visible count differed from actual draw ranges.");
+    }
+    Console.WriteLine("Pages partition rollover, shrink, empty and reuse passed.");
+}
+
+static void VerifyFilter(WebGPUGraphicsDevice gpu)
+{
+    var variant = Kernel(DefaultShader.SurfaceCacheCompute, "PatchUpdate");
+    foreach (int count in new[] { 1, 31, 63, 64, 65, 129, 1024 })
+    {
+        float[] source = new float[count * 12];
+        for (int i = 0; i < count; i++)
+        {
+            source[i * 12] = i * 0.019f;
+            source[i * 12 + 5] = 1;
+            source[i * 12 + 8] = (i % 7) * 0.3f;
+            source[i * 12 + 11] = 0.5f;
+        }
+        using var buffer = Graphics.CreateBuffer(BufferType.StructuredBuffer, source, dynamic: true);
+        byte[]? previous = null;
+        for (int frame = 0; frame < 3; frame++)
+        {
+            using var cmd = Graphics.GetCommandBuffer();
+            cmd.UpdateBuffer<float>(buffer, source);
+            cmd.SetComputeShader(variant);
+            cmd.SetInt("_PatchCount", count);
+            cmd.SetBuffer("_Patches", buffer);
+            cmd.DispatchCompute(1, 1, 1);
+            Graphics.SubmitAndWait(cmd);
+            byte[] bytes = gpu.ReadBuffer(gpu.Buffers[buffer.Handle], 0, source.Length * 4);
+            if (previous != null && !bytes.AsSpan().SequenceEqual(previous))
+                throw new Exception($"Filter output changed at count={count}.");
+            previous = bytes;
+            var filtered = MemoryMarshal.Cast<byte, float>(bytes);
+            for (int i = 0; i < count; i++)
+            {
+                float energy = source[i * 12 + 8], weight = 1f;
+                for (int j = 0; j < count; j += Math.Max(1, count / 32))
+                {
+                    float d = source[j * 12] - source[i * 12];
+                    if (i == j || d * d >= 9f) continue;
+                    float w = 0.075f * MathF.Exp(-0.5f * d * d);
+                    weight += w;
+                    energy += source[j * 12 + 8] * w;
+                }
+                float value = filtered[i * 12 + 8];
+                if (!float.IsFinite(value) || MathF.Abs(value - energy / weight) > 0.00005f || filtered[i * 12 + 11] != 0.5f)
+                    throw new Exception($"Filter mismatch at {i}/{count}: {value} vs {energy / weight}.");
+            }
+        }
+    }
+    Console.WriteLine("SurfaceCache: deterministic filtering matched the reference up to 1024 patches.");
 }
 
 static void VerifyGi(WebGPUGraphicsDevice gpu)
