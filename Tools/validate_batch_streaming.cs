@@ -177,13 +177,36 @@ try
                 stream.BeginSelection();
                 stream.ResolveLevel(data.Meshes[1].Parts[0], 0, 100);
                 stream.Prefetch(stream.RecordView());
-                Check(stream.MissingGroups == 0 && stream.PendingGroups == 1, "Prefetch blocked an active view");
+                Check(stream.MissingGroups == 0 && stream.PendingGroups == 0 && stream.BudgetLimitedGroups == 0,
+                    "Unplaceable prefetch blocked an active view");
+                long priorReads = cache.Stats.CompletedReads;
                 for (int i = 0; i < 12; i++) { Step(); Thread.Sleep(1); }
+                Check(cache.Stats.CompletedReads == priorReads, "Read an inadmissible prediction");
                 Verify(tree, 0);
                 stream.ClearPrefetch();
             }
         }
         Check(stream.Evictions >= 4, "Expected slot reuse");
+        (int, int) Both(int a, int b)
+        {
+            stream.BeginSelection();
+            int one = stream.ResolveLevel(data.Meshes[0].Parts[0], 0, a);
+            int two = stream.ResolveLevel(data.Meshes[1].Parts[0], 0, b);
+            stream.PublishSelection();
+            Check(stream.BudgetLimitedGroups == 1, "Did not account for constrained visibility");
+            return (one, two);
+        }
+        // The pool fits one tree. Keep it stable across near-tied priorities.
+        Check(Both(100, 102) == (0, 1) && stream.MissingGroups == 0, "Near tie caused thrashing");
+        Check(Both(100, 400) == (0, 1), "In-flight addresses changed");
+        cache.BeginFrame(limits);
+        Check(stream.Advance(cache), "Must request a cut without the displaced tree");
+        Verify(0, 0);
+        Check(Both(100, 400) == (1, 1), "Old address still pinned");
+        for (int i = 0; stream.PendingGroups > 0 && i < 500; i++) { Step(); Thread.Sleep(2); }
+        Check(Both(100, 400) == (1, 0) && stream.MissingGroups == 0 && stream.PendingGroups == 0,
+            "Higher priority detail did not converge");
+        Verify(1, 0);
         Select(0, 1);
         for (int i = 0; i < 384; i++) Step();
         Check(stream.MappedBytes == 0 && cache.Stats.ResidentPages == 0, "Unused detail pinned");

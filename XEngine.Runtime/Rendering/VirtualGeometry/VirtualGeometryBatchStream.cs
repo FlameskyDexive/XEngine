@@ -15,7 +15,8 @@ namespace XEngine.Runtime.Rendering.VirtualGeometry;
 
 /// <summary>Shared vertex and index pools for all views of an instanced world.
 /// ResolveLevel can run on a selection worker. Complete it before PublishSelection
-/// or Advance. A partially transferred cut is never exposed to the renderer.</summary>
+/// or changing the prefetch plan, and before Advance. A partially transferred cut
+/// is never exposed to the renderer.</summary>
 public sealed class VirtualGeometryBatchStream : IDisposable
 {
     private readonly record struct Range(int First, int Count);
@@ -91,6 +92,8 @@ public sealed class VirtualGeometryBatchStream : IDisposable
     private readonly Comparison<int> _order;
     private Demand[] _pending, _visible;
     private readonly int[] _prefetch;
+    private readonly bool[]? _admitted;
+    private bool _recut;
     private bool _disposed;
     public long MappedBytes { get; private set; }
     public long Evictions { get; private set; }
@@ -98,6 +101,8 @@ public sealed class VirtualGeometryBatchStream : IDisposable
     public int PendingGroups { get; private set; }
     /// <summary>Requested detail still missing for the current view, excluding prefetch.</summary>
     public int MissingGroups { get; private set; }
+    /// <summary>Visible requests kept on a coarser cut by the physical pool.</summary>
+    public int BudgetLimitedGroups { get; private set; }
     public int ReadyGroups { get; private set; }
     // The allocation is fixed. Reclaiming an unused address does not release
     // VRAM. Prefer reuse until another visible level needs that space.
@@ -119,7 +124,7 @@ public sealed class VirtualGeometryBatchStream : IDisposable
         _prefetch = new int[_groups.Length];
         _order = (a, b) =>
         {
-            int compare = Priority(b).CompareTo(Priority(a));
+            int compare = Score(b).CompareTo(Score(a));
             return compare == 0 ? a.CompareTo(b) : compare;
         };
 
@@ -140,6 +145,8 @@ public sealed class VirtualGeometryBatchStream : IDisposable
         double ratio = Math.Clamp((double)budget.GeometryBytes / Math.Max(1L, desired), 0, 1);
         _detailVertices = (int)Math.Min(limitV - rootV, vertices * ratio);
         _detailIndices = (int)Math.Min((1 << 25) - rootI, indices * ratio);
+        if (_detailVertices < vertices || _detailIndices < indices)
+            _admitted = new bool[_groups.Length];
         _vertices = new Arena(rootV, _detailVertices);
         _indices = new Arena(rootI, _detailIndices);
         int vertexCapacity = rootV + _detailVertices;
@@ -207,7 +214,8 @@ public sealed class VirtualGeometryBatchStream : IDisposable
         ref var request = ref _pending[level.Group];
         request.Priority = Math.Max(request.Priority, Math.Clamp(priority, 1, int.MaxValue / 2));
         int selected = preferred;
-        while (!part.Levels[selected].Ready) selected++;
+        while (!part.Levels[selected].Ready || (_admitted != null && part.Levels[selected].Group >= 0 &&
+            !_admitted[part.Levels[selected].Group])) selected++;
         int selectedGroup = part.Levels[selected].Group;
         if (selectedGroup >= 0) _pending[selectedGroup].Drawn = true;
         return selected;
@@ -255,18 +263,58 @@ public sealed class VirtualGeometryBatchStream : IDisposable
     private int Priority(int i)
         => _visible[i].Priority > 0 ? _visible[i].Priority + int.MaxValue / 2 : _prefetch[i];
 
+    private long Score(int i)
+    {
+        if (_admitted == null) return Priority(i);
+        // Keep already mapped addresses through small changes in screen area.
+        // The residency margin must never put a prediction ahead of a live view.
+        long rank = _visible[i].Priority;
+        return rank == 0 ? _prefetch[i] : (1L << 34) + rank * (_groups[i].VertexBase >= 0 ? 9 : 8);
+    }
+
     private void Prioritize()
     {
         _needed.Clear();
-        MissingGroups = 0;
+        MissingGroups = BudgetLimitedGroups = 0;
         for (int i = 0; i < _groups.Length; i++)
         {
-            if (_groups[i].Ready || Priority(i) <= 0) continue;
-            _needed.Add(i);
-            if (_visible[i].Priority > 0) MissingGroups++;
+            if (_admitted == null && _groups[i].Ready) continue;
+            if (Priority(i) > 0) _needed.Add(i);
+            else if (_admitted != null)
+            {
+                _admitted[i] = false;
+                _recut |= _visible[i].Drawn;
+            }
         }
         _needed.Sort(_order);
-        PendingGroups = _needed.Count;
+
+        // With an oversubscribed pool, rank ready and missing groups together.
+        // Drawn addresses remain pinned until the caller publishes the new list.
+        int vertices = _detailVertices, indices = _detailIndices, live = 0;
+        for (int k = 0; k < _needed.Count; k++)
+        {
+            int id = _needed[k];
+            var group = _groups[id];
+            if (_admitted != null)
+            {
+                bool allow = group.Vertices <= vertices && group.Indices <= indices;
+                if (allow != _admitted[id] && group.Ready)
+                    _recut |= allow ? _visible[id].Priority > 0 : _visible[id].Drawn;
+                _admitted[id] = allow;
+                if (!allow)
+                {
+                    if (_visible[id].Priority > 0) BudgetLimitedGroups++;
+                    continue;
+                }
+                vertices -= group.Vertices;
+                indices -= group.Indices;
+                if (group.Ready) continue;
+            }
+            _needed[live++] = id;
+            if (_visible[id].Priority > 0) MissingGroups++;
+        }
+        _needed.RemoveRange(live, _needed.Count - live);
+        PendingGroups = live;
     }
 
     private bool Allocate(int index, long frame)
@@ -290,8 +338,9 @@ public sealed class VirtualGeometryBatchStream : IDisposable
             for (int j = 0; j < _groups.Length; j++)
             {
                 var other = _groups[j];
-                if (other.VertexBase < 0 || _visible[j].Drawn || _visible[j].Priority > 0 ||
-                    other.Touched >= frame || Priority(j) >= Priority(index)) continue;
+                if (other.VertexBase < 0 || _visible[j].Drawn || other.Touched >= frame) continue;
+                if (_admitted != null ? _admitted[j] : _visible[j].Priority > 0 || Priority(j) >= Priority(index))
+                    continue;
                 if (victim == -1 || other.Touched < _groups[victim].Touched) victim = j;
             }
             if (victim < 0) return false;
@@ -327,10 +376,11 @@ public sealed class VirtualGeometryBatchStream : IDisposable
                 else if (now - entry.Touched > IdleFrames) Release(entry);
             }
         }
-        if (_needed.Count == 0) return false;
+        bool refresh = _recut;
+        _recut = false;
+        if (_needed.Count == 0) return refresh;
 
         int bytes = 0, uploads = 0, live = 0;
-        bool refresh = false;
         CommandBuffer? cmd = null;
         try
         {
@@ -338,9 +388,22 @@ public sealed class VirtualGeometryBatchStream : IDisposable
             {
                 int id = _needed[i];
                 var group = _groups[id];
-                // A directory can exceed the physical pool. An oversized request
-                // stays on the permanent cut without retrying the same file.
-                if (group.Vertices > _detailVertices || group.Indices > _detailIndices) continue;
+                // Try placement before IO on a constrained device. Fragmentation
+                // can still prevent a contiguous reservation after admission.
+                if (_admitted != null && !Allocate(id, now))
+                {
+                    if (refresh) _needed[live++] = id;
+                    else
+                    {
+                        _admitted[id] = false;
+                        if (_visible[id].Priority > 0)
+                        {
+                            MissingGroups--;
+                            BudgetLimitedGroups++;
+                        }
+                    }
+                    continue;
+                }
                 int end = Math.Min(group.Count, group.Progress + 4);
                 for (int p = group.Progress; p < end; p++)
                 {
