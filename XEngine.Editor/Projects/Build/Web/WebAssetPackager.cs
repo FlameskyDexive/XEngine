@@ -80,7 +80,8 @@ internal static class WebAssetPackager
         string remoteCdnDirectory,
         WebAssetDeliveryMode deliveryMode,
         string? cdnBaseUrl = null,
-        bool aliasDisallowedLocalExtensionsToBin = false)
+        bool aliasDisallowedLocalExtensionsToBin = false,
+        string? browserMobileContent = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stagedPayloadDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(localSubpackageDirectory);
@@ -135,6 +136,26 @@ internal static class WebAssetPackager
             }
         }
 
+        // This separate list also handles a different number of paks or bundles.
+        // The logical file paths mounted by the player still begin with Content/.
+        List<string>? mobileContent = null;
+        if (browserMobileContent != null)
+        {
+            if (deliveryMode != WebAssetDeliveryMode.SubpackageOnly || aliasDisallowedLocalExtensionsToBin)
+                throw new InvalidOperationException("Mobile browser content requires a local browser package.");
+            mobileContent = [];
+            foreach (string source in Directory.EnumerateFiles(browserMobileContent, "*", SearchOption.AllDirectories))
+            {
+                string relative = Path.GetRelativePath(browserMobileContent, source);
+                string dest = Path.Combine(localSubpackageDirectory, "mobile", "Content", relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                File.Copy(source, dest, overwrite: true);
+                mobileContent.Add("Content/" + relative.Replace('\\', '/'));
+                ++localCount;
+                localBytes += new FileInfo(source).Length;
+            }
+            mobileContent.Sort(StringComparer.Ordinal);
+        }
         string packageIndexPath = Path.Combine(localSubpackageDirectory, MiniGamePackageFileProvider.PackageIndexFileName);
         File.WriteAllText(
             packageIndexPath,
@@ -145,8 +166,13 @@ internal static class WebAssetPackager
                     deliveryMode = deliveryMode.ToString(),
                     cdnBaseUrl = cdnBaseUrl ?? string.Empty,
                     files = indexedPaths,
+                    mobileContent,
                 },
-                new JsonSerializerOptions { WriteIndented = true }),
+                new JsonSerializerOptions
+                {
+                    WriteIndented = true,
+                    DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+                }),
             new UTF8Encoding(false));
 
         string? cdnManifestPath = null;

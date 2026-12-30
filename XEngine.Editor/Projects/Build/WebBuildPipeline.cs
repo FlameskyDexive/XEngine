@@ -104,6 +104,7 @@ public class WebBuildPipeline : BuildPipeline
 
             Guid defaultSceneGuid = Guid.Empty;
             string? stagedAssetPayload = null;
+            string? mobileContent = null;
             IReadOnlyList<WebManagedAssemblyInput> userAssemblies = Array.Empty<WebManagedAssemblyInput>();
             IReadOnlyList<WebManagedTypeRoot> typeRoots = Array.Empty<WebManagedTypeRoot>();
             MiniGamePlatformDescriptor targetDescriptor = MiniGamePlatformRegistry.Get(profile.SubTarget);
@@ -155,7 +156,7 @@ public class WebBuildPipeline : BuildPipeline
                     mappedRoots.Add(new WebManagedTypeRoot(collectedRoots.Types[i].AssemblyName, collectedRoots.Types[i].TypeName));
                 typeRoots = mappedRoots;
 
-                stagedAssetPayload = PrepareWebAssetPayload(context, profile, assets, defaultSceneGuid, resolvedFeatures, exportRoot, progress);
+                stagedAssetPayload = PrepareWebAssetPayload(context, profile, assets, defaultSceneGuid, resolvedFeatures, exportRoot, progress, out mobileContent);
             }
 
             WebPlayerProjectLayout layout = await WebPlayerProjectGenerator.GenerateAsync(
@@ -185,7 +186,8 @@ public class WebBuildPipeline : BuildPipeline
                             Path.Combine(layout.RootDirectory, "Player", "wwwroot"),
                             Path.Combine(layout.RootDirectory, "cdn-remote"),
                             WebAssetDeliveryMode.SubpackageOnly,
-                            profile.CdnBaseUrl);
+                            profile.CdnBaseUrl,
+                            browserMobileContent: mobileContent);
                     HashSet<string>? startScenePaths = profile.AssetDeliveryMode == WebAssetDeliveryMode.FourTierSubpackageAndCdn
                         ? WebAssetPackager.CollectStartSceneRelativePaths(stagedAssetPayload, defaultSceneGuid)
                         : null;
@@ -322,7 +324,8 @@ public class WebBuildPipeline : BuildPipeline
                     publish.WwwRootDirectory,
                     Path.Combine(layout.RootDirectory, "cdn-remote"),
                     WebAssetDeliveryMode.SubpackageOnly,
-                    profile.CdnBaseUrl);
+                    profile.CdnBaseUrl,
+                    browserMobileContent: mobileContent);
             }
             if (targetDescriptor.IsMiniGame)
             {
@@ -527,8 +530,10 @@ public class WebBuildPipeline : BuildPipeline
         Guid defaultSceneGuid,
         WebResolvedFeatureManifest features,
         string exportRoot,
-        BuildProgress? progress)
+        BuildProgress? progress,
+        out string? mobileContent)
     {
+        mobileContent = null;
         Project project = context.Project;
         ResolvedBuildOptions options = context.Options;
         string stagedRoot = Path.Combine(project.BuildTempPath, "WebAssets-" + Guid.NewGuid().ToString("N"));
@@ -554,17 +559,33 @@ public class WebBuildPipeline : BuildPipeline
             context.CacheStore,
             context.CacheSpec);
 
-        BuildBinaryAssetVariants.Merge(project, context.Profile, assets.AllAssets, textureOverrides, progress);
-        bool compressMeshes = context.CompressMeshVertexData;
-        _ = options.PackagingMode switch
+        void WriteContent(string destination, Dictionary<Guid, byte[]> overrides)
         {
-            AssetPackagingMode.LooseFiles => CopyLooseAssets(assets.AllAssets, contentDir, progress, textureOverrides, compressMeshes),
-            AssetPackagingMode.XEnginePak => PackAssets(assets.AllAssets, contentDir, options.MaxPakSizeMB, progress, textureOverrides, compressMeshes),
-            AssetPackagingMode.AssetBundle => PackAssetBundles(BuildTarget.Web, contentDir, progress, textureOverrides, packedAssetGuids: null, compressMeshes),
-            _ => throw new InvalidOperationException($"Unsupported Web asset packaging mode: {options.PackagingMode}"),
-        };
+            bool compressMeshes = context.CompressMeshVertexData;
+            _ = options.PackagingMode switch
+            {
+                AssetPackagingMode.LooseFiles => CopyLooseAssets(assets.AllAssets, destination, progress, overrides, compressMeshes),
+                AssetPackagingMode.XEnginePak => PackAssets(assets.AllAssets, destination, options.MaxPakSizeMB, progress, overrides, compressMeshes),
+                AssetPackagingMode.AssetBundle => PackAssetBundles(BuildTarget.Web, destination, progress, overrides, packedAssetGuids: null, compressMeshes),
+                _ => throw new InvalidOperationException($"Unsupported Web asset packaging mode: {options.PackagingMode}"),
+            };
 
-        GenerateManifest(Path.Combine(contentDir, "asset_manifest.bin"), assets.AllAssets, assets.ResourcesMap, defaultSceneGuid);
+            GenerateManifest(Path.Combine(destination, "asset_manifest.bin"), assets.AllAssets, assets.ResourcesMap, defaultSceneGuid);
+        }
+
+        // Only binary inputs differ. Reuse the imported textures and logical
+        // addresses, and keep the additional files out of mini-game exports.
+        if (profile.SubTarget == WebSubTarget.Browser &&
+            !string.IsNullOrWhiteSpace(profile.MobileBinaryVariant))
+        {
+            mobileContent = stagedRoot + "-mobile";
+            Directory.CreateDirectory(mobileContent);
+            var handheld = new Dictionary<Guid, byte[]>(textureOverrides);
+            BuildBinaryAssetVariants.MergeNamed(project, profile.MobileBinaryVariant, assets.AllAssets, handheld, progress);
+            WriteContent(mobileContent, handheld);
+        }
+        BuildBinaryAssetVariants.Merge(project, context.Profile, assets.AllAssets, textureOverrides, progress);
+        WriteContent(contentDir, textureOverrides);
         ExportSettings(context, settingsDir, progress);
 
         if (profile.TextureVariantMode == WebTextureVariantMode.MultiVariantCdn)

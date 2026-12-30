@@ -103,10 +103,17 @@ internal static class WebHostTemplates
 
         try {
           const ready = await xenginePrepareWebGpu(__XENGINE_WEBGPU__ ? navigator.gpu : null);
+          // Keep desktop browsers distinct from mini-games and handheld browsers
+          // when choosing rendering budgets. A touchscreen alone does not imply a phone.
+          const handheld = navigator.userAgentData?.mobile === true ||
+            /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ||
+            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+          const deviceClass = handheld ? 'mobile' : 'desktop';
           const { getAssemblyExports, getConfig, runMain } = await dotnet
             .withModuleConfig({ canvas })
             .withDiagnosticTracing(false)
-            .withConfig({ environmentVariables: { DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1' } })
+            .withConfig({ environmentVariables: { DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1',
+              XENGINE_WEB_DEVICE_CLASS: deviceClass } })
             .create();
 
           await runMain();
@@ -120,18 +127,23 @@ internal static class WebHostTemplates
           if (index.ok) {
             const manifest = await index.json();
             player.SetAssetBase('package:');
+            const useMobile = handheld && Array.isArray(manifest.mobileContent);
+            const files = useMobile
+              ? manifest.files.filter(p => !p.startsWith('Content/')).concat(manifest.mobileContent)
+              : manifest.files;
             let nextFile = 0;
             async function loadPackageFiles() {
-              while (nextFile < manifest.files.length) {
-                const path = manifest.files[nextFile++];
-                const url = new URL(path.split('/').map(encodeURIComponent).join('/'), base);
+              while (nextFile < files.length) {
+                const path = files[nextFile++];
+                const source = useMobile && path.startsWith('Content/') ? 'mobile/' + path : path;
+                const url = new URL(source.split('/').map(encodeURIComponent).join('/'), base);
                 const response = await fetch(url);
                 if (!response.ok)
                   throw new Error('Failed to fetch ' + path + ' (' + response.status + ')');
                 player.InstallPackageFile(path, new Uint8Array(await response.arrayBuffer()));
               }
             }
-            await Promise.all(Array.from({ length: Math.min(4, manifest.files.length) }, loadPackageFiles));
+            await Promise.all(Array.from({ length: Math.min(4, files.length) }, loadPackageFiles));
           } else if (index.status === 404) {
             player.SetAssetBase(base.href);
           } else {

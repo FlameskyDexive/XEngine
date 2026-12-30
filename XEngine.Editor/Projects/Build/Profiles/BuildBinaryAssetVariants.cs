@@ -25,7 +25,14 @@ internal static class BuildBinaryAssetVariants
         if (profile?.AssetImportOverrides is not { Enabled: true } settings ||
             string.IsNullOrWhiteSpace(settings.BinaryVariant)) return;
 
-        string name = settings.BinaryVariant.Trim();
+        MergeNamed(project, settings.BinaryVariant, assets, overrides, progress);
+    }
+
+    internal static void MergeNamed(Project project, string variantName,
+        IReadOnlyCollection<Guid> assets, Dictionary<Guid, byte[]> overrides, BuildProgress? progress)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(variantName);
+        string name = variantName.Trim();
         foreach (char c in name)
             if (!char.IsLetterOrDigit(c) && c != '_' && c != '-')
                 throw new InvalidOperationException($"Invalid binary asset variant '{name}'. Use a folder name, not a path.");

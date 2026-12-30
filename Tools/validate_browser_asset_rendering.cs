@@ -6,6 +6,9 @@
 // dotnet run --file Tools/validate_browser_asset_rendering.cs
 // Verify runtime materials with no scene usage and resource streaming without a GPU.
 using System.IO.Compression;
+using System.Text.Json;
+using XEngine.Editor.Build.Web;
+using XEngine.Editor.Projects.Build;
 using XEngine.Echo;
 using XEngine.Editor.Build;
 using XEngine.Runtime;
@@ -40,6 +43,42 @@ using (var shader = new Shader("Tests/Illuminated", [], [Pass("Standard"), Pass(
         }
         Check(standard && variant, $"Runtime material manifest omitted a key for {pass.Name}.");
     }
+}
+
+// The portable pak count and boundaries need not match the desktop layout.
+var tmp = Directory.CreateTempSubdirectory("xengine-browser-");
+try
+{
+    string desktop = Path.Combine(tmp.FullName, "desktop");
+    string portable = Path.Combine(tmp.FullName, "handheld");
+    string output = Path.Combine(tmp.FullName, "wwwroot");
+    string remote = Path.Combine(tmp.FullName, "cdn");
+    Directory.CreateDirectory(Path.Combine(desktop, "Content"));
+    Directory.CreateDirectory(Path.Combine(desktop, "Shaders"));
+    Directory.CreateDirectory(portable);
+    File.WriteAllText(Path.Combine(desktop, "Content", "a.pak"), "high");
+    File.WriteAllText(Path.Combine(desktop, "Content", "b.pak"), "data");
+    File.WriteAllText(Path.Combine(desktop, "Shaders", "shaders.bin"), "shared");
+    File.WriteAllText(Path.Combine(portable, "a.pak"), "small");
+    var local = WebAssetPackager.DistributePayload(desktop, output, remote,
+        WebAssetDeliveryMode.SubpackageOnly, browserMobileContent: portable);
+    using var index = JsonDocument.Parse(File.ReadAllText(local.PackageIndexPath));
+    var main = index.RootElement.GetProperty("files");
+    var mobile = index.RootElement.GetProperty("mobileContent");
+    Check(main.GetArrayLength() == 3 && main[0].GetString() == "Content/a.pak" &&
+        main[2].GetString() == "Shaders/shaders.bin" && mobile.GetArrayLength() == 1 &&
+        mobile[0].GetString() == "Content/a.pak", "Browser index mixed device packages.");
+    Check(File.ReadAllText(Path.Combine(output, "Content", "a.pak")) == "high" &&
+        File.ReadAllText(Path.Combine(output, "mobile", "Content", "a.pak")) == "small" &&
+        local.LocalFileCount == 4 && local.RemoteFileCount == 0 && local.LocalBytes == 19,
+        "Browser packages or size accounting were overwritten.");
+    var previous = WebAssetPackager.DistributePayload(desktop, output, remote, WebAssetDeliveryMode.SubpackageOnly);
+    using var normal = JsonDocument.Parse(File.ReadAllText(previous.PackageIndexPath));
+    Check(!normal.RootElement.TryGetProperty("mobileContent", out _), "Default package index changed.");
+}
+finally
+{
+    tmp.Delete(recursive: true);
 }
 
 static byte[] SerializeEcho(EchoObject value)
@@ -83,4 +122,4 @@ finally
 {
     BrowserAssetHost.Shutdown();
 }
-Console.WriteLine("PASS: runtime shader variants across three passes and browser package ownership/streaming.");
+Console.WriteLine("PASS: runtime shader variants, browser device packages, package ownership and streaming.");
