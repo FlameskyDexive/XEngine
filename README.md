@@ -204,21 +204,21 @@ NuGet 依赖来自 nuget.org，配套库以源码形式内置 `ThirdParty/`。
 
 | 领域 | 下一步 |
 |---|---|
-| **渲染** | Metal 播放器（macOS / iOS 真机矩阵）、动态分辨率与热适配、FSR 超分着色器、GLES3 移动端调优；AAA 级实时渲染见下表 |
-| **平台** | 鸿蒙 Beta 验收、更多厂商快游戏（OPPO / vivo / 小米 / 华为 / 荣耀）真机验收、iOS 签名安装与真机生命周期矩阵（待 Mac 实机验证） |
-| **玩法** | 已上线运行时 IK / 重定向、AvatarMask、行为树与可视化脚本（NodePlay 包）；下一步：GPU 实例化群体动画 |
-| **网络** | 多人运行时（`NetworkManager` / `NetworkBehaviour`、可插拔传输层）—— 设计阶段 |
-| **数据** | 编址内容加载（目录 / 地址解析）—— 设计阶段；分组收集与远程 CDN 下载已上线 |
-| **工具** | Project Auditor、Recorder、编辑器内版本控制（暂存 / 提交 / 差异视图） |
-| **性能** | ECS 评估、NativeAOT + 内建函数作为 Burst 等价物；面向数据并行的 Job 系统已上线 |
+| **渲&nbsp;染** | Metal 播放器（macOS / iOS 真机矩阵）、动态分辨率与热适配、FSR 超分着色器、GLES3 移动端调优；AAA 级实时渲染见下表 |
+| **平&nbsp;台** | 鸿蒙 Beta 验收、更多厂商快游戏（OPPO / vivo / 小米 / 华为 / 荣耀）真机验收、iOS 签名安装与真机生命周期矩阵（待 Mac 实机验证） |
+| **玩&nbsp;法** | 已上线运行时 IK / 重定向、AvatarMask、行为树与可视化脚本（NodePlay 包）；下一步：GPU 实例化群体动画 |
+| **网&nbsp;络** | 多人运行时（`NetworkManager` / `NetworkBehaviour`、可插拔传输层）—— 设计阶段 |
+| **数&nbsp;据** | 编址内容加载（目录 / 地址解析）—— 设计阶段；分组收集与远程 CDN 下载已上线 |
+| **工&nbsp;具** | Project Auditor、Recorder、编辑器内版本控制（暂存 / 提交 / 差异视图） |
+| **性&nbsp;能** | ECS 评估、NativeAOT + 内建函数作为 Burst 等价物；面向数据并行的 Job 系统已上线 |
 
 ### 🔜 AAA 级实时渲染 —— 对标虚幻引擎 Nanite / Lumen
 
 | | Virtual Geometry（对标 Nanite） | 实时全局光照（对标 Lumen） |
 |---|---|---|
 | **已有** | 导入期聚类 + 自动渐进 LOD（免手工 LOD 链）、按视图 / 实例的屏幕空间误差选择、GPU 计算剔除 + 间接绘制（全后端 CPU 回退）、粗簇阴影 | 免烘焙动态 GI（SSGI + 探针体，六个后端）、硬件光追（阴影 / AO / 反射 / RTGI / 路径追踪，计算回退） |
-| **即将支持** | Metal 上的 GPU 驱动渲染路径 | 世界空间辐射率缓存（SurfaceCache GI 收尾） |
-| **规划中** | 多绘制间接、按簇分块流送、蒙皮网格虚拟化、Hi-Z 遮挡剔除 | 多 bounce GI、半透明受光 |
+| **即将&nbsp;支持** | Metal 上的 GPU 驱动渲染路径 | 世界空间辐射率缓存（SurfaceCache GI 收尾） |
+| **规划&nbsp;中** | 多绘制间接、按簇分块流送、蒙皮网格虚拟化、Hi-Z 遮挡剔除 | 多 bounce GI、半透明受光 |
 
 明确不做：XR/AR/VR、云游戏服务、遗留废弃技术栈。
 
