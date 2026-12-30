@@ -143,13 +143,30 @@ the same model data and the same refinement graph.
 For each visible instance construct a `VirtualGeometryProjection` using its
 transform, world-space camera position, the near plane and the target pixel
 error. For perspective views use `2 * tan(verticalFovRadians / 2) / renderHeight`
-as the units per pixel at unit depth. Keep one byte per group per instance
+as the units per pixel at unit depth. Supply the normalized world-space
+forward vector and both half-angle tangents on a perspective camera. The
+selector accounts for the higher magnification near screen edges and bounds
+over-refinement outside the field of view. Other projections can still use
+the radial estimate. Keep one byte per group per instance
 and view for hysteresis. Between selection and publication, construct a
 `VirtualGeometryClusterCut` for each part with this history and the batch
 stream. Consume `cut.Ranges()` before reusing the span. Pass `true` to
 inspect individual clusters. The selector requests finer groups in parallel
 and retains every coarser representation until all contributors are active
 and its replacement is resident. A group can also contain terminal clusters.
+
+To reject hidden geometry, reuse one `VirtualGeometryClusterFilter` per
+worker and camera. Set the guarded frustum once, then set the transform for
+each instance. Pass an optional `VirtualGeometryOcclusion` built with the same
+viewpoint and solid occluders. `cut.Ranges(false, filter)` merges only adjacent
+visible spans. Use `true` with the same filter to inspect individual clusters.
+
+For predictable camera moves, record several `stream.RecordView()` plans.
+`TryPrefetchSequence` combines their requests if the pool can retain them.
+A failed admission leaves the current plan untouched. Use `Prefetch` with
+a rolling pair of views on smaller devices. `PendingGroups` includes predicted
+pages while `MissingGroups` counts only groups needed for the current view.
+Call `ClearPrefetch` when the move ends.
 
 This path uses CPU selection and GPU indexed draws. An error threshold and
 hysteresis reduce visible changes. Missing pages, extreme magnification or

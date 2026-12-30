@@ -101,6 +101,7 @@ internal static class WebAotProfileGenerator
         // Keep its nested span enumerator on the same side of the WASM AOT
         // boundary as the caller, including the common per-instance projection.
         "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryProjection",
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryClusterFilter",
         "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryClusterCut",
         "XEngine.Runtime.VirtualGeometry.VirtualGeometryStream",
         "XEngine.Runtime.Rendering.WorldRenderGovernor",

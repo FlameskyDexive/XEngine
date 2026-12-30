@@ -114,7 +114,12 @@ public readonly ref struct VirtualGeometryClusterCut
 
     /// <summary>Enumerate consecutive visible index spans, optionally separating
     /// every meshlet for debugging or additional frustum / occlusion tests.</summary>
-    public Enumerator Ranges(bool separateClusters = false) => new(_levels, _active, separateClusters);
+    public Enumerator Ranges(bool separateClusters = false) => new(_levels, _active, separateClusters, null);
+
+    /// <summary>Coalesce visible spans within a group after optional frustum
+    /// and occlusion tests. Debug views can still request one span per cluster.</summary>
+    public Enumerator Ranges(bool separateClusters, VirtualGeometryClusterFilter? filter)
+        => new(_levels, _active, separateClusters, filter);
 
     public readonly record struct Range(Level Level, int FirstCluster, int ClusterCount, int FirstIndex, int IndexCount);
 
@@ -123,13 +128,15 @@ public readonly ref struct VirtualGeometryClusterCut
         private readonly Level[] _levels;
         private readonly ReadOnlySpan<byte> _active;
         private readonly bool _separate;
+        private readonly VirtualGeometryClusterFilter? _filter;
         private int _group, _cluster, _offset;
         public Range Current { get; private set; }
-        internal Enumerator(Level[] levels, ReadOnlySpan<byte> active, bool separate)
+        internal Enumerator(Level[] levels, ReadOnlySpan<byte> active, bool separate, VirtualGeometryClusterFilter? filter)
         {
             _levels = levels;
             _active = active;
             _separate = separate;
+            _filter = filter;
         }
         public readonly Enumerator GetEnumerator() => this;
 
@@ -141,20 +148,23 @@ public readonly ref struct VirtualGeometryClusterCut
                 var level = _levels[_group];
                 while (_cluster < level.Clusters.Length)
                 {
-                    int child = level.Refines[_cluster];
-                    if (child >= 0 && _active[child] == 1)
-                    {
-                        _offset += (int)level.Clusters[_cluster++].Count;
-                        continue;
-                    }
-                    int start = _cluster, first = _offset;
+                    int start = _cluster, first = _offset, count = 0;
                     do
                     {
-                        _offset += (int)level.Clusters[_cluster++].Count;
-                        if (_separate || _cluster == level.Clusters.Length) break;
-                        child = level.Refines[_cluster];
-                    } while (child < 0 || _active[child] == 0);
-                    Current = new Range(level, start, _cluster - start, level.First + first, _offset - first);
+                        int k = _cluster++;
+                        int child = level.Refines[k];
+                        ref readonly var cluster = ref level.Clusters[k];
+                        int indices = (int)cluster.Count;
+                        _offset += indices;
+                        if ((child >= 0 && _active[child] == 1) || (_filter != null && !_filter.Visible(in cluster)))
+                            break;
+                        count += indices;
+                    } while (!_separate && _cluster < level.Clusters.Length);
+                    if (count == 0) continue;
+                    // A hidden cluster consumed while finding the end of a run
+                    // advances the next start, but is never part of this span.
+                    int end = first + count == _offset ? _cluster : _cluster - 1;
+                    Current = new Range(level, start, end - start, level.First + first, count);
                     return true;
                 }
             }

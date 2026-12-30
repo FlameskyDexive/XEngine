@@ -186,6 +186,7 @@ if (fixture)
     Require(mixed > 0 && failures > 0 && parents > 0, "No mixed refinement, shared dependency or missing page");
     // Fault injection changes the mapped addresses on its test copy.
     CheckSheet(new Batch(encoded));
+    CheckFilter(dag);
     if (args.Length == 3)
     {
         GraphicsBackendSelection.Preferred = Enum.Parse<GraphicsBackend>(args[2], true);
@@ -210,6 +211,57 @@ static byte[] Read(GraphicsBuffer buffer, int bytes) => Graphics.BackendDevice s
 
 // Exercise both even and odd source addresses, including multi-page groups.
 // Compare the GPU expansion output with all original authoring attributes.
+static void CheckFilter(Batch source)
+{
+    var buffer = new VirtualGeometryOcclusion();
+    buffer.Build(Float3.Zero, new[]{ new VerticalOccluder(new(-5, 6), new(5, 6), -4, 4) }, margin:.2f);
+    var filter = new VirtualGeometryClusterFilter();
+    filter.SetFrustum(Float3.Zero, new(0,0,1), new(1,0,0), new(0,1,0), 1, .75f, .1f);
+    filter.SetInstance(Float3.Zero, Quaternion.Identity, new(-1,1,2), true, buffer);
+    Require(!filter.Visible(new Batch.Cluster{ Center=new(0,0,7), Radius=.1f }), "Hidden cluster");
+    Require(filter.Visible(new Batch.Cluster{ Center=new(0,0,2), Radius=.5f }), "Foreground rejected");
+    Require(!filter.Visible(new Batch.Cluster{ Center=new(9,0,2), Radius=.3f }), "Offscreen cluster");
+    Require(filter.Visible(new Batch.Cluster{ Center=new(4.6f,0,2), Radius=.3f }), "Clipped silhouette");
+    int visible = 0, hidden = 0;
+    foreach (var part in source.Meshes[0].Parts)
+    {
+        var history = new byte[part.Levels.Length];
+        var view = new VirtualGeometryProjection(Float3.Zero, Float3.Zero, Quaternion.Identity,
+            new Float3(1,1,1), 1e-6f, 1f, .01f);
+        var cut = new VirtualGeometryClusterCut(part, view, history);
+        var expected = new List<int>();
+        var filtered = new List<int>();
+        for (int i=-10; i<=10; i++)
+        {
+            filter.SetInstance(new(i,0,1), Quaternion.Identity, new(-1,1,1), true, buffer);
+            expected.Clear();
+            foreach (var range in cut.Ranges(true))
+            {
+                if (!filter.Visible(range.Level.Clusters[range.FirstCluster])) { hidden++; continue; }
+                visible++;
+                expected.Add(range.FirstIndex);
+            }
+            for (int split = 0; split < 2; split++)
+            {
+                filtered.Clear();
+                foreach (var range in cut.Ranges(split != 0, filter))
+                {
+                    Require(split == 0 || range.ClusterCount == 1, "Merged inspection span");
+                    int first = range.FirstIndex;
+                    for (int n=0; n<range.ClusterCount; n++)
+                    {
+                        filtered.Add(first);
+                        first += (int)range.Level.Clusters[range.FirstCluster + n].Count;
+                    }
+                    Require(first == range.FirstIndex + range.IndexCount, "Filtered span included hidden indices");
+                }
+                Require(expected.SequenceEqual(filtered), "Filter changed cluster coverage or order");
+            }
+        }
+    }
+    Require(visible > 0 && hidden > 0, "No visibility changes");
+}
+
 static void CheckGpu(Batch source, byte[] bytes, bool handheld)
 {
     var paged = new Batch(BatchGeometryPageBuilder.Cook(bytes, handheld));
