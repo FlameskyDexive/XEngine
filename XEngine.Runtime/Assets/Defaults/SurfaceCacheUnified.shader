@@ -42,16 +42,17 @@ Pass "EstimateUnified"
         StructuredBuffer<GpuLight>          _Lights : register(t1);
         RWStructuredBuffer<SurfaceCachePatch> _Patches : register(u0);
 
+        // Cosine-weighted disk strata shared with SurfaceCacheLightingIntegrator.
         static const float3 kBounceDirs[8] =
         {
-            float3( 0.57735026,  0.57735026,  0.57735026),
-            float3(-0.57735026,  0.57735026,  0.57735026),
-            float3( 0.57735026, -0.57735026,  0.57735026),
-            float3(-0.57735026, -0.57735026,  0.57735026),
-            float3( 0.57735026,  0.57735026, -0.57735026),
-            float3(-0.57735026,  0.57735026, -0.57735026),
-            float3( 0.57735026, -0.57735026, -0.57735026),
-            float3(-0.57735026, -0.57735026, -0.57735026)
+            float3(0.25000000, 0.00000000, 0.96824584),
+            float3(-0.31929009, 0.29249588, 0.90138782),
+            float3(0.04887247, -0.55687654, 0.82915620),
+            float3(0.40244448, 0.52491756, 0.75000000),
+            float3(-0.73853511, -0.13063646, 0.66143783),
+            float3(0.69960493, -0.44503139, 0.55901699),
+            float3(-0.23400416, 0.87048380, 0.43301270),
+            float3(-0.44627131, -0.85926825, 0.25000000)
         };
 
         float3 EvaluateDirectUnified(float3 pos, float3 nrm, float3 albedo, uint lightCount, float3 sky, float skyIntensity)
@@ -133,15 +134,16 @@ Pass "EstimateUnified"
             float3 pos = patch.position.xyz;
             float3 nrm = normalize(patch.normal.xyz + float3(0.0, 1e-6, 0.0));
 
-            float3 irr = EvaluateDirectUnified(pos, nrm, float3(1.0, 1.0, 1.0), lightCount, sky, skyIntensity);
-
+            float3 irr = float3(0.0);
+            float3 axis = abs(nrm.y) < 0.95 ? float3(0,1,0) : float3(1,0,0);
+            float3 tangent = normalize(cross(axis, nrm));
+            float3 bitangent = cross(nrm, tangent);
+            float3 ambient = max(sky, 0.0) * max(skyIntensity, 0.0);
             [loop]
             for (int r = 0; r < 8; r++)
             {
-                float3 dir = kBounceDirs[r];
-                float cosN = dot(dir, nrm);
-                if (cosN <= 0.0)
-                    continue;
+                float3 xi = kBounceDirs[r];
+                float3 dir = tangent * xi.x + bitangent * xi.y + nrm * xi.z;
 
                 XEngineRtRay bounceRay;
                 bounceRay.Origin = pos + nrm * 0.003;
@@ -151,7 +153,10 @@ Pass "EstimateUnified"
 
                 XEngineRtHit hit = XEngineRtTraceClosestHit(bounceRay, XENGINE_RT_FLAG_NONE, 0xFFu);
                 if (!hit.IsHit)
+                {
+                    irr += ambient * (saturate(0.25 + dir.y * 1.5) / 8.0);
                     continue;
+                }
 
                 XEngineRtMaterial hitMat = XEngineRtGetMaterial(hit.MaterialIndex);
                 float3 incoming = hitMat.emissionAlphaCutoff.rgb;
@@ -159,13 +164,13 @@ Pass "EstimateUnified"
                 {
                     incoming += EvaluateDirectUnified(
                         hit.WorldPosition,
-                        hit.WorldNormal,
+                        dot(hit.WorldNormal, dir) > 0.0 ? -hit.WorldNormal : hit.WorldNormal,
                         hitMat.albedoOpacity.rgb,
                         lightCount,
-                        sky,
-                        skyIntensity);
+                        ambient,
+                        0.12);
                 }
-                irr += incoming * (cosN * 0.5 / 8.0);
+                irr += incoming * (0.5 / 8.0);
             }
 
             irr = clamp(irr, float3(0.0, 0.0, 0.0), float3(64.0, 64.0, 64.0));

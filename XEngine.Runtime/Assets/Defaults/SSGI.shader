@@ -862,47 +862,7 @@ Pass "SurfaceCacheComposite"
         Texture2D _SurfaceCacheGridTex : register(t5); SamplerState _SurfaceCacheGridTexSampler : register(s5);
         StructuredBuffer<SurfaceCachePatchGpu> _SurfaceCachePatchBuf : register(t6);
 
-        float3 GetViewPos(float2 uv, float depth)
-        {
-            float4 view = mul(xengine_MatIP, float4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0));
-            return view.xyz / view.w;
-        }
-
-        void AccumulatePatch(int idx, float3 worldPos, float3 worldNormal, float invRadiusSq,
-            inout float3 irrSum, inout float weightSum, inout float3 fallbackSum, inout float fallbackWeight)
-        {
-            if (idx < 0 || idx >= _SurfaceCachePatchCount) return;
-            float4 pPos;
-            float4 pNrm;
-            float4 pIrr;
-            if (_SurfaceCacheUseGpuBuffer != 0)
-            {
-                SurfaceCachePatchGpu gp = _SurfaceCachePatchBuf[idx];
-                pPos = gp.position;
-                pNrm = float4(gp.normal.xyz, gp.irradianceConfidence.w);
-                pIrr = float4(gp.irradianceConfidence.xyz, 1.0);
-            }
-            else
-            {
-                pPos = _SurfaceCachePatchTex.Load(int3(idx * 3 + 0, 0, 0));
-                pNrm = _SurfaceCachePatchTex.Load(int3(idx * 3 + 1, 0, 0));
-                pIrr = _SurfaceCachePatchTex.Load(int3(idx * 3 + 2, 0, 0));
-            }
-
-            float3 delta = worldPos - pPos.xyz;
-            float distSq = dot(delta, delta);
-            float nMatch = max(dot(worldNormal, normalize(pNrm.xyz + float3(0.0, 1e-6, 0.0))), 0.0);
-            float conf = max(pNrm.w, 0.05);
-
-            float spatial = exp(-distSq * invRadiusSq);
-            float w = spatial * (0.15 + 0.85 * nMatch * nMatch) * conf;
-            irrSum += pIrr.rgb * w;
-            weightSum += w;
-
-            float fw = (0.2 + 0.8 * nMatch) * conf / (1.0 + distSq * 0.05);
-            fallbackSum += pIrr.rgb * fw;
-            fallbackWeight += fw;
-        }
+        #include "ShaderLibrary/SurfaceCacheGather"
 
         float4 main(PSInput input) : SV_Target
         {
@@ -926,45 +886,8 @@ Pass "SurfaceCacheComposite"
             float3 worldPos = mul(_SurfaceCacheInvView, float4(viewPos, 1.0)).xyz;
             float3 worldNormal = normalize(mul((float3x3)_SurfaceCacheInvView, viewNormal));
 
-            float invRadiusSq = 1.0 / max(_SurfaceCacheRadius * _SurfaceCacheRadius, 0.25);
-            float3 irrSum = 0.0.xxx;
-            float weightSum = 0.0;
-            float3 fallbackSum = 0.0.xxx;
-            float fallbackWeight = 0.0;
-
-            if (_SurfaceCacheGridEnabled != 0)
-            {
-                int dim = max((int)(_SurfaceCacheGridInvCellSize.w + 0.5), 1);
-                int3 cell = clamp((int3)floor((worldPos - _SurfaceCacheGridMin.xyz) * _SurfaceCacheGridInvCellSize.xyz),
-                    int3(0, 0, 0), int3(dim - 1, dim - 1, dim - 1));
-                float4 indices = _SurfaceCacheGridTex.Load(int3(cell.x + cell.z * dim, cell.y, 0));
-                AccumulatePatch((int)floor(indices.x + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-                AccumulatePatch((int)floor(indices.y + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-                AccumulatePatch((int)floor(indices.z + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-                AccumulatePatch((int)floor(indices.w + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-            }
-            else
-            {
-                int count = min(_SurfaceCachePatchCount, 16);
-                [loop]
-                for (int i = 0; i < count; i++)
-                    AccumulatePatch(i, worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-            }
-
-            float3 irradiance;
-            if (_SurfaceCacheGridEnabled != 0)
-            {
-                float3 localIrr = weightSum > 1e-4 ? (irrSum / weightSum) : _SurfaceCacheFallbackIrr.rgb;
-                float localBlend = weightSum / (weightSum + 0.15);
-                irradiance = lerp(_SurfaceCacheFallbackIrr.rgb, localIrr, localBlend);
-            }
-            else
-            {
-                irradiance = weightSum > 1e-4
-                    ? (irrSum / weightSum)
-                    : (fallbackWeight > 1e-4 ? (fallbackSum / fallbackWeight) : _SurfaceCacheFallbackIrr.rgb);
-            }
-            float coverage = saturate(weightSum);
+            float coverage;
+            float3 irradiance = GatherSurfaceCache(worldPos, worldNormal, coverage);
 
             if (_GiDebugView == 1) return float4(irradiance, 1.0);
             if (_GiDebugView == 2) return float4(albedo.rgb, 1.0);
@@ -1169,47 +1092,7 @@ Pass "SurfaceCacheIrradiance"
         Texture2D _SurfaceCacheGridTex : register(t3); SamplerState _SurfaceCacheGridTexSampler : register(s3);
         StructuredBuffer<SurfaceCachePatchGpu> _SurfaceCachePatchBuf : register(t4);
 
-        float3 GetViewPos(float2 uv, float depth)
-        {
-            float4 view = mul(xengine_MatIP, float4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0));
-            return view.xyz / view.w;
-        }
-
-        void AccumulatePatch(int idx, float3 worldPos, float3 worldNormal, float invRadiusSq,
-            inout float3 irrSum, inout float weightSum, inout float3 fallbackSum, inout float fallbackWeight)
-        {
-            if (idx < 0 || idx >= _SurfaceCachePatchCount) return;
-            float4 pPos;
-            float4 pNrm;
-            float4 pIrr;
-            if (_SurfaceCacheUseGpuBuffer != 0)
-            {
-                SurfaceCachePatchGpu gp = _SurfaceCachePatchBuf[idx];
-                pPos = gp.position;
-                pNrm = float4(gp.normal.xyz, gp.irradianceConfidence.w);
-                pIrr = float4(gp.irradianceConfidence.xyz, 1.0);
-            }
-            else
-            {
-                pPos = _SurfaceCachePatchTex.Load(int3(idx * 3 + 0, 0, 0));
-                pNrm = _SurfaceCachePatchTex.Load(int3(idx * 3 + 1, 0, 0));
-                pIrr = _SurfaceCachePatchTex.Load(int3(idx * 3 + 2, 0, 0));
-            }
-
-            float3 delta = worldPos - pPos.xyz;
-            float distSq = dot(delta, delta);
-            float nMatch = max(dot(worldNormal, normalize(pNrm.xyz + float3(0.0, 1e-6, 0.0))), 0.0);
-            float conf = max(pNrm.w, 0.05);
-
-            float spatial = exp(-distSq * invRadiusSq);
-            float w = spatial * (0.15 + 0.85 * nMatch * nMatch) * conf;
-            irrSum += pIrr.rgb * w;
-            weightSum += w;
-
-            float fw = (0.2 + 0.8 * nMatch) * conf / (1.0 + distSq * 0.05);
-            fallbackSum += pIrr.rgb * fw;
-            fallbackWeight += fw;
-        }
+        #include "ShaderLibrary/SurfaceCacheGather"
 
         float4 main(PSInput input) : SV_Target
         {
@@ -1243,44 +1126,8 @@ Pass "SurfaceCacheIrradiance"
             float3 worldPos = mul(_SurfaceCacheInvView, float4(viewPos, 1.0)).xyz;
             float3 worldNormal = normalize(mul((float3x3)_SurfaceCacheInvView, viewNormal));
 
-            float invRadiusSq = 1.0 / max(_SurfaceCacheRadius * _SurfaceCacheRadius, 0.25);
-            float3 irrSum = 0.0.xxx;
-            float weightSum = 0.0;
-            float3 fallbackSum = 0.0.xxx;
-            float fallbackWeight = 0.0;
-
-            if (_SurfaceCacheGridEnabled != 0)
-            {
-                int dim = max((int)(_SurfaceCacheGridInvCellSize.w + 0.5), 1);
-                int3 cell = clamp((int3)floor((worldPos - _SurfaceCacheGridMin.xyz) * _SurfaceCacheGridInvCellSize.xyz),
-                    int3(0, 0, 0), int3(dim - 1, dim - 1, dim - 1));
-                float4 indices = _SurfaceCacheGridTex.Load(int3(cell.x + cell.z * dim, cell.y, 0));
-                AccumulatePatch((int)floor(indices.x + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-                AccumulatePatch((int)floor(indices.y + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-                AccumulatePatch((int)floor(indices.z + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-                AccumulatePatch((int)floor(indices.w + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-            }
-            else
-            {
-                int count = min(_SurfaceCachePatchCount, 16);
-                [loop]
-                for (int i = 0; i < count; i++)
-                    AccumulatePatch(i, worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-            }
-
-            float3 irradiance;
-            if (_SurfaceCacheGridEnabled != 0)
-            {
-                float3 localIrr = weightSum > 1e-4 ? (irrSum / weightSum) : _SurfaceCacheFallbackIrr.rgb;
-                float localBlend = weightSum / (weightSum + 0.15);
-                irradiance = lerp(_SurfaceCacheFallbackIrr.rgb, localIrr, localBlend);
-            }
-            else
-            {
-                irradiance = weightSum > 1e-4
-                    ? (irrSum / weightSum)
-                    : (fallbackWeight > 1e-4 ? (fallbackSum / fallbackWeight) : _SurfaceCacheFallbackIrr.rgb);
-            }
+            float coverage;
+            float3 irradiance = GatherSurfaceCache(worldPos, worldNormal, coverage);
 
             return float4(irradiance * (_Intensity * 0.35), 1.0);
         }
@@ -1386,7 +1233,10 @@ Pass "SurfaceDetailGather"
         float3 ViewPosition(float2 uv, float depth)
         {
             uv.y = 1.0 - uv.y;
-            float4 p = mul(_DetailInvProjection, float4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0));
+#if defined(XENGINE_WEBGL2)
+            depth = depth * 2.0 - 1.0;
+#endif
+            float4 p = mul(_DetailInvProjection, float4(uv * 2.0 - 1.0, depth, 1.0));
             return p.xyz / p.w;
         }
         float3 ReadNormal(float2 uv)
@@ -1501,7 +1351,10 @@ Pass "SurfaceDetailComposite"
         float3 ViewPosition(float2 uv, float depth)
         {
             uv.y = 1.0 - uv.y;
-            float4 p = mul(_DetailInvProjection, float4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0));
+#if defined(XENGINE_WEBGL2)
+            depth = depth * 2.0 - 1.0;
+#endif
+            float4 p = mul(_DetailInvProjection, float4(uv * 2.0 - 1.0, depth, 1.0));
             return p.xyz / p.w;
         }
         float4 Composite(float2 uv)

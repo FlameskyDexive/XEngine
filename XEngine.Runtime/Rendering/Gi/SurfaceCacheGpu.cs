@@ -104,8 +104,8 @@ internal static class SurfaceCacheGpu
         cmd.SetComputeShader(variant);
         cmd.SetBuffer("_Patches", patchBuffer);
         cmd.SetInt("_PatchCount", patches.Length);
-        uint groups = (uint)((patches.Length + 63) / 64);
-        cmd.DispatchCompute(Math.Max(groups, 1u), 1, 1);
+        // One group snapshots the neighbor set and walks all destinations.
+        cmd.DispatchCompute(1, 1, 1);
         cmd.ResourceBarrier(GpuBarrierKind.ComputeToPixel, patchBuffer);
         return true;
     }
@@ -128,7 +128,8 @@ internal static class SurfaceCacheGpu
         if (totalPatchCount <= 0 || batchCount <= 0 || !gpuBvh.IsReady || !TryGetEstimateVariant(out RHI.Shaders.ShaderVariant estimateVariant))
             return false;
 
-        uint estimateGroups = (uint)((batchCount + 63) / 64);
+        // EstimateCompute uses eight lanes per patch in a 64-lane workgroup.
+        uint estimateGroups = (uint)((batchCount + 7) / 8);
 
         cmd.SetComputeShader(estimateVariant);
         cmd.SetBuffer("_Params", paramsBuffer);
@@ -142,12 +143,11 @@ internal static class SurfaceCacheGpu
 
         if (runSpatialFilter && TryGetUpdateVariant(out RHI.Shaders.ShaderVariant filterVariant))
         {
-            uint filterGroups = (uint)((totalPatchCount + 63) / 64);
             cmd.ResourceBarrier(GpuBarrierKind.ComputeToCompute, patchBuffer);
             cmd.SetComputeShader(filterVariant);
             cmd.SetBuffer("_Patches", patchBuffer);
             cmd.SetInt("_PatchCount", totalPatchCount);
-            cmd.DispatchCompute(Math.Max(filterGroups, 1u), 1, 1);
+            cmd.DispatchCompute(1, 1, 1);
         }
 
         cmd.ResourceBarrier(GpuBarrierKind.ComputeToPixel, patchBuffer);
@@ -181,12 +181,11 @@ internal static class SurfaceCacheGpu
 
         if (runSpatialFilter && TryGetUpdateVariant(out RHI.Shaders.ShaderVariant filterVariant))
         {
-            uint filterGroups = (uint)((totalPatchCount + 63) / 64);
             cmd.ResourceBarrier(GpuBarrierKind.ComputeToCompute, patchBuffer);
             cmd.SetComputeShader(filterVariant);
             cmd.SetBuffer("_Patches", patchBuffer);
             cmd.SetInt("_PatchCount", totalPatchCount);
-            cmd.DispatchCompute(Math.Max(filterGroups, 1u), 1, 1);
+            cmd.DispatchCompute(1, 1, 1);
         }
 
         cmd.ResourceBarrier(GpuBarrierKind.ComputeToPixel, patchBuffer);

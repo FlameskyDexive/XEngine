@@ -19,7 +19,7 @@ namespace XEngine.Runtime.Rendering;
 /// </summary>
 public sealed class SurfaceCacheGlobalIlluminationEffect : ImageEffect
 {
-    private const int MaxGpuResolvedPatches = 1024;
+    private const int MaxGpuResolvedPatches = SurfaceCacheGiContext.MaxResolvedPatches;
     private const int MaxSamplesPerMesh = 6;
     private const int SpatialGridDim = 8;
     private const int SpatialGridCells = SpatialGridDim * SpatialGridDim * SpatialGridDim; // 512 cells -> 64x8 Float4 tex
@@ -57,7 +57,11 @@ public sealed class SurfaceCacheGlobalIlluminationEffect : ImageEffect
     private uint _lastSeededTlasVersion;
     private uint _lastSeededLightingGen;
     private uint _lastNeighborhood;
-    private bool _seedConverged;
+    private uint _lastGridLayout;
+    private bool _seededForGpu;
+    private SurfaceCacheGiContext? _failedGpuContext;
+    private uint _failedGpuGeneration, _failedGpuTlasVersion;
+    private int _jobCount, _jobCursor, _remainingJobs;
     private Float3 _gridMin;
     private Float3 _gridInvCellSize;
     private Float3 _fallbackIrradiance;
@@ -200,25 +204,23 @@ public sealed class SurfaceCacheGlobalIlluminationEffect : ImageEffect
             : new Float3(ambient.Color.X, ambient.Color.Y, ambient.Color.Z);
         SurfaceCacheSettings settings = gi.Settings;
 
+        gi.SceneGeometry.EnsureTlasBuilt();
         ulong lightingHash = ComputeLightingHash(lights, sky, ambient.Strength, settings.MultiBounce, gi.SceneGeometry.TlasVersion);
         uint lightingGen = gi.UpdateLightingGeneration(lightingHash);
 
         bool useGpuRayTrace = command != null && SurfaceCacheGpu.IsGpuRayTracingSupported
             && settings.TraceMode != GiTraceMode.Software
+            && (!ReferenceEquals(_failedGpuContext, gi) || gi.Generation != _failedGpuGeneration
+                || gi.SceneGeometry.TlasVersion != _failedGpuTlasVersion)
             && SurfaceCacheGpu.TryGetEstimateVariant(out _);
 
-        int limit = settings.Quality switch
-        {
-            GiQuality.Low => 128,
-            GiQuality.Medium => 256,
-            GiQuality.High => 512,
-            _ => MaxGpuResolvedPatches,
-        };
-        int budget = Math.Min(Math.Min(settings.UpdatesPerFrame, settings.CacheCapacity), limit);
-        if (_jobScratch.Length < budget)
-            _jobScratch = new PatchJob[Math.Max(budget, 16)];
+        int capacity = gi.WorkingSetCapacity;
+        // Residency and work per frame have independent budgets. A small
+        // UpdatesPerFrame must not starve the rest of a large working set.
+        int budget = Math.Min(settings.UpdatesPerFrame, capacity);
+        if (_jobScratch.Length < capacity)
+            _jobScratch = new PatchJob[capacity];
 
-        gi.SceneGeometry.EnsureTlasBuilt();
         SurfaceCacheRayScene.Instance[] sceneInstances = gi.SceneGeometry.TlasInstances;
         if (sceneInstances.Length == 0)
             return false;
@@ -227,45 +229,18 @@ public sealed class SurfaceCacheGlobalIlluminationEffect : ImageEffect
             || removedPatches != 0
             || _lastNeighborhood != gi.NeighborhoodRevision
             || _lastSeededTlasVersion != gi.SceneGeometry.TlasVersion
-            || (!useGpuRayTrace && _lastSeededLightingGen != lightingGen);
+            || _seededForGpu != useGpuRayTrace
+            || gi.Patches.Count == 0;
         if (seedStateChanged)
-            _seedConverged = false;
-
-        int pendingCount = 0;
-        Float3 gridOrigin = Float3.Zero;
-        bool skipSeed = !seedStateChanged && gi.Patches.Count > 0 && (useGpuRayTrace || _seedConverged);
-
-        if (!skipSeed)
         {
             gi.Patches.BeginWorkingSet();
-            Float3 camPos = camera.Transform.Position;
-            float rangeSq = settings.CacheSize * settings.CacheSize;
-            int inRangeCount = 0;
-            for (int i = 0; i < sceneInstances.Length; i++)
-            {
-                if (DistanceSqToInstance(camPos, sceneInstances[i]) <= rangeSq)
-                    inRangeCount++;
-            }
-            bool filterByRange = inRangeCount > 0;
-            int eligibleCount = filterByRange ? inRangeCount : sceneInstances.Length;
-            int samplesPerInst = eligibleCount >= budget
-                ? 1
-                : Math.Clamp(budget / Math.Max(eligibleCount, 1), 1, MaxSamplesPerMesh);
-
-            int eligibleIndex = 0;
+            ReadOnlySpan<int> selected = gi.SelectNeighborhood(camera.Transform.Position);
+            int samplesPerInst = Math.Clamp(capacity / Math.Max(selected.Length, 1), 1, MaxSamplesPerMesh);
+            _jobCursor = _jobCount = 0;
             int totalSeededOrChecked = 0;
-            for (int i = 0; i < sceneInstances.Length && pendingCount < budget && totalSeededOrChecked < budget; i++)
+            foreach (int index in selected)
             {
-                SurfaceCacheRayScene.Instance inst = sceneInstances[i];
-                if (filterByRange && DistanceSqToInstance(camPos, inst) > rangeSq)
-                    continue;
-                // Integer stride truncation selected only the front of the TLAS when e.g.
-                // 500 instances competed for 256 patches. Spread the samples over all leaves.
-                int index = eligibleIndex++;
-                if (eligibleCount > budget && (long)index * budget / eligibleCount
-                    == (long)(index + 1) * budget / eligibleCount)
-                    continue;
-
+                SurfaceCacheRayScene.Instance inst = sceneInstances[index];
                 Float3[] verts = inst.Blas.Vertices;
                 uint[] indices = inst.Blas.Indices;
                 int triCount = indices.Length / 3;
@@ -274,7 +249,7 @@ public sealed class SurfaceCacheGlobalIlluminationEffect : ImageEffect
 
                 int sampleCount = Math.Min(triCount, samplesPerInst);
                 Float4x4 model = inst.LocalToWorld;
-                for (int sample = 0; sample < sampleCount && totalSeededOrChecked < budget; sample++)
+                for (int sample = 0; sample < sampleCount && totalSeededOrChecked < capacity; sample++)
                 {
                     int t = (int)((2L * sample + 1) * triCount / (2L * sampleCount));
                     int i0 = (int)indices[t * 3 + 0];
@@ -288,42 +263,31 @@ public sealed class SurfaceCacheGlobalIlluminationEffect : ImageEffect
                     Float3 centroid = (p0 + p1 + p2) * (1f / 3f);
                     Float3 normal = Float3.NormalizeSafe(Float3.Cross(p1 - p0, p2 - p0), Float3.UnitY);
                     SurfaceCachePatchKey key = SurfaceCachePatchKey.FromWorldPosition(inst.Id, centroid, normal,
-                        gridOrigin, settings.CacheSize, 0, inst.GeometryVersion);
+                        Float3.Zero, settings.CacheSize, 0, inst.GeometryVersion);
                     totalSeededOrChecked++;
-                    ref SurfaceCachePatch resident = ref gi.RequestPatch(in key, centroid, normal, out _);
-                    if (useGpuRayTrace || (resident.EvaluatedLightingGen == lightingGen && resident.Confidence > 0f))
-                        continue;
-                    _jobScratch[pendingCount++] = new PatchJob { Key = key, Position = centroid, Normal = normal };
+                    gi.Patches.Retain(in key);
+                    _jobScratch[_jobCount++] = new PatchJob { Key = key, Position = centroid, Normal = normal };
                 }
             }
 
+            // Free outgoing slots first. Otherwise a full cache can evict a
+            // just-added zero-confidence surface before it is even traced.
             gi.Patches.EndWorkingSet();
+            for (int j = 0; j < _jobCount; j++)
+            {
+                ref var job = ref _jobScratch[j];
+                gi.RequestPatch(in job.Key, job.Position, job.Normal, out _);
+            }
             _lastNeighborhood = gi.NeighborhoodRevision;
             _lastSeededContext = gi;
             _lastSeededTlasVersion = gi.SceneGeometry.TlasVersion;
-            _lastSeededLightingGen = lightingGen;
-            if (!useGpuRayTrace && pendingCount == 0 && gi.Patches.Count > 0)
-                _seedConverged = true;
+            _seededForGpu = useGpuRayTrace;
         }
 
-        if (!useGpuRayTrace && pendingCount > 0)
+        if (seedStateChanged || _lastSeededLightingGen != lightingGen)
         {
-            int evaluated = EvaluatePendingPatches(gi, lightCount, sky, ambient.Strength, settings.MultiBounce, pendingCount);
-            for (int i = 0; i < evaluated; i++)
-            {
-                ref PatchJob job = ref _jobScratch[i];
-                ref SurfaceCachePatch patch = ref gi.RequestPatch(in job.Key, job.Position, job.Normal, out _);
-                float response = patch.Confidence <= 0f ? 1f : 0.25f;
-                patch.FastIrradiance = patch.FastIrradiance * (1f - response) + job.SampleIrradiance * response;
-                float stableResponse = patch.Confidence <= 0f ? 1f : 0.1f;
-                patch.StableIrradiance = patch.StableIrradiance * (1f - stableResponse) + job.SampleIrradiance * stableResponse;
-                patch.Confidence = MathF.Min(1f, patch.Confidence + 0.25f);
-                patch.Age = 0;
-                patch.EvaluatedLightingGen = lightingGen;
-            }
-            if (evaluated > 0)
-                gi.Patches.MarkMutated();
-            LastFrameUpdatedPatches = evaluated;
+            _lastSeededLightingGen = lightingGen;
+            _remainingJobs = _jobCount;
         }
 
         if (gi.Patches.Count == 0)
@@ -338,13 +302,51 @@ public sealed class SurfaceCacheGlobalIlluminationEffect : ImageEffect
                 LastFrameGpuTracedPatches = gi.LastGpuBatchSize;
         }
 
+        else if (useGpuRayTrace)
+        {
+            // A backend may expose compute but reject this scene's BVH. Use the
+            // same seeds immediately and retry only after the scene or settings change.
+            _failedGpuContext = gi;
+            _failedGpuGeneration = gi.Generation;
+            _failedGpuTlasVersion = gi.SceneGeometry.TlasVersion;
+            _remainingJobs = _jobCount;
+            _jobCursor = 0;
+            _seededForGpu = useGpuRayTrace = false;
+        }
+
+        if (!useGpuRayTrace && _remainingJobs > 0)
+        {
+            // A moving light invalidates the values but not the geometry. Keep
+            // the cursor so later slices still receive a turn in this case.
+            int count = Math.Min(budget, Math.Min(_remainingJobs, _jobCount - _jobCursor));
+            int evaluated = EvaluatePendingPatches(gi, lightCount, sky, ambient.Strength, settings.MultiBounce, count);
+            for (int i = 0; i < evaluated; i++)
+            {
+                ref PatchJob job = ref _jobScratch[_jobCursor + i];
+                ref SurfaceCachePatch patch = ref gi.RequestPatch(in job.Key, job.Position, job.Normal, out _);
+                float response = patch.Confidence <= 0f ? 1f : 0.25f;
+                patch.FastIrradiance = patch.FastIrradiance * (1f - response) + job.SampleIrradiance * response;
+                float stableResponse = patch.Confidence <= 0f ? 1f : 0.1f;
+                patch.StableIrradiance = patch.StableIrradiance * (1f - stableResponse) + job.SampleIrradiance * stableResponse;
+                patch.Confidence = MathF.Min(1f, patch.Confidence + 0.25f);
+                patch.Age = 0;
+                patch.EvaluatedLightingGen = lightingGen;
+            }
+            if (evaluated > 0)
+                gi.Patches.MarkLightingUpdated();
+            _remainingJobs -= evaluated;
+            _jobCursor = (_jobCursor + evaluated) % _jobCount;
+            LastFrameUpdatedPatches = evaluated;
+        }
+
         if (command != null)
         {
-            bool patchDataDirty = !ReferenceEquals(_lastUploadedContext, gi)
+            bool layoutDirty = !ReferenceEquals(_lastUploadedContext, gi)
                 || _lastUploadedGeneration != gi.Generation
-                || _lastUploadedMutationVersion != gi.Patches.MutationVersion
-                || _patchTex == null
+                || _lastGridLayout != gi.Patches.LayoutVersion
                 || _gridTex == null;
+            bool patchDataDirty = layoutDirty || _patchTex == null
+                || _lastUploadedMutationVersion != gi.Patches.MutationVersion;
 
             if (patchDataDirty)
             {
@@ -367,9 +369,15 @@ public sealed class SurfaceCacheGlobalIlluminationEffect : ImageEffect
                         command.UpdateTexture<Float4>(_patchTex!, 0, 0, (uint)(copied * 3), 1, _patchTexScratch.AsSpan(0, copied * 3));
                     }
 
-                    BuildSpatialGrid(copied, sky * MathF.Max(ambient.Strength, 0.1f), settings.CacheSize);
-                    command.UpdateTexture<Float4>(_gridTex!, 0, 0, SpatialGridDim * SpatialGridDim, SpatialGridDim,
-                        _gridTexScratch.AsSpan(0, SpatialGridCells));
+                    // Updating a slice changes radiance, not the four nearest
+                    // patch indices in each cell. Reuse the grid on portable GPUs.
+                    BuildSpatialGrid(copied, sky * MathF.Max(ambient.Strength, 0.1f), settings.CacheSize, layoutDirty);
+                    if (layoutDirty)
+                    {
+                        command.UpdateTexture<Float4>(_gridTex!, 0, 0, SpatialGridDim * SpatialGridDim, SpatialGridDim,
+                            _gridTexScratch.AsSpan(0, SpatialGridCells));
+                        _lastGridLayout = gi.Patches.LayoutVersion;
+                    }
                 }
                 _lastUploadedContext = gi;
                 _lastUploadedGeneration = gi.Generation;
@@ -511,14 +519,6 @@ public sealed class SurfaceCacheGlobalIlluminationEffect : ImageEffect
         }
     }
 
-    private static float DistanceSqToInstance(Float3 p, SurfaceCacheRayScene.Instance inst)
-    {
-        float dx = p.X < inst.WorldMin.X ? inst.WorldMin.X - p.X : (p.X > inst.WorldMax.X ? p.X - inst.WorldMax.X : 0f);
-        float dy = p.Y < inst.WorldMin.Y ? inst.WorldMin.Y - p.Y : (p.Y > inst.WorldMax.Y ? p.Y - inst.WorldMax.Y : 0f);
-        float dz = p.Z < inst.WorldMin.Z ? inst.WorldMin.Z - p.Z : (p.Z > inst.WorldMax.Z ? p.Z - inst.WorldMax.Z : 0f);
-        return dx * dx + dy * dy + dz * dz;
-    }
-
     private int EvaluatePendingPatches(SurfaceCacheGiContext gi, int lightCount, Float3 sky,
         float skyIntensity, bool multiBounce, int pendingCount)
     {
@@ -539,13 +539,13 @@ public sealed class SurfaceCacheGlobalIlluminationEffect : ImageEffect
             int batch = Math.Min(waveSize, pendingCount - completed);
             if (JobSystem.Enabled && batch >= 4)
             {
-                _parallelWaveOffset = completed;
+                _parallelWaveOffset = _jobCursor + completed;
                 JobSystem.ParallelFor(batch, 4, _parallelBody).Complete();
             }
             else
             {
                 for (int k = 0; k < batch; k++)
-                    EvaluateSingleJob(completed + k);
+                    EvaluateSingleJob(_jobCursor + completed + k);
             }
             completed += batch;
 
@@ -572,7 +572,7 @@ public sealed class SurfaceCacheGlobalIlluminationEffect : ImageEffect
             job.Position, job.Normal, Float3.One, lights, _parallelSky, _parallelSkyIntensity, _parallelMultiBounce);
     }
 
-    private void BuildSpatialGrid(int patchCount, Float3 skyFallback, float cacheSize)
+    private void BuildSpatialGrid(int patchCount, Float3 skyFallback, float cacheSize, bool rebuild)
     {
         if (_gridTexScratch.Length < SpatialGridCells)
             _gridTexScratch = new Float4[SpatialGridCells];
@@ -597,7 +597,9 @@ public sealed class SurfaceCacheGlobalIlluminationEffect : ImageEffect
                 irrNonZero += 1f;
             }
         }
-        _fallbackIrradiance = irrNonZero > 0f ? (irrSum / irrNonZero) : skyFallback;
+        _fallbackIrradiance = irrNonZero > 0f ? (irrSum / irrNonZero) : skyFallback * 0.29f;
+
+        if (!rebuild) return;
 
         Float3 pad = new(1f, 1f, 1f);
         min -= pad;
@@ -632,6 +634,7 @@ public sealed class SurfaceCacheGlobalIlluminationEffect : ImageEffect
                         Float4 pp = _patchReadback[p].Position;
                         float dx = pp.X - wx, dy = pp.Y - wy, dz = pp.Z - wz;
                         float distSq = dx * dx + dy * dy + dz * dz;
+                        if (distSq >= d3) continue;
                         if (distSq < d0)
                         {
                             d3 = d2; i3 = i2;
@@ -765,10 +768,11 @@ public sealed class SurfaceCacheGlobalIlluminationEffect : ImageEffect
         _inlineResolvedCamera = null;
         _patchTexCapacity = 0;
         _lastUploadedContext = null;
-        _lastSeededContext = null;
+        _lastSeededContext = _failedGpuContext = null;
         _lastSeededTlasVersion = 0;
         _lastSeededLightingGen = 0;
-        _seedConverged = false;
+        _seededForGpu = false;
+        _remainingJobs = _jobCount = _jobCursor = 0;
         _uploadedPatchCount = 0;
         _gridReady = false;
         _compositeMat?.Dispose();

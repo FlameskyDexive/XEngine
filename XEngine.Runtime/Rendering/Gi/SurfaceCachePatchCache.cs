@@ -114,7 +114,15 @@ public sealed class SurfaceCachePatchCache
     public uint Frame => _frame;
     internal uint MutationVersion => _mutationVersion;
 
-    internal void MarkMutated()
+    internal uint LayoutVersion { get; private set; }
+
+    private void MarkMutated()
+    {
+        LayoutVersion = LayoutVersion == uint.MaxValue ? 1 : LayoutVersion + 1;
+        MarkLightingUpdated();
+    }
+
+    internal void MarkLightingUpdated()
         => _mutationVersion = _mutationVersion == uint.MaxValue ? 1 : _mutationVersion + 1;
 
     internal int CopyTo(Span<SurfaceCachePatchGpu> destination)
@@ -148,6 +156,12 @@ public sealed class SurfaceCachePatchCache
     // Select a bounded working set for the current camera neighborhood. Overlapping patches
     // keep their filtered history. A patch that leaves this set must also leave the GPU prefix.
     internal void BeginWorkingSet() => _frame++;
+
+    internal void Retain(in SurfaceCachePatchKey key)
+    {
+        if (_lookup.TryGetValue(key, out int slot))
+            _patches[slot].LastTouchedFrame = _frame;
+    }
 
     internal void EndWorkingSet()
     {

@@ -14,6 +14,53 @@ namespace XEngine.Runtime.Rendering;
 /// <summary>Per-camera state for Surface Cache GI. Scene geometry is shared; patch history is not.</summary>
 public sealed class SurfaceCacheGiContext : IDisposable
 {
+    internal const int MaxResolvedPatches = 1024;
+    internal int WorkingSetCapacity => Math.Min(Settings.CacheCapacity, Settings.Quality switch
+    {
+        GiQuality.Low => 128,
+        GiQuality.Medium => 256,
+        GiQuality.High => 512,
+        _ => MaxResolvedPatches,
+    });
+
+    private readonly SurfaceCacheSeedSelector _selector = new();
+    private int[] _prefetched = [];
+    private int _prefetchCount;
+    private uint _prefetchVersion;
+    private Float3 _prefetchPosition;
+
+    /// <summary>
+    /// Resolve the candidate surfaces for an upcoming teleport or camera cut.
+    /// Call from the main thread between frames. This only reads the acceleration
+    /// structure and never replaces the currently visible light cache.
+    /// </summary>
+    public void PrefetchNeighborhood(Float3 position)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        SceneGeometry.EnsureTlasBuilt();
+        var selected = _selector.Select(SceneGeometry, position, Settings.CacheSize, WorkingSetCapacity);
+        if (_prefetched.Length < selected.Length) _prefetched = new int[selected.Length];
+        selected.CopyTo(_prefetched);
+        _prefetchCount = selected.Length;
+        _prefetchPosition = position;
+        _prefetchVersion = SceneGeometry.TlasVersion;
+    }
+
+    internal ReadOnlySpan<int> SelectNeighborhood(Float3 eye)
+    {
+        // Allow less than half a patch cell of travel between prediction and cut.
+        // A cut resets lighting history, but does not change the scene indices.
+        float tolerance = Settings.CacheSize / 64f;
+        if (_prefetchCount != 0 && SceneGeometry.TlasVersion == _prefetchVersion &&
+            Float3.DistanceSquared(eye, _prefetchPosition) <= tolerance * tolerance)
+        {
+            int count = _prefetchCount;
+            _prefetchCount = 0;
+            return _prefetched.AsSpan(0, count);
+        }
+        return _selector.Select(SceneGeometry, eye, Settings.CacheSize, WorkingSetCapacity);
+    }
+
     internal int GpuUpdatesPerFrame => Math.Min(Settings.UpdatesPerFrame, Settings.Quality switch
     {
         GiQuality.Low => 32,
@@ -91,6 +138,7 @@ public sealed class SurfaceCacheGiContext : IDisposable
         Settings = settings;
         if (invalidate)
         {
+            _prefetchCount = 0;
             Generation++;
             NeighborhoodRevision++;
             _lastGpuTracedMutationVersion = uint.MaxValue;
@@ -148,7 +196,7 @@ public sealed class SurfaceCacheGiContext : IDisposable
         ref SurfaceCachePatch patch = ref RequestPatch(in key, position, normal, out added);
         Lighting.UpdatePatch(ref patch, lights, skyColor, skyIntensity, multiBounce);
         patch.EvaluatedLightingGen = LightingGeneration;
-        _patches.MarkMutated();
+        _patches.MarkLightingUpdated();
     }
 
     public void InvalidateInstance(int instanceId) => _patches.InvalidateInstance(instanceId);
@@ -224,6 +272,10 @@ public sealed class SurfaceCacheGiContext : IDisposable
 
         if (_gpuPatchBuffer == null || _gpuPatchCapacity < patchCount)
         {
+            // Resolve both kernels while the scene is initializing. Compiling
+            // PatchUpdate when the last slice arrives stalls a moving camera.
+            // Filtering itself still runs only when the entire set is ready.
+            SurfaceCacheGpu.TryGetUpdateVariant(out _);
             _gpuPatchBuffer?.Dispose();
             int cap = Math.Max(patchCount, 256);
             _gpuPatchScratch = new SurfaceCachePatchGpu[cap];
