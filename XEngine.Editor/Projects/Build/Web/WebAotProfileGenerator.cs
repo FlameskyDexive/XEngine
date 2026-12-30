@@ -97,6 +97,11 @@ internal static class WebAotProfileGenerator
         "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryBatch",
         "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryBatchStream",
         "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryBatchData",
+        // A projected cut enumerates many more ranges than there are meshes.
+        // Keep its nested span enumerator on the same side of the WASM AOT
+        // boundary as the caller, including the common per-instance projection.
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryProjection",
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryClusterCut",
         "XEngine.Runtime.VirtualGeometry.VirtualGeometryStream",
         "XEngine.Runtime.Rendering.WorldRenderGovernor",
         "XEngine.Runtime.Rendering.WorldTextureAtlas",
