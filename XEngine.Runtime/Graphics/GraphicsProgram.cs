@@ -47,6 +47,29 @@ public class GraphicsProgram : IDisposable
     internal readonly Dictionary<int, int> samplerSlots = [];
     internal (string Uniform, string Texture)[] textureSamplingUniforms = [];
 
+    // WebGL2 links GLSL ES, but still needs the original Slang material layout.
+    // Keep just the write plan so the source and device bytecode can be released.
+    internal (string Name, int Size, Rendering.GenericMaterialUniformPacking.GenericUniformOp[] Plan)? WebGL2MaterialBlock { get; private set; }
+
+    internal void SetWebGL2MaterialBlock(RHI.Shaders.CompiledShaderBytecode bytecode)
+    {
+        if (bytecode.BindingLayout is not { } layout)
+            return;
+        foreach (ref readonly var slot in layout.Buffers.AsSpan())
+        {
+            // Full-screen effects often declare their sole block at b0.
+            // Remap that to GL slot 2 as well, leaving b0 for GlobalUniforms.
+            if ((slot.Slot != 2 && layout.Buffers.Length != 1) ||
+                slot.Space != 0 || slot.ByteSize <= 0 || slot.ByteSize > 16384)
+                continue;
+            var plan = Rendering.GenericMaterialUniformPacking.GetWritePlan(bytecode, slot.Name);
+            if (plan == null)
+                continue;
+            WebGL2MaterialBlock = (slot.Name, (slot.ByteSize + 15) & ~15, plan);
+            return;
+        }
+    }
+
     public bool IsDisposed { get; protected set; }
 
     public uint Handle { get; internal set; }

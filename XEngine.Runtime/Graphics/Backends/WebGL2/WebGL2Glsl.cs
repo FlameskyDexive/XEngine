@@ -138,10 +138,12 @@ public static class WebGL2Glsl
     {
         ArgumentNullException.ThrowIfNull(source);
 
-        string withoutBindings = StripBindingLayouts(source);
+        // The desktop preview receives the same Slang output as the browser. Neither
+        // target accepts Vulkan-style separate textures, samplers or vertex builtins.
+        string portable = LowerPortableGlsl(StripBindingLayouts(source), stage);
         return host == WebGL2GlslHost.Browser
-            ? PrepareBrowser(withoutBindings, stage)
-            : PrepareDesktop(withoutBindings);
+            ? PrepareBrowser(portable, stage)
+            : PrepareDesktop(portable);
     }
 
     private static readonly Regex s_vertInLocation = new(
@@ -224,12 +226,13 @@ public static class WebGL2Glsl
         return ReplaceOrPrependVersion(withoutQualifiers, "#version 330");
     }
 
-    private static string PrepareBrowser(string source, WebGL2GlslStage stage)
+    private static string LowerPortableGlsl(string source, WebGL2GlslStage stage)
     {
         string cleaned = s_desktopExtensionLine.Replace(source, string.Empty);
         cleaned = s_controlFlowAttr.Replace(cleaned, string.Empty);
         cleaned = s_bufferLayoutLine.Replace(cleaned, string.Empty);
         cleaned = s_interpBeforeLayout.Replace(cleaned, "$2 $1");
+        cleaned = LinkSlangVaryings(cleaned, stage);
         cleaned = StripVaryingLocations(cleaned, stage);
         cleaned = stage == WebGL2GlslStage.Vertex
             ? s_slangVertVarying.Replace(cleaned, "xvar_$1")
@@ -243,8 +246,12 @@ public static class WebGL2Glsl
         }
         cleaned = LowerSeparateTexturesAndSamplers(cleaned);
         cleaned = CastTextureSizeAssignments(cleaned);
-        cleaned = LowerBraceArrayInitializers(cleaned);
-        string versioned = ReplaceOrPrependVersion(cleaned, "#version 300 es");
+        return LowerBraceArrayInitializers(cleaned);
+    }
+
+    private static string PrepareBrowser(string portable, WebGL2GlslStage stage)
+    {
+        string versioned = ReplaceOrPrependVersion(portable, "#version 300 es");
 
         var precisionBlock = new StringBuilder();
         if (stage == WebGL2GlslStage.Fragment)
@@ -354,6 +361,30 @@ public static class WebGL2Glsl
         }
 
         return kept.ToString();
+    }
+
+    // Slang links vertex outputs and fragment parameters by location. Its fragment
+    // prefix is the user-selected parameter name (not necessarily "input"). Translate
+    // matching locations to matching names before GLSL ES drops those qualifiers.
+    private static readonly Regex s_linkVarying = new(
+        @"layout\s*\([^)]*\blocation\s*=\s*(\d+)[^)]*\)\s*(?:(?:flat|smooth|centroid|noperspective)\s+)*(in|out)\s+(?:(?:lowp|mediump|highp)\s+)?\w+\s+([A-Za-z_]\w*)\s*(?=\[|;)",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex s_variableName = new(
+        @"(?<![.\w])[A-Za-z_]\w*",
+        RegexOptions.CultureInvariant);
+
+    private static string LinkSlangVaryings(string source, WebGL2GlslStage stage)
+    {
+        if (!source.Contains("entryPointParam_main_", StringComparison.Ordinal))
+            return source;
+        var names = new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal);
+        string direction = stage == WebGL2GlslStage.Vertex ? "out" : "in";
+        foreach (Match match in s_linkVarying.Matches(source))
+            if (match.Groups[2].Value == direction)
+                names[match.Groups[3].Value] = "xvarying_" + match.Groups[1].Value;
+        if (names.Count == 0) return source;
+        return s_variableName.Replace(source, m => names.TryGetValue(m.Value, out string? mapped) ? mapped : m.Value);
     }
 
     private static string StripVaryingLocations(string source, WebGL2GlslStage stage)

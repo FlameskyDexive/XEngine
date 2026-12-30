@@ -500,6 +500,7 @@ public sealed class ShaderPass
         vertex = WebGL2Glsl.RemapVertexInputLocations(vertex, bytecode.VertexInputLayout);
         fragment = WebGL2Glsl.Prepare(fragment, WebGL2GlslStage.Fragment, host);
         GraphicsProgram program = Graphics.CompileProgram(fragment, vertex, string.Empty);
+        program.SetWebGL2MaterialBlock(bytecode);
         return new ShaderVariant(program);
     }
 #endif
