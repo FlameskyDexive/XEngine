@@ -34,15 +34,24 @@ public sealed class WorldTextureAtlas : IDisposable
         public int NextLayer;
     }
 
+    // Eligibility and impact are deliberately independent. A very small
+    // region needs a larger virtual atlas to reach a given pixel density,
+    // but cannot contribute more detail than its source texels contain.
+    internal readonly record struct Demand(float Pixels, float Impact)
+    {
+        public Demand Union(Demand other) =>
+            new(Math.Max(Pixels, other.Pixels), Math.Max(Impact, other.Impact));
+    }
+
     public sealed class ViewPlan
     {
         internal readonly WorldTextureAtlas Owner;
-        internal readonly float[] Coverage;
+        internal readonly Demand[] Coverage;
 
         internal ViewPlan(WorldTextureAtlas owner)
         {
             Owner = owner;
-            Coverage = new float[owner.Count];
+            Coverage = new Demand[owner.Count];
         }
     }
 
@@ -52,13 +61,13 @@ public sealed class WorldTextureAtlas : IDisposable
     private readonly Texture2D[] _base;
     private readonly Texture2D?[] _high;
     private readonly ReadOnlyMemory<byte> _payload;
-    private readonly float[] _prediction;
+    private readonly Demand[] _prediction;
     private readonly int[] _priorities;
     private readonly long[] _rank;
     private const int Foreground = 100000;
     private long _lastBudget = -1;
     private float _lastErrorScale;
-    private float[] _pending, _visible;
+    private Demand[] _pending, _visible;
     private WorldRenderGovernor? _governor;
     private long _frame;
     private bool _disposed;
@@ -73,6 +82,8 @@ public sealed class WorldTextureAtlas : IDisposable
     public int MissingSets { get; private set; }
     /// <summary>Visible sets kept on previews by memory or dimension limits.</summary>
     public int BudgetLimitedSets { get; private set; }
+    /// <summary>GPU bytes including full mip chains for all optional details.</summary>
+    public long FullDetailBytes { get; }
     public long ResidentBytes { get; private set; }
     public int Evictions { get; private set; }
     public string? LastError { get; private set; }
@@ -123,9 +134,9 @@ public sealed class WorldTextureAtlas : IDisposable
         _maps = new Map[count * Channels];
         _base = new Texture2D[_maps.Length];
         _high = new Texture2D?[_maps.Length];
-        _pending = new float[count];
-        _visible = new float[count];
-        _prediction = new float[count];
+        _pending = new Demand[count];
+        _visible = new Demand[count];
+        _prediction = new Demand[count];
         _priorities = new int[count];
         _rank = new long[count];
         int first = 0;
@@ -183,6 +194,7 @@ public sealed class WorldTextureAtlas : IDisposable
                     var tex = _base[index] = pixels.Upload(true, (colors & (1 << c)) != 0);
                     tex.SetWrapModes(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
                 }
+                FullDetailBytes += set.Footprint;
             }
             if (first != PageCount) throw new InvalidDataException("Unreferenced atlas pages");
             _payload = data[(int)r.BaseStream.Position..];
@@ -223,7 +235,46 @@ public sealed class WorldTextureAtlas : IDisposable
     public void Request(int set, float projectedPixels)
     {
         if ((uint)set >= Count) throw new ArgumentOutOfRangeException(nameof(set));
-        if (projectedPixels > _pending[set]) _pending[set] = projectedPixels;
+        if (projectedPixels > 0)
+            _pending[set] = _pending[set].Union(new(projectedPixels, projectedPixels));
+    }
+
+    /// <summary>Request a region by its projected diameter and linear share of the
+    /// atlas. View weight (0 to 1) affects priority under contention, never the
+    /// threshold at which additional resolution becomes necessary.</summary>
+    public void RequestRegion(int set, float diameterPixels, float regionFraction, float viewWeight = 1)
+    {
+        if ((uint)set >= Count) throw new ArgumentOutOfRangeException(nameof(set));
+        if (!(regionFraction > 0 && regionFraction <= 1)) throw new ArgumentOutOfRangeException(nameof(regionFraction));
+        if (!(viewWeight >= 0 && viewWeight <= 1)) throw new ArgumentOutOfRangeException(nameof(viewWeight));
+        if (!(diameterPixels > 0)) return;
+        var entry = _sets[set];
+        float pixels = diameterPixels / regionFraction;
+        if (pixels <= entry.PreviewSize) return;
+        float useful = Math.Min(diameterPixels, Math.Max(entry.Width, entry.Height) * regionFraction);
+        _pending[set] = _pending[set].Union(new(pixels, useful * viewWeight));
+    }
+
+    /// <summary>Estimate the importance of a bounding sphere in camera space.
+    /// Pass the tangents of the horizontal and vertical half angles. A focus
+    /// distance of zero disables depth weighting. Uses no per-object allocation.</summary>
+    public static float ViewWeight(float x, float y, float depth, float radius,
+        float tanHalfX, float tanHalfY, float focusDistance = 0)
+    {
+        if (depth <= 0 || radius <= 0) return .025f;
+        // Taper the guard band. A broad sphere enclosing the eye should not
+        // outrank a sharply focused subject simply because it crosses the lens.
+        float angular = .25f * Math.Min(radius, depth * .5f);
+        float u = x / Math.Max(.0001f, depth * tanHalfX + angular);
+        float v = y / Math.Max(.0001f, depth * tanHalfY + angular);
+        float weight = Math.Min(1, depth / radius) / (1 + 3 * (u * u + v * v));
+        if (focusDistance > 0)
+        {
+            float tolerance = .22f * focusDistance + Math.Min(.5f * radius, .25f * focusDistance);
+            float error = (depth - focusDistance) / Math.Max(.0001f, tolerance);
+            weight /= 1 + error * error;
+        }
+        return Math.Max(.025f, weight);
     }
 
     public void PublishSelection()
@@ -236,7 +287,7 @@ public sealed class WorldTextureAtlas : IDisposable
     {
         var plan = append ?? new ViewPlan(this);
         if (plan.Owner != this) throw new ArgumentException("Wrong atlas", nameof(append));
-        for (int i = 0; i < Count; i++) plan.Coverage[i] = Math.Max(plan.Coverage[i], _pending[i]);
+        for (int i = 0; i < Count; i++) plan.Coverage[i] = plan.Coverage[i].Union(_pending[i]);
         return plan;
     }
 
@@ -244,7 +295,7 @@ public sealed class WorldTextureAtlas : IDisposable
     {
         if (first.Owner != this || (second != null && second.Owner != this))
             throw new ArgumentException("Wrong atlas");
-        for (int i = 0; i < Count; i++) _prediction[i] = Math.Max(first.Coverage[i], second?.Coverage[i] ?? 0);
+        for (int i = 0; i < Count; i++) _prediction[i] = first.Coverage[i].Union(second?.Coverage[i] ?? default);
         _lastBudget = -1;
     }
 
@@ -270,12 +321,12 @@ public sealed class WorldTextureAtlas : IDisposable
         {
             var set = _sets[i];
             if (set.Footprint == 0) continue;
-            float pixels = 0;
-            foreach (var view in views) pixels = Math.Max(pixels, view.Coverage[i]);
-            if (pixels <= set.PreviewSize * budget.PixelErrorScale) continue;
+            Demand request = default;
+            foreach (var view in views) request = request.Union(view.Coverage[i]);
+            if (request.Pixels <= set.PreviewSize * budget.PixelErrorScale) continue;
             if (set.Width > limit || set.Height > limit || set.Footprint > available) return false;
             available -= set.Footprint;
-            plan.Coverage[i] = pixels;
+            plan.Coverage[i] = request;
         }
         Prefetch(plan);
         return true;
@@ -309,18 +360,24 @@ public sealed class WorldTextureAtlas : IDisposable
             var set = _sets[i];
             if (set.Footprint == 0) continue;
             float threshold = set.PreviewSize * budget.PixelErrorScale;
-            bool visible = _visible[i] > threshold;
-            float pixels = visible ? _visible[i] : _prediction[i];
-            if (pixels <= threshold) continue;
+            bool visible = _visible[i].Pixels > threshold;
+            var request = visible ? _visible[i] : _prediction[i];
+            if (request.Pixels <= threshold) continue;
             if (set.Width > limit || set.Height > limit || set.Footprint > available)
             {
                 if (visible) BudgetLimitedSets++;
                 continue;
             }
             demand += set.Footprint;
-            _priorities[i] = (visible ? Foreground : 0) + (int)Math.Min(65535, pixels);
+            float impact = Math.Max(1, request.Impact);
+            _priorities[i] = (visible ? Foreground : 0) + (int)Math.Min(65535, impact);
+            // Preserve a useful upload through a small change in focus. A
+            // span of a few texels on a background tile should not restart
+            // both channels. Bound the margin for very small contributions.
+            if (set.Claimed)
+                impact += Math.Clamp(set.PreviewSize * .1f, impact * .125f, impact * .75f);
             // Pack a descending score and a deterministic ascending tie breaker.
-            int score = (visible ? 1 << 29 : 0) + (int)Math.Min(1 << 28, pixels * (set.Claimed ? 1.125f : 1f));
+            int score = (visible ? 1 << 29 : 0) + (int)Math.Min(1 << 28, impact);
             _rank[count++] = (-(long)score << 32) | (uint)i;
         }
         if (demand <= available) return;

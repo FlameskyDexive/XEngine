@@ -80,6 +80,20 @@ and requests pages on demand while preserving the original text asset bytes.
 Building reuses matching artifacts and exports separate binary pages.
 Ordinary static models use the importer workflow above without a custom batch.
 
+For atlases with different-sized regions, call `RequestRegion(set,
+diameterPixels, regionFraction, viewWeight)` between selection and publication.
+Use the projected diameter of the object in pixels and the smaller normalized
+UV span of its region. A 1024 by 512 region on a square 2048 atlas has a span
+of 0.25. The optional weight from `WorldTextureAtlas.ViewWeight` uses camera
+space with positive forward depth, half-angle tangents and an optional focus
+distance in scene units. Snapshot these values before scheduling selection.
+A small region may need a high resolution to match the screen, but a tiny
+swatch on a large mesh cannot supply as many useful texels as a full poster.
+The atlas preserves this priority in predicted views. Weight changes the order
+of work under contention without preventing a later upgrade when memory is
+available. `FullDetailBytes` is the optional GPU cost of all sets including
+their mip chains. The original `Request` takes a full-atlas pixel diameter.
+
 Each camera exposes `WorldBudget`. Its governor uses available device limits,
 reported memory and frame intervals. A zero memory reading means unknown.
 Desktop browsers use the desktop quality target. On handheld devices pressure

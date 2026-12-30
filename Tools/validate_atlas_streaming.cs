@@ -46,6 +46,11 @@ static byte[] Encode(int width, int height, out byte[][] raw)
     return buffer.ToArray();
 }
 
+float focused = WorldTextureAtlas.ViewWeight(.2f, .2f, 4, 1, .6f, .4f, 4);
+float offscreen = WorldTextureAtlas.ViewWeight(6, 2, 4, 1, .6f, .4f, 4);
+float backdrop = WorldTextureAtlas.ViewWeight(0, 0, 50, 80, .6f, .4f, 4);
+Check(focused > .9f && offscreen < .3f && backdrop < .1f &&
+    WorldTextureAtlas.ViewWeight(0, 0, -2, 3, .6f, .4f) < .1f, "Lens and guard band weighting");
 const int width = 1057, height = 691;
 byte[] source = Encode(width, height, out var expected);
 var temp = Directory.CreateTempSubdirectory("xe-atlas-");
@@ -154,6 +159,25 @@ try
             Check(atlas.BudgetLimitedSets == 1 && gov.DetailTextureBytes <= gov.Current.GpuTextureBytes,
                 "Unbounded admission");
         }
+        Check(atlas.FullDetailBytes == 2 * atlas.ResidentBytes, "Full atlas cost");
+        // A tiny swatch covering the viewport cannot supply more texels than
+        // its entire source. An out-of-focus backdrop must not steal the slot.
+        atlas.BeginSelection();
+        atlas.RequestRegion(0, 820, .5f, focused);
+        atlas.RequestRegion(1, 65535, .015625f);
+        atlas.RequestRegion(1, 4000, .75f, backdrop);
+        var lensPlan = atlas.RecordView();
+        atlas.PublishSelection();
+        Step();
+        Check(atlas.MissingSets == 0 && atlas.BudgetLimitedSets == 1 && atlas[0, 0].Width == width,
+            "Tiny tile displaced the foreground");
+        atlas.BeginSelection();
+        atlas.PublishSelection();
+        atlas.Prefetch(lensPlan);
+        Step();
+        Check(atlas.ResidentSets == 1 && atlas.PendingSets == 0 && atlas[0, 0].Width == width,
+            "Lost priority in the view prediction");
+        atlas.ClearPrefetch();
         // Changing coverage by less than the residency margin must not flip the winner.
         SelectBoth(1500, 1520);
         Check(atlas.MissingSets == 0 && atlas.PendingSets == 0 && atlas[0, 0].Width == width,
@@ -162,6 +186,14 @@ try
         for (int i = 0; i < 1000 && atlas.MissingSets != 0; i++) { Step(); Thread.Sleep(2); }
         Check(atlas[1, 0].Width == width && atlas[0, 0].Width == low && atlas.MissingSets == 0 &&
             atlas.PendingSets == 0 && atlas.BudgetLimitedSets == 1, "Foreground failed to take priority");
+        // An eligible tile with a low score must still be selected once
+        // enough memory becomes available. Its UV fraction is not a quality cap.
+        atlas.BeginSelection();
+        atlas.RequestRegion(0, 60, .04f, 0);
+        atlas.RequestRegion(1, 1100, .75f, focused);
+        atlas.PublishSelection();
+        Step();
+        Check(atlas.BudgetLimitedSets == 1 && atlas[1, 0].Width == width, "Region threshold");
         gov.ReleaseAtlas(reserved);
         // A budget change alone re-admits the first set without another selection.
         Step();
