@@ -177,8 +177,13 @@ public sealed class WorldPageArchive
             using var source = await _provider.OpenReadAsync(path, token) ?? throw new FileNotFoundException(path);
             if (source.CanSeek && source.Length - source.Position != info.StoredBytes)
                 throw new InvalidDataException($"Truncated world page {info.Id}");
-            input = GC.AllocateUninitializedArray<byte>(info.StoredBytes);
-            await source.ReadExactlyAsync(input, token);
+            if (source is HttpAssetStreamProvider.ResponseBuffer response && response.Position == 0)
+                input = response.Payload;
+            else
+            {
+                input = GC.AllocateUninitializedArray<byte>(info.StoredBytes);
+                await source.ReadExactlyAsync(input, token);
+            }
             offset = 0;
         }
         token.ThrowIfCancellationRequested();

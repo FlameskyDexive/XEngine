@@ -21,13 +21,18 @@ public static class Crc32Algorithm
 
     private static uint[] BuildTable()
     {
-        var t = new uint[256];
+        var t = new uint[256 * 8];
         for (uint i = 0; i < 256; i++)
         {
             uint c = i;
             for (int k = 0; k < 8; k++)
                 c = (c & 1u) != 0u ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
             t[i] = c;
+        }
+        for (int i = 256; i < t.Length; i++)
+        {
+            uint c = t[i - 256];
+            t[i] = t[c & 255] ^ (c >> 8);
         }
         return t;
     }
@@ -47,6 +52,22 @@ public static class Crc32Algorithm
             while (data.Length >= 8)
             {
                 crc = Crc32.Arm64.ComputeCrc32(crc, BinaryPrimitives.ReadUInt64LittleEndian(data));
+                data = data[8..];
+            }
+        }
+        else
+        {
+            // Slicing by eight removes the per-byte dependency chain on desktop and
+            // WebAssembly. Keep a byte path for unaligned tails and short metadata.
+            var t = s_table;
+            while (data.Length >= 8)
+            {
+                uint a = crc ^ BinaryPrimitives.ReadUInt32LittleEndian(data);
+                uint b = BinaryPrimitives.ReadUInt32LittleEndian(data[4..]);
+                crc = t[1792 + (a & 255)] ^ t[1536 + ((a >> 8) & 255)] ^
+                    t[1280 + ((a >> 16) & 255)] ^ t[1024 + (a >> 24)] ^
+                    t[768 + (b & 255)] ^ t[512 + ((b >> 8) & 255)] ^
+                    t[256 + ((b >> 16) & 255)] ^ t[b >> 24];
                 data = data[8..];
             }
         }

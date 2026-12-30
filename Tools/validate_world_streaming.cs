@@ -13,12 +13,25 @@ using XEngine.Editor.Build.Profiles;
 using XEngine.Echo;
 using XEngine.Runtime;
 using XEngine.Runtime.AssetStreaming;
+using XEngine.Runtime.AssetBundles;
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Resources;
 
 static void Check(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);
+}
+
+Check(Crc32Algorithm.Compute("123456789"u8) == 0xcbf43926, "Standard CRC-32 check vector");
+var fixture = new byte[131089];
+new Random(3371).NextBytes(fixture);
+foreach (int count in new[] { 0, 1, 7, 8, 9, 16, 4095, 65537, 131070 })
+{
+    uint reference = Crc32Algorithm.InitialValue;
+    for (int i = 0; i < count; i++) reference = Crc32Algorithm.Update(reference, fixture[i + 3]);
+    Check(Crc32Algorithm.Compute(fixture, 3, count) == ~reference, "Unaligned CRC-32 " + count);
+    using var stream = new MemoryStream(fixture, 3, count, writable: false);
+    Check(Crc32Algorithm.Compute(stream) == ~reference, "Incremental CRC-32 " + count);
 }
 
 static async Task StepUntil(WorldPageCache cache, WorldRenderBudget budget, Func<bool> done)
