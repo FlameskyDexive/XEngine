@@ -126,44 +126,37 @@ public static class MeshSimplifier
             boundary[UnpackHigh(kv.Key)] = true;
         }
 
-        var heap = new CollapseHeap(triangles.Length * 3 + vertexCount * 4);
-        foreach (var kv in edgeCount)
+        // Never queue locked borders or impossible candidates. Simplifying
+        // thin foliage can otherwise spend most of its time draining the heap.
+        var heap = new CollapseHeap(edgeCount.Count);
+        void QueueCandidate(int a, int b)
         {
-            int v1 = UnpackLow(kv.Key), v2 = UnpackHigh(kv.Key);
-            heap.Push(EvaluateCollapse(pos, quadrics, boundary, v1, v2).Cost, v1, v2);
+            if (boundary[a] && boundary[b]) return;
+            float cost = EvaluateCollapse(pos, quadrics, boundary, a, b).Cost;
+            if (float.IsFinite(cost) && cost <= maxErrorSq)
+                heap.Push(cost, a, b);
         }
+        foreach (var kv in edgeCount)
+            QueueCandidate(UnpackLow(kv.Key), UnpackHigh(kv.Key));
 
         while (aliveTriangles > targetTriangles && heap.TryPop(out float cost, out int v1, out int v2))
         {
             if (!alive[v1] || !alive[v2]) continue;
 
-            // Quadrics changed since this entry was pushed — reinsert with the fresh cost.
+            // A vertex quadric may have changed since the candidate was queued.
             var fresh = EvaluateCollapse(pos, quadrics, boundary, v1, v2);
+            if (!float.IsFinite(fresh.Cost) || fresh.Cost > maxErrorSq)
+                continue;
             if (fresh.Cost > cost * 1.000001 + 1e-20)
             {
-                
                 heap.Push(fresh.Cost, v1, v2);
                 continue;
             }
 
-            // Beyond the caller's error budget: drop the candidate entirely (under-simplify
-            // rather than bake a huge deviation) and let the loop drain the heap.
-            if (fresh.Cost > maxErrorSq)
-            {
-                
-                continue;
-            }
-
-            // Keep the boundary endpoint on boundary-interior collapses; skip border-border edges.
-            if (boundary[v1] && boundary[v2]) continue;
+            // Keep the pinned endpoint on boundary-interior collapses.
             if (boundary[v2]) (v1, v2) = (v2, v1);
-            // v1 survives, v2 collapses into v1.
-
             if (CollapseFlipsNormal(pos, vertexTris, triVertexA, triVertexB, triVertexC, triAlive, v1, v2, in fresh.Target))
-            {
-                
                 continue;
-            }
 
             
 
@@ -191,7 +184,8 @@ public static class MeshSimplifier
             }
             vertexTris[v2].Clear();
 
-            // Re-key v2's edges around v1 and queue any brand-new adjacencies.
+            // Re-key the outgoing edges first. AddEdge also updates v1's
+            // neighbors, so the loop below will visit each new edge once.
             for (int ni = 0; ni < neighbors[v2].Count; ni++)
             {
                 int other = neighbors[v2][ni];
@@ -199,7 +193,6 @@ public static class MeshSimplifier
                 if (edgeCount.Remove(EdgeKey(v2, other)))
                     neighbors[other].Remove(v2);
                 AddEdge(edgeCount, neighbors, v1, other);
-                heap.Push(EvaluateCollapse(pos, quadrics, boundary, v1, other).Cost, v1, other);
             }
             neighbors[v2].Clear();
 
@@ -208,7 +201,7 @@ public static class MeshSimplifier
             {
                 int other = neighbors[v1][ni];
                 if (!alive[other] || !edgeCount.ContainsKey(EdgeKey(v1, other))) continue;
-                heap.Push(EvaluateCollapse(pos, quadrics, boundary, v1, other).Cost, v1, other);
+                QueueCandidate(v1, other);
             }
         }
 

@@ -17,6 +17,7 @@ using XEngine.Vector;
 using System.Runtime.InteropServices;
 using XEngine.Runtime.Backends.Vulkan;
 using XEngine.Runtime.Backends.WebGPU;
+using XEngine.Runtime.VirtualGeometry;
 using XEngine.Runtime.VirtualGeometry.Generation;
 
 static void Check(bool condition, string scenario)
@@ -154,12 +155,86 @@ foreach (int clusterIndex in visible)
 Check(paged.Select(data, Float4x4.Identity, 1f, nearViewer, 1f, indexPages, visible, ranges) == limited
     && paged.PendingUploads == 0, "Stationary camera re-uploaded pages.");
 Console.WriteLine($"Streaming {paged.Capacity} slots, {paged.VertexCapacity}/{layout.VertexCount} vertices, {limited / 3} triangles.");
+static void CheckHierarchy(VirtualGeometryData data, int limit)
+{
+    Check(data.Levels[0].TriangleCount == data.SourceTriangleCount, "Source triangles missing.");
+    var children = new bool[data.Clusters.Length];
+    for (int l = 0; l < data.Levels.Length; l++)
+    {
+        var level = data.Levels[l];
+        if (l > 0)
+            Check(level.ClusterCount <= data.Levels[l - 1].ClusterCount, "Too many parents.");
+        int triangles = 0;
+        for (int i = level.ClusterStart; i < level.ClusterStart + level.ClusterCount; i++)
+        {
+            var c = data.Clusters[i];
+            Check(c.IndexCount > 0 && c.IndexCount % 3 == 0 && c.IndexCount <= 3 * limit, "Cluster capacity.");
+            triangles += c.IndexCount / 3;
+            for (int j = c.IndexStart; j < c.IndexStart + c.IndexCount; j++)
+                Check(data.Indices[j] >= c.VertexStart && data.Indices[j] < c.VertexStart + c.VertexCount,
+                    "Triangle references a foreign cluster.");
+            if (l == 0) continue;
+            Check(c.ChildGroupsCount == 1, "Coarse cluster missing its group.");
+            var group = data.Groups[c.ChildGroupsStart];
+            var finer = data.Levels[l - 1];
+            Check(group.ParentCluster == i && group.ClusterCount > 0 && group.ClusterStart >= finer.ClusterStart
+                && group.ClusterStart + group.ClusterCount <= finer.ClusterStart + finer.ClusterCount, "Invalid child range.");
+            for (int j = group.ClusterStart; j < group.ClusterStart + group.ClusterCount; j++)
+            {
+                Check(!children[j] && data.Clusters[j].SubMesh == c.SubMesh, "Duplicate or cross-material child.");
+                children[j] = true;
+            }
+        }
+        Check(triangles == level.TriangleCount, "Incomplete level.");
+    }
+    int roots = 0;
+    for (int i = 0; i < children.Length; i++) if (!children[i]) roots++;
+    Check(roots == data.Hierarchy.Roots.Length, "Lost a root during hierarchy construction.");
+}
+
+// Two material slots with disjoint triangle islands. Connected clustering is
+// still available outside the whole-submesh hierarchy path.
+static void CheckIslands()
+{
+    const int count = 257;
+    var positions = new Float3[count * 3];
+    var indices = new uint[positions.Length];
+    for (int i = 0; i < count; i++)
+    {
+        positions[i * 3] = new Float3(i, 0, 0);
+        positions[i * 3 + 1] = new Float3(i, 1, 0);
+        positions[i * 3 + 2] = new Float3(i, 0, 1);
+    }
+    for (int i = 0; i < indices.Length; i++) indices[i] = (uint)i;
+    Check(MeshClusterizer.Clusterize(positions, indices).Count == count, "Standalone connectivity changed.");
+    using var mesh = new Mesh { IndexFormat = IndexFormat.UInt32, Vertices = positions, Indices = indices };
+    mesh.SetSubMesh(0, new SubMeshDescriptor(0, 129 * 3));
+    mesh.SetSubMesh(1, new SubMeshDescriptor(129 * 3, 128 * 3));
+    mesh.RecalculateBounds();
+    using var baked = VirtualGeometryBaker.Generate(mesh, VirtualGeometryBakeOptions.Default);
+    CheckHierarchy(baked, 128);
+    Check(baked.Levels[0].ClusterCount == 3, "Islands were not packed within their material.");
+    var seen = new bool[count];
+    foreach (var cluster in baked.Clusters)
+    {
+        for (int j = cluster.IndexStart; j < cluster.IndexStart + cluster.IndexCount; j += 3)
+        {
+            int id = (int)baked.Positions[baked.Indices[j]].X;
+            Check(!seen[id] && cluster.SubMesh == (id < 129 ? 0 : 1), "Duplicated or misplaced island.");
+            seen[id] = true;
+        }
+    }
+    Check(Array.TrueForAll(seen, x => x), "Lost an island.");
+}
+
+CheckIslands();
 // One material ends on the finest level while its sibling continues to simplify.
 using var split = Mesh.CreateSphere(1f, 28, 36);
 split.SetSubMesh(0, new SubMeshDescriptor(0, 30));
 split.SetSubMesh(1, new SubMeshDescriptor(30, split.Indices.Length - 30));
 using var splitData = XEngine.Runtime.VirtualGeometry.Generation.VirtualGeometryBaker.Generate(split,
     XEngine.Runtime.VirtualGeometry.Generation.VirtualGeometryBakeOptions.Default);
+CheckHierarchy(splitData, VirtualGeometryBakeOptions.Default.ClusterTriangles);
 Check(splitData.Levels.Length > 1 && splitData.RayProxy(0)?.Indices.Length == 30,
     "Small submesh was lost while baking a multi-level proxy.");
 VirtualGeometrySelector.Select(splitData, Float4x4.Identity, 1f, nearViewer, float.PositiveInfinity,
@@ -214,6 +289,7 @@ foreach (string path in args)
     var timer = System.Diagnostics.Stopwatch.StartNew();
     using var baked = Task.Run(() => VirtualGeometryBaker.Generate(scan, options))
         .WaitAsync(TimeSpan.FromSeconds(45)).GetAwaiter().GetResult();
+    CheckHierarchy(baked, options.ClusterTriangles);
     Check(baked.SourceTriangleCount == ni / 3 && baked.Hierarchy.Roots.Length > 0 && baked.RayProxy(0) is not null, path);
     Console.WriteLine($"{scan.Name} baked {ni / 3} tris into {baked.Clusters.Length} clusters in {timer.ElapsedMilliseconds} ms.");
 }

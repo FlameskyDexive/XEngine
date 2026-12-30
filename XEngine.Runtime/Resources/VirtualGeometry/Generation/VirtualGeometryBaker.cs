@@ -128,7 +128,7 @@ public static class VirtualGeometryBaker
                 // Near the locked mesh boundary QEM slows to a crawl; grinding out a few
                 // percent per level bakes exploding errors for no useful LOD step. Stop when
                 // the level halves no better than 90%.
-                if (simplified.Triangles.Length >= levelMesh.Triangles.Length * 0.9f)
+                if (simplified.Triangles.Length == 0 || simplified.Triangles.Length >= levelMesh.Triangles.Length * 0.9f)
                 {
                     CommitLevel(levels, groupsPerLevel, level, clusters, _emptyGroups);
                     break;
@@ -186,7 +186,11 @@ public static class VirtualGeometryBaker
     {
         var triangles = new uint[levelMesh.Triangles.Length];
         for (int i = 0; i < triangles.Length; i++) triangles[i] = (uint)levelMesh.Triangles[i];
-        List<RawCluster> raw = MeshClusterizer.Clusterize(levelMesh.Positions, triangles, options.ClusterTriangles);
+        // Decimating foliage can split a connected branch into many islands.
+        // A packed level always has ceil(triangles / limit) clusters, so each
+        // coarser parent can own a distinct child. Never mix material slots.
+        List<RawCluster> raw = MeshClusterizer.Clusterize(levelMesh.Positions, triangles, options.ClusterTriangles,
+            packIslands: true);
 
         var result = new List<BuildCluster>(raw.Count);
         foreach (var r in raw)
@@ -284,22 +288,18 @@ public static class VirtualGeometryBaker
             childCounts[p]++;
         }
 
-        // Reorder fine clusters grouped by parent; coarse order keeps spatial coherence.
-        var order = new List<int>(fineClusters.Count);
-        var seen = new bool[fineClusters.Count];
-        for (int p = 0; p < coarseClusters.Count; p++)
+        // Stable counting sort. The membership counts already include the
+        // repairs above. Avoid a full scan of the fine level for every parent.
+        int next = 0;
+        for (int p = 0; p < childCounts.Length; p++)
         {
-            for (int c = 0; c < fineClusters.Count; c++)
-            {
-                if (!seen[c] && assignment[c] == p)
-                {
-                    seen[c] = true;
-                    order.Add(c);
-                }
-            }
+            int count = childCounts[p];
+            childCounts[p] = next;
+            next += count;
         }
-        for (int c = 0; c < fineClusters.Count; c++)
-            if (!seen[c]) order.Add(c); // safety: unassigned (should not happen)
+        var order = new int[fineClusters.Count];
+        for (int c = 0; c < assignment.Length; c++)
+            order[childCounts[assignment[c]]++] = c;
 
         var permuted = new List<BuildCluster>(fineClusters.Count);
         foreach (int idx in order) permuted.Add(fineClusters[idx]);
@@ -322,8 +322,6 @@ public static class VirtualGeometryBaker
                 max = Maths.Max(max, c.Bounds.Max);
                 i++;
             }
-
-            if (parent < 0) continue; // unassigned safety: leave those clusters groupless
 
             groups.Add(new BuildGroup
             {

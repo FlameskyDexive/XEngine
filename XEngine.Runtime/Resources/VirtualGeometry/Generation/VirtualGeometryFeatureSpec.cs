@@ -24,7 +24,7 @@ public sealed class VirtualGeometryFeatureSpec : MeshFeatures.MeshFeatureSpec
     public override string Key => KeyRoot;
     public override string DisplayName => "Virtual Geometry";
     public override Type FeatureType => typeof(VirtualGeometryData);
-    public override int Version => 1;
+    public override int Version => 2; // Pack fragmented LODs within each material.
 
     public override void PopulateDefaults(EchoObject settings)
     {

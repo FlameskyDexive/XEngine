@@ -32,6 +32,13 @@ public static class MeshClusterizer
     /// <param name="triangles">Triangle list, 3 vertex ids per triangle.</param>
     /// <param name="maxTriangles">Maximum triangles per cluster (128 typical).</param>
     public static List<RawCluster> Clusterize(ReadOnlySpan<Float3> positions, ReadOnlySpan<uint> triangles, int maxTriangles = 128)
+        => Clusterize(positions, triangles, maxTriangles, packIslands: false);
+
+    // Whole-submesh QEM has no per-cluster border constraints. In that case
+    // fill the remaining capacity from the next spatial seed, even if it is
+    // disconnected. Standalone clustering retains its connectivity contract.
+    internal static List<RawCluster> Clusterize(ReadOnlySpan<Float3> positions, ReadOnlySpan<uint> triangles,
+        int maxTriangles, bool packIslands)
     {
         if (triangles.Length % 3 != 0)
             throw new ArgumentException("Triangle count must be a multiple of 3.", nameof(triangles));
@@ -83,23 +90,25 @@ public static class MeshClusterizer
         int nextSeed = 0;
         while (true)
         {
-            // Refill the frontier from the Morton seed order when the previous cluster
-            // consumed it entirely; leftover frontier carries over between clusters.
-            while (frontier.Count == 0)
+            clusterTriangles.Clear();
+            while (clusterTriangles.Count < maxTriangles)
             {
-                if (nextSeed >= triangleCount)
-                    return result; // every triangle clustered
-                int seed = seedOrder[nextSeed++];
-                if (!assigned[seed])
+                if (frontier.Count == 0)
                 {
+                    if (!packIslands && clusterTriangles.Count > 0)
+                        break;
+                    while (nextSeed < triangleCount && assigned[seedOrder[nextSeed]])
+                        nextSeed++;
+                    if (nextSeed == triangleCount)
+                    {
+                        if (clusterTriangles.Count == 0)
+                            return result;
+                        break;
+                    }
+                    int seed = seedOrder[nextSeed++];
                     assigned[seed] = true;
                     frontier.Enqueue(seed);
                 }
-            }
-
-            clusterTriangles.Clear();
-            while (frontier.Count > 0 && clusterTriangles.Count < maxTriangles)
-            {
                 int t = frontier.Dequeue();
                 clusterTriangles.Add(t);
 
