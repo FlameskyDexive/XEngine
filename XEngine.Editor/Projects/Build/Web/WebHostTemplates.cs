@@ -140,7 +140,22 @@ internal static class WebHostTemplates
                 const response = await fetch(url);
                 if (!response.ok)
                   throw new Error('Failed to fetch ' + path + ' (' + response.status + ')');
-                player.InstallPackageFile(path, new Uint8Array(await response.arrayBuffer()));
+                const bytes = new Uint8Array(await response.arrayBuffer());
+                if (bytes.length < 1024 * 1024 || typeof player.BeginPackageFile !== 'function') {
+                  player.InstallPackageFile(path, bytes);
+                  continue;
+                }
+                // All awaits precede the borrow. Parallel fetches must never
+                // overlap a live memory view or publish a partial asset.
+                const view = player.BeginPackageFile(bytes.length);
+                let copied = false;
+                try {
+                  view.set(bytes);
+                  copied = true;
+                } finally {
+                  try { view.dispose(); }
+                  finally { player.EndPackageFile(copied ? path : ''); }
+                }
               }
             }
             await Promise.all(Array.from({ length: Math.min(4, files.length) }, loadPackageFiles));

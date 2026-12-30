@@ -190,6 +190,32 @@ internal static class WebManagedPlayerSource
                     BrowserAssetHost.AddPackageFile(path, data, takeOwnership: true);
                 }
 
+                // A JSExport byte[] argument crosses the marshaller through
+                // an equally large temporary block. For large browser paks
+                // expose the final array as a short-lived JS memory view.
+                private static byte[]? s_packageUpload;
+
+                [JSExport]
+                [return: JSMarshalAs<JSType.MemoryView>]
+                public static ArraySegment<byte> BeginPackageFile(int size)
+                {
+                    EnsureStarted();
+                    if (s_packageUpload != null)
+                        throw new InvalidOperationException("Another package upload is in progress.");
+                    s_packageUpload = new byte[size];
+                    return new ArraySegment<byte>(s_packageUpload);
+                }
+
+                [JSExport]
+                public static void EndPackageFile(string path)
+                {
+                    byte[] bytes = s_packageUpload ??
+                        throw new InvalidOperationException("No package upload in progress.");
+                    s_packageUpload = null;
+                    if (!string.IsNullOrEmpty(path))
+                        BrowserAssetHost.AddPackageFile(path, bytes, takeOwnership: true);
+                }
+
                 [JSExport]
                 public static bool TrySetSetting(string key, string value) =>
                     MiniGameSettingsStore.TrySet(key, value);
