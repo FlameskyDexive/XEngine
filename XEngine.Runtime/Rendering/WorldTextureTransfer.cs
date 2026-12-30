@@ -30,14 +30,19 @@ internal sealed class WorldTextureTransfer : IDisposable
     private readonly WorldPageArchive _archive;
     private readonly int _first, _count, _width, _height;
     private int _part, _offset, _row;
+    private readonly TextureImageFormat? _compressed;
+    private WorldTextureBlocks _blocks;
     private byte[]? _encoded;
     private Task<Texture2D.DecodedRgba>? _decode;
     private Texture2D.DecodedRgba? _pixels;
     private IWorldImageJob? _platform;
     private Texture2D? _incoming;
 
-    internal WorldTextureTransfer(WorldPageArchive archive, int first, int count, int width, int height)
+    internal WorldTextureTransfer(WorldPageArchive archive, int first, int count, int width, int height,
+        TextureImageFormat? compressed = null)
     {
+        _compressed = compressed;
+        if (compressed is { } format) _blocks = new WorldTextureBlocks(format, width, height);
         _archive = archive;
         _first = first;
         _count = count;
@@ -108,8 +113,42 @@ internal sealed class WorldTextureTransfer : IDisposable
         return true;
     }
 
+    // Use pages directly. No concatenated map, RGBA decode, or GPU mip
+    // generation. Submit only the rows that fit this frame's shared quota.
+    private Texture2D? AdvanceBlocks(WorldPageCache cache, Texture2D source, TextureImageFormat format,
+        int priority, int parallel, int maxBytes)
+    {
+        int stop = Math.Min(_count, _part + parallel);
+        for (int p = _part; p < stop; p++)
+        {
+            if (!cache.TryGet(_archive, _first + p, WorldPageKind.Texture, out var page,
+                priority - (p - _part)) || p != _part) continue;
+            while (_offset < page.Length)
+            {
+                int budget = Math.Min(maxBytes, cache.RemainingUploadBytes);
+                if (!_blocks.TryTake(page.Length - _offset, budget, out var strip)) return null;
+                if (!cache.TryReserveUpload(strip.Bytes))
+                    throw new InvalidOperationException("The shared texture upload quota changed during a strip.");
+                _incoming ??= new Texture2D((uint)_width, (uint)_height, format, (uint)_blocks.LevelCount)
+                    { Srgb = source.Srgb };
+                using var cmd = Graphics.GetCommandBuffer("WorldAtlas.BlockRows");
+                cmd.EncodeUpdateTexture2D(_incoming.Handle, strip.Mip, 0, strip.Y, (uint)strip.Width, (uint)strip.Height,
+                    page.Span.Slice(_offset, strip.Bytes));
+                Graphics.Submit(cmd);
+                _offset += strip.Bytes;
+                maxBytes -= strip.Bytes;
+            }
+            _part++;
+            _offset = 0;
+        }
+        if (_part != _count) return null;
+        if (!_blocks.Complete) throw new InvalidDataException("Missing compressed mip rows");
+        return Finish(source);
+    }
+
     internal Texture2D? Advance(WorldPageCache cache, Texture2D source, int priority, int parallel, int maxBytes)
     {
+        if (_compressed is { } format) return AdvanceBlocks(cache, source, format, priority, parallel, maxBytes);
         if (_part != _count && !Gather(cache, priority, parallel)) return null;
         if (!Ready()) return null;
         int rowBytes = _width * 4;
@@ -137,7 +176,12 @@ internal sealed class WorldTextureTransfer : IDisposable
         _row += rows;
         if (_row != _height) return null;
         if (source.IsMipmapped) _incoming.GenerateMipmaps();
-        _incoming.SetWrapModes(source.WrapMode, source.WrapMode);
+        return Finish(source);
+    }
+
+    private Texture2D Finish(Texture2D source)
+    {
+        _incoming!.SetWrapModes(source.WrapMode, source.WrapMode);
         _incoming.SetTextureFilters(source.MinFilter, source.MagFilter);
         _incoming.SetTextureSamplerParameters(source.MipBias, source.AnisoLevel);
         var ready = _incoming;

@@ -22,7 +22,18 @@ public sealed class WorldTextureAtlas : IDisposable
     public static ReadOnlySpan<byte> Signature => "XWATLAS1"u8;
     public static ReadOnlySpan<byte> PagedSignature => "XWATLOD1"u8;
 
-    private readonly record struct Map(int First, int Count, int Width, int Height);
+    // v2 retains the original encoded image next to an optional precomputed
+    // block chain. Only one range is ever requested by a running player.
+    internal static ReadOnlySpan<byte> VariantSignature => "XWATLOD2"u8;
+
+    private readonly record struct Map(int First, int Count, int Width, int Height, TextureImageFormat? Blocks);
+
+    internal static TextureImageFormat Etc2Format(byte kind, bool srgb) => kind switch
+    {
+        1 => srgb ? TextureImageFormat.Etc2Rgb8Srgb : TextureImageFormat.Etc2Rgb8,
+        2 => srgb ? TextureImageFormat.Etc2Rgba8Srgb : TextureImageFormat.Etc2Rgba8,
+        _ => throw new InvalidDataException("Unknown ETC2 atlas channel")
+    };
 
     private sealed class Set
     {
@@ -76,6 +87,8 @@ public sealed class WorldTextureAtlas : IDisposable
     public int Count => _sets.Length;
     public int Channels { get; }
     public int PageCount => _archive?.Count ?? 0;
+    /// <summary>Map count selected for block streaming on this device.</summary>
+    public int BlockCompressedMaps { get; }
     public int ResidentSets { get; private set; }
     public int PendingSets { get; private set; }
     /// <summary>Foreground sets admitted for detail but still loading.</summary>
@@ -124,7 +137,12 @@ public sealed class WorldTextureAtlas : IDisposable
         _archive = artifact ?? (WorldPageArchive.HasSignature(source) ? new WorldPageArchive(source, provider) : null);
         ReadOnlyMemory<byte> data = _archive?.Metadata ?? source;
         using var r = new BinaryReader(Open(data));
-        if (!r.ReadBytes(8).AsSpan().SequenceEqual(_archive == null ? Signature : PagedSignature))
+        var signature = r.ReadBytes(8).AsSpan();
+        bool variants = _archive != null && signature.SequenceEqual(VariantSignature);
+        // Only the WebGPU translator currently accepts sub-mip block rows.
+        bool allowBlocks = variants && Graphics.BackendDevice is
+            { Backend: RHI.GraphicsBackend.WebGPU, Capabilities.SupportsEtc2: true };
+        if (!variants && !signature.SequenceEqual(_archive == null ? Signature : PagedSignature))
             throw new InvalidDataException("Unknown atlas signature");
         int count = r.ReadInt32();
         Channels = r.ReadInt32();
@@ -148,7 +166,8 @@ public sealed class WorldTextureAtlas : IDisposable
                 for (int c = 0; c < Channels; c++)
                 {
                     int index = i * Channels + c;
-                    int width = 0, height = 0, w = 0, h = 0, pages = 0;
+                    int width = 0, height = 0, w = 0, h = 0, pages = 0, packed = 0;
+                    TextureImageFormat? blocks = null;
                     if (_archive != null)
                     {
                         width = r.ReadInt32();
@@ -161,6 +180,25 @@ public sealed class WorldTextureAtlas : IDisposable
                         if (w > width || h > height || pages < 0 || pages > _archive.Count - first ||
                             ((width == w && height == h) != (pages == 0)))
                             throw new InvalidDataException("Invalid atlas page range");
+                        if (variants)
+                        {
+                            packed = r.ReadInt32();
+                            byte variant = r.ReadByte();
+                            if (packed < 0 || packed > _archive.Count - first - pages ||
+                                (packed == 0) != (variant == 0) || (packed != 0 && pages == 0))
+                                throw new InvalidDataException("Invalid compressed atlas range");
+                            if (packed != 0)
+                            {
+                                var format = Etc2Format(variant, (colors & (1 << c)) != 0);
+                                if (((width | height) & 3) != 0)
+                                    throw new InvalidDataException("ETC2 base image must align to a 4x4 block");
+                                long bytes = 0;
+                                for (int j = 0; j < packed; j++) bytes += _archive[first + pages + j].DecodedBytes;
+                                if (bytes != MipBytes(width, height, format))
+                                    throw new InvalidDataException("Invalid size for compressed atlas chain");
+                                if (allowBlocks) blocks = format;
+                            }
+                        }
                     }
                     int n = r.ReadInt32();
                     if (n <= 0 || n > data.Length - r.BaseStream.Position)
@@ -188,9 +226,14 @@ public sealed class WorldTextureAtlas : IDisposable
                     set.Width = width;
                     set.Height = height;
                     set.PreviewSize = Math.Max(w, h);
-                    _maps[index] = new(first, pages, width, height);
-                    first += pages;
-                    if (pages != 0) set.Footprint += MipBytes(width, height);
+                    if (blocks != null)
+                    {
+                        _maps[index] = new(first + pages, packed, width, height, blocks);
+                        BlockCompressedMaps++;
+                    }
+                    else _maps[index] = new(first, pages, width, height, null);
+                    first += pages + packed;
+                    if (pages != 0) set.Footprint += MipBytes(width, height, blocks);
                     var tex = _base[index] = pixels.Upload(true, (colors & (1 << c)) != 0);
                     tex.SetWrapModes(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
                 }
@@ -206,12 +249,13 @@ public sealed class WorldTextureAtlas : IDisposable
         }
     }
 
-    private static long MipBytes(int width, int height)
+    internal static long MipBytes(int width, int height, TextureImageFormat? blocks)
     {
         long bytes = 0;
         for (;;)
         {
-            bytes += width * (long)height * 4;
+            bytes += blocks is { } format ? Texture.GetDataSize(format, (uint)width, (uint)height)
+                : width * (long)height * 4;
             if (width == 1 && height == 1) return bytes;
             width = Math.Max(1, width / 2);
             height = Math.Max(1, height / 2);
@@ -518,7 +562,7 @@ public sealed class WorldTextureAtlas : IDisposable
             if (!set.Claimed || set.Complete || Priority(i) == 0) continue;
             int index = i * Channels + set.NextLayer;
             var map = _maps[index];
-            set.Transfer ??= new WorldTextureTransfer(_archive, map.First, map.Count, map.Width, map.Height);
+            set.Transfer ??= new WorldTextureTransfer(_archive, map.First, map.Count, map.Width, map.Height, map.Blocks);
             try
             {
                 var tex = set.Transfer.Advance(cache, _base[index], Priority(i), budget.ConcurrentReads,

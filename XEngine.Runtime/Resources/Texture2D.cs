@@ -122,6 +122,18 @@ public sealed class Texture2D : Texture, ISerializable
         MagFilter = DefaultMagFilter;
     }
 
+    // Streaming code supplies every mip in block rows. Reserve the whole
+    // chain before the first upload, keeping it private until completion.
+    internal Texture2D(uint width, uint height, TextureImageFormat format, uint levels)
+        : base(TextureType.Texture2D, format)
+    {
+        if (!Texture.IsCompressedFormat(format) || levels == 0)
+            throw new ArgumentException("A precomputed texture chain requires compressed mip levels.");
+        Handle.MipLevelsHint = levels;
+        IsMipmapped = levels > 1;
+        RecreateImage(width, height);
+    }
+
     /// <summary>True when this texture supports unordered-access writes (<c>RWTexture2D</c>) in compute/ray-tracing shaders.</summary>
     public bool EnableRandomWrite => Handle.EnableRandomWrite;
 

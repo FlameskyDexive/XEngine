@@ -4,6 +4,7 @@
 using System;
 using System.IO;
 
+using XEngine.Editor.Build.Android;
 using XEngine.Editor.Build.Profiles;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Settings;
@@ -39,13 +40,18 @@ internal static class WorldPageArtifacts
             throw new InvalidDataException("Unrecognized world asset");
         string target = handheld ? Handheld : Desktop;
         var kind = mesh ? PlatformAssetKind.Mesh : PlatformAssetKind.Texture;
+        // Portable atlas archives carry both original bytes and an optional
+        // WebGPU variant. Standalone Android texture settings are independent.
+        var etc = handheld && !mesh ? AndroidTexturePayloadEncoder.DiscoverEtc2Encoder(
+            Environment.GetEnvironmentVariable("XENGINE_WORLD_ETC2COMP")) : null;
         PlatformVariantKey key = default;
         bool repair = false;
         if (store != null && guid != Guid.Empty)
         {
             key = PlatformVariantKey.Create(guid, kind, PlatformVariantKey.ComputeBytesSha256(source), "",
                 handheld ? BuildTarget.Android : BuildTarget.Windows, target,
-                source.AsSpan().StartsWith(VirtualGeometryBatchData.HierarchySignature) ? "world-regions-v2" : Encoder);
+                source.AsSpan().StartsWith(VirtualGeometryBatchData.HierarchySignature) ? "world-regions-v2" :
+                etc != null ? $"world-atlas-etc2-v2:{etc.Version}:{etc.Sha256}" : Encoder);
             if (store.TryGetEntry(target, guid, out var entry) && entry.VariantKey == key &&
                 entry.EntryKind == PlatformArtifactEntryKind.Blob)
             {
@@ -68,8 +74,10 @@ internal static class WorldPageArtifacts
             }
         }
 
-        byte[] data = mesh ? BatchGeometryPageBuilder.Cook(source, handheld) : WorldAtlasPageBuilder.Cook(source, handheld);
-        if (store != null && guid != Guid.Empty)
+        bool cacheable = true;
+        byte[] data = mesh ? BatchGeometryPageBuilder.Cook(source, handheld) :
+            WorldAtlasPageBuilder.Cook(source, handheld, etc, out cacheable);
+        if (cacheable && store != null && guid != Guid.Empty)
         {
             string hash = store.PutBlob(target, guid, kind, key, data, repair);
             store.FlushIndex(target);
