@@ -478,10 +478,14 @@ internal sealed unsafe partial class WebGPUCommandTranslator
 
     private void ApplyMaterialTextureBindings()
     {
-        ClearObjectTextureBindings();
+        // A material replaces the entire object overlay. Keep the resolved baseline
+        // for the next object without reloading assets or walking the layout twice.
+        _objectTextureNames.Clear();
         ShaderBindingSlot[]? textureSlots = _currentShader?.Bytecode?.BindingLayout?.Textures;
-        MaterialUniformPacking.ApplyTextureBindings(_materialTextures, _materialProperties, _materialShader, textureSlots);
-        MaterialUniformPacking.ApplyTextureBindings(_textures, _materialProperties, _materialShader, textureSlots);
+        MaterialUniformPacking.ApplyReflectedTextureBindings(_materialTextures, _materialProperties, _materialShader, textureSlots);
+        _textures.Clear();
+        foreach (var entry in _materialTextures)
+            _textures[entry.Key] = entry.Value;
     }
 
     private void ClearObjectTextureBindings()

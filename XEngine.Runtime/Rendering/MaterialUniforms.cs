@@ -1167,16 +1167,46 @@ internal static class MaterialUniformPacking
         // override first, then the shader Properties block default (ParseDefault already
         // resolves white/gray/grid/black/normal/surface/noise to built-in textures); else
         // leave unbound. This makes game-owned shaders work without touching the engine.
-        if (textureSlots == null)
-            return;
+        if (textureSlots != null)
+            AddDeclaredTextures(bindings, properties, shader, textureSlots);
+    }
 
+    /// <summary>Bind only resources consumed by a pipeline with a complete reflection layout.</summary>
+    internal static void ApplyReflectedTextureBindings(
+        Dictionary<string, GraphicsTexture> bindings, PropertyState? properties,
+        Resources.Shader? shader, ShaderBindingSlot[]? textureSlots)
+    {
+        if (textureSlots == null)
+        {
+            // A shader without reflection still needs the legacy implicit bindings.
+            ApplyTextureBindings(bindings, properties, shader);
+            return;
+        }
+
+        ClearTextureBindings(bindings);
+        AddDeclaredTextures(bindings, properties, shader, textureSlots);
+    }
+
+    private static void AddDeclaredTextures(
+        Dictionary<string, GraphicsTexture> bindings, PropertyState? properties,
+        Resources.Shader? shader, ShaderBindingSlot[] textureSlots)
+    {
         for (int i = 0; i < textureSlots.Length; i++)
         {
-            ShaderBindingSlot slot = textureSlots[i];
+            ref readonly ShaderBindingSlot slot = ref textureSlots[i];
             if (slot.Kind != ShaderBindingKind.Texture)
                 continue;
 
             string name = slot.Name;
+            // WebGPU can source a missing lightmap from the material's main texture
+            // even when _MainTex does not appear in the active pass.
+            if (name == "_Lightmap" && !bindings.ContainsKey("_MainTex"))
+            {
+                Resources.Texture2D? main = GetTextureOverride(properties, "_MainTex");
+                if (main == null && shader != null)
+                    main = GetShaderDefaultTexture(shader, "_MainTex");
+                AddTextureBinding(bindings, "_MainTex", main, properties);
+            }
             if (bindings.ContainsKey(name))
                 continue;
 
@@ -1190,7 +1220,13 @@ internal static class MaterialUniformPacking
                 continue;
             }
 
-            Resources.Texture2D? texture = GetTextureOverride(properties, name);
+            // These built-in pass inputs take precedence over a shader default in
+            // the legacy path. Other globals stay late-bound at draw time.
+            Resources.Texture2D? texture = name is "_StaticLightData" or "_StaticLightNodes" or
+                "_DynamicLightData" or "_DynamicLightNodes" or "_ShadowAtlas" or "_ScreenSpaceShadowmap" or
+                "_LightCookieMain" or "_LightCookieAtlas" or "_CameraDepthTexture" or "_CameraNormalsTexture"
+                ? GetTextureOverrideOrGlobal(properties, name)
+                : GetTextureOverride(properties, name);
             if (texture == null && shader != null)
                 texture = GetShaderDefaultTexture(shader, name);
             if (texture != null)

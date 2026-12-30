@@ -33,6 +33,7 @@ try
     VerifyTextureUpload(gpu);
     VerifyVolumeUpload(gpu);
     VerifyMaterialSnapshots();
+    VerifyReflectedBindings();
     VerifyCulling(gpu);
     VerifyExpansion(gpu);
     VerifyPartitions(gpu);
@@ -82,6 +83,55 @@ static void VerifyMaterialSnapshots()
     if (stablePooled || stable.GetFloat("_SnapshotValue") != 3 ||
         !ReferenceEquals(stable, material.GetOrRentRenderSnapshot(shader, out _)))
         throw new Exception("Stable materials did not resume caching after a dynamic pass.");
+}
+
+static void VerifyReflectedBindings()
+{
+    using var white = new Texture2D(2, 2, false, TextureImageFormat.Color4b);
+    using var surface = new Texture2D(4, 4, false, TextureImageFormat.Color4b);
+    using var grid = new Texture3D(2, 2, 2);
+    using var shader = new Shader("Tests/ReflectionSlots", [
+        new(white) { Name = "_MainTex" },
+        new(white) { Name = "_CameraDepthTexture" },
+        new(white) { Name = "_Ink" }
+    ], []);
+    var material = new PropertyState();
+    material.SetTexture("_Ink", surface);
+    material.SetTexture("_Layer7", white);
+    material.SetTexture3D("_Grid", grid);
+    material.CaptureTextureHandles();
+    var bindings = new Dictionary<string, GraphicsTexture>(StringComparer.Ordinal);
+    ShaderBindingSlot[] slots = [
+        new(ShaderBindingKind.Texture, 0, "_Ink"),
+        new(ShaderBindingKind.Texture, 1, "_CameraDepthTexture"),
+        new(ShaderBindingKind.Texture, 2, "_Grid"),
+        new(ShaderBindingKind.Texture, 3, "_Lightmap"),
+        new(ShaderBindingKind.Texture, 4, "_SceneColor")
+    ];
+    PropertyState.s_globalTextures["_CameraDepthTexture"] = surface;
+    PropertyState.s_globalTextures["_SceneColor"] = surface;
+    try
+    {
+        MaterialUniformPacking.ApplyReflectedTextureBindings(bindings, material, shader, slots);
+        if (bindings.Count != 4 || bindings["_Ink"].Handle != surface.Handle.Handle ||
+            bindings["_Grid"].Handle != grid.Handle.Handle ||
+            bindings["_MainTex"].Handle != white.Handle.Handle ||
+            bindings["_CameraDepthTexture"].Handle != surface.Handle.Handle)
+            throw new Exception("Reflection slots lost an override, volume, depth or lightmap fallback.");
+        MaterialUniformPacking.ApplyReflectedTextureBindings(bindings, null, shader, [slots[0]]);
+        if (bindings.Count != 1 || bindings["_Ink"].Handle != white.Handle.Handle)
+            throw new Exception("The previous draw leaked into a default binding.");
+        MaterialUniformPacking.ApplyReflectedTextureBindings(bindings, material, shader, []);
+        if (bindings.Count != 0) throw new Exception("Empty layouts must clear all textures.");
+        MaterialUniformPacking.ApplyReflectedTextureBindings(bindings, material, shader, null);
+        if (!bindings.ContainsKey("_Layer7")) throw new Exception("Layouts without reflection lost legacy slots.");
+    }
+    finally
+    {
+        PropertyState.s_globalTextures.TryRemove("_CameraDepthTexture", out _);
+        PropertyState.s_globalTextures.TryRemove("_SceneColor", out _);
+    }
+    Console.WriteLine("Reflected material overrides, volumes, global inputs and resets passed.");
 }
 
 static void VerifyVolumeUpload(WebGPUGraphicsDevice gpu)
