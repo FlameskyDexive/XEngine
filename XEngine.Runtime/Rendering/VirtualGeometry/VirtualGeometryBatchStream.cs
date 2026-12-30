@@ -96,6 +96,8 @@ public sealed class VirtualGeometryBatchStream : IDisposable
     public long Evictions { get; private set; }
     public long UploadedBytes { get; private set; }
     public int PendingGroups { get; private set; }
+    /// <summary>Requested detail still missing for the current view, excluding prefetch.</summary>
+    public int MissingGroups { get; private set; }
     public int ReadyGroups { get; private set; }
     // The allocation is fixed. Reclaiming an unused address does not release
     // VRAM. Prefer reuse until another visible level needs that space.
@@ -256,8 +258,13 @@ public sealed class VirtualGeometryBatchStream : IDisposable
     private void Prioritize()
     {
         _needed.Clear();
+        MissingGroups = 0;
         for (int i = 0; i < _groups.Length; i++)
-            if (!_groups[i].Ready && Priority(i) > 0) _needed.Add(i);
+        {
+            if (_groups[i].Ready || Priority(i) <= 0) continue;
+            _needed.Add(i);
+            if (_visible[i].Priority > 0) MissingGroups++;
+        }
         _needed.Sort(_order);
         PendingGroups = _needed.Count;
     }
@@ -371,7 +378,11 @@ public sealed class VirtualGeometryBatchStream : IDisposable
                 if (group.Ready)
                 {
                     ReadyGroups++;
-                    refresh |= _visible[id].Priority > 0;
+                    if (_visible[id].Priority > 0)
+                    {
+                        MissingGroups--;
+                        refresh = true;
+                    }
                 }
                 else _needed[live++] = id;
             }

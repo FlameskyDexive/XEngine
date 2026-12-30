@@ -162,7 +162,7 @@ try
         Check(cache.Stats.CompletedReads == 0, "Distant view caused IO");
         foreach (int tree in new[] { 0, 1, 2, 3, 0 })
         {
-            Check(Select(tree) == 1, "Incomplete level visible");
+            Check(Select(tree) == 1 && stream.MissingGroups == 1, "Incomplete level visible");
             Verify(tree, 1);
             int steps = 0;
             while (Select(tree) != 0 && ++steps < 500)
@@ -177,6 +177,7 @@ try
                 stream.BeginSelection();
                 stream.ResolveLevel(data.Meshes[1].Parts[0], 0, 100);
                 stream.Prefetch(stream.RecordView());
+                Check(stream.MissingGroups == 0 && stream.PendingGroups == 1, "Prefetch blocked an active view");
                 for (int i = 0; i < 12; i++) { Step(); Thread.Sleep(1); }
                 Verify(tree, 0);
                 stream.ClearPrefetch();
