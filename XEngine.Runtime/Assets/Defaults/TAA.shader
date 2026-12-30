@@ -437,12 +437,42 @@ Pass "Resolve"
             secondMoment /= taps;
             float3 sigma = sqrt(max(secondMoment - firstMoment * firstMoment, 0.0));
             float motionLength = length(motionVector * _Resolution);
-            float3 old = RGBToYCoCg(Tonemap(historyColor));
+            // Catmull-Rom has negative lobes next to a very bright HDR sample.
+            // A negative luminance close to -1 would invert the tonemap.
+            float3 old = RGBToYCoCg(Tonemap(max(0.0, historyColor)));
             float velocity = saturate(motionLength * _MotionScale);
             float response = sqrt(velocity);
             float gammaScale = lerp(3.15, 1.14, response);
             float3 extent = gammaScale * sigma + lerp(0.010, 0.00035, velocity);
-            float3 clipped = clamp(old, firstMoment - extent, firstMoment + extent);
+            float3 lo = firstMoment - extent;
+            float3 hi = firstMoment + extent;
+            // A subpixel line can disappear from the whole 3x3 footprint for
+            // one jitter phase. Only grow the rejection bounds when a nearby
+            // sample supports the missing contrast. Never blur the output or
+            // carry that extra support into disocclusions during fast motion.
+            [branch]
+            if (_FastResolve < 0.5 && motionLength < 2.0 &&
+                (old.x < lo.x || old.x > hi.x))
+            {
+                float3 lower = firstMoment;
+                float3 upper = firstMoment;
+                float2 edge = texelSize * 0.5;
+                [unroll]
+                for (int i = 0; i < 4; ++i)
+                {
+                    float2 offset = float2((i & 1) == 0 ? -1.5 : 1.5,
+                                           (i & 2) == 0 ? -1.5 : 1.5);
+                    float2 sampleUV = clamp(uv + offset * texelSize, edge, 1.0 - edge);
+                    float3 tap = _MainTex.SampleLevel(_MainTexSampler, sampleUV, 0).rgb;
+                    float3 yc = RGBToYCoCg(Tonemap(tap));
+                    lower = min(lower, yc);
+                    upper = max(upper, yc);
+                }
+                float confidence = 0.88 * (1.0 - smoothstep(0.06, 2.0, motionLength));
+                lo = min(lo, lerp(firstMoment, lower, confidence));
+                hi = max(hi, lerp(firstMoment, upper, confidence));
+            }
+            float3 clipped = clamp(old, lo, hi);
             // A moving silhouette can disagree with the reprojected surface.
             // Keep valid fast-moving detail and reject inconsistent history.
             float rejection = saturate(abs(old.x - clipped.x) / (0.021 + sigma.x));
