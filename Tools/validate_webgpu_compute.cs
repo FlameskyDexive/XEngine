@@ -313,7 +313,8 @@ static void VerifyCulling(WebGPUGraphicsDevice gpu)
     using var input = Graphics.CreateBuffer<uint>(BufferType.StructuredBuffer, new uint[]{0,1,2,2,2,2});
     float[] view = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1, 0,0,0,1, 0,0,1,1, 1,0,0,1, 0,1,0,16, 1,2,1,0];
     using var parameters = Graphics.CreateBuffer(BufferType.StructuredBuffer,view);
-    using var counters = Graphics.CreateBuffer(BufferType.StructuredBuffer,new uint[3]);
+    int counterWords = VirtualGeometryGpuCulling.CounterWords(subMeshCount: 1, clusterCount: 2);
+    using var counters = Graphics.CreateBuffer(BufferType.StructuredBuffer, new uint[counterWords]);
     using var indices = Graphics.CreateBuffer(BufferType.IndirectBuffer,new uint[6]);
     using var draw = Graphics.CreateBuffer(BufferType.IndirectBuffer,new uint[5]);
     using var dispatch = Graphics.CreateBuffer(BufferType.IndirectBuffer,new uint[]{0,1,1,1});
@@ -355,6 +356,10 @@ static void VerifyCulling(WebGPUGraphicsDevice gpu)
         cmd.SetRasterState(new RasterizerState{DepthTest=false,DepthWrite=false,CullFace=RasterizerState.PolyFace.None});
         cmd.DrawIndexedIndirect(vao,Topology.Triangles,draw,0,true);
         Graphics.SubmitAndWait(cmd);
+        var state = MemoryMarshal.Cast<byte, uint>(gpu.ReadBuffer(gpu.Buffers[counters.Handle], 0, 20));
+        // Only the first root is visible. Both saved selection words are consumed by CullWrite.
+        if (state[3] != 4u || state[4] != 0u)
+            throw new Exception($"GPU culling saved an unexpected cut: {state[3]}, {state[4]}.");
         var words = MemoryMarshal.Cast<byte,uint>(gpu.ReadBuffer(gpu.Buffers[draw.Handle],0,20));
         var output = MemoryMarshal.Cast<byte,uint>(gpu.ReadBuffer(gpu.Buffers[indices.Handle],0,12));
         byte[] pixels = gpu.ReadTexture2D(gpu.Textures[target.Handle],0);

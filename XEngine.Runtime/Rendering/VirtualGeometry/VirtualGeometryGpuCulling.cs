@@ -20,6 +20,11 @@ public static class VirtualGeometryGpuCulling
 {
     public const int ThreadGroupSize = 64;
 
+    // Counts, cursors and offsets per submesh, then one persistent word
+    // per cluster for the per-view cut and perspective hysteresis bits.
+    internal static int CounterWords(int subMeshCount, int clusterCount) =>
+        checked(Math.Max(1, subMeshCount) * 3 + clusterCount);
+
     /// <summary>Per-cluster GPU record (see VirtualGeometryCull.shader for the layout).</summary>
     [StructLayout(LayoutKind.Sequential)]
     internal struct VgClusterGpu
@@ -120,7 +125,7 @@ public static class VirtualGeometryGpuCulling
         out GraphicsBuffer outIndices, out GraphicsBuffer counters, out GraphicsBuffer args)
     {
         outIndices = Graphics.CreateBuffer(BufferType.IndirectBuffer, new byte[data.Indices.Length * sizeof(uint)], dynamic: true);
-        counters = Graphics.CreateBuffer(BufferType.StructuredBuffer, new uint[checked(Math.Max(1, subMeshCount) * 3 + data.Clusters.Length)], dynamic: true);
+        counters = Graphics.CreateBuffer(BufferType.StructuredBuffer, new uint[CounterWords(subMeshCount, data.Clusters.Length)], dynamic: true);
         args = Graphics.CreateBuffer(BufferType.IndirectBuffer, new byte[Math.Max(1, subMeshCount) * 5 * sizeof(uint)], dynamic: true);
     }
 
