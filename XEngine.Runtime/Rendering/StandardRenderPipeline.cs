@@ -86,6 +86,8 @@ internal sealed class StandardRenderPipeline : RenderPipeline
     // One lazily allocated scratch per pipeline, snapshotted by DrawMesh at encode time.
     private PropertyState? _gridProperties;
     private static Material? s_deferredLighting;
+    private static Material? s_cameraMotion;
+    private static readonly TextureImageFormat[] s_cameraMotionFormats = [TextureImageFormat.Short4];
     private static readonly TextureImageFormat[] s_ldrColorFormat = [TextureImageFormat.Color4b];
     private static readonly TextureImageFormat[] s_ldrSrgbColorFormat = [TextureImageFormat.Color4bSrgb];
     private static readonly TextureImageFormat[] s_hdrColorFormat = [TextureImageFormat.Short4];
@@ -207,10 +209,11 @@ internal sealed class StandardRenderPipeline : RenderPipeline
 
     /// <summary>
     /// True for Deferred and DeferredPlus on Standard 3D. Overlay stacking is disabled.
-    /// Renderer2D never uses GBuffer shading.
+    /// Restricted backends without enough GBuffer attachments use forward lighting.
     /// </summary>
     internal bool UsesDeferredShading
         => RendererKind != RendererKind.Renderer2D
+            && Graphics.MaxFramebufferColorAttachments >= s_gbufferFormats.Length
             && (RenderingPath == RenderingPath.Deferred || RenderingPath == RenderingPath.DeferredPlus);
 
     /// <summary>
@@ -817,6 +820,8 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         if (s_deferredLighting != null)
             s_deferredLighting.Dispose();
         s_deferredLighting = null;
+        s_cameraMotion?.Dispose();
+        s_cameraMotion = null;
         Renderer2D.DisposeResources();
         GiProbeVolume.Reset();
         ReflectionProbeManager.Instance.ResetForTests();
@@ -1362,10 +1367,17 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             _renderer.AddRequestedInputs(ScriptableRenderPassInput.Color);
         if ((_renderer.RequestedInputs & ScriptableRenderPassInput.Color) == 0)
             _rtHandles.ReleaseOpaque();
-        _renderer.Execute(_frameContext, _copyColorPass, _copyDepthPass);
-        _frameContext.ClearFrameTargets();
-        if (capturing)
-            FrameDebugger.EndGroup();
+        try { _renderer.Execute(_frameContext, _copyColorPass, _copyDepthPass); }
+        finally
+        {
+            // A custom pass can abort the camera before ExecuteFinal. The
+            // next camera must never inherit that temporary velocity target.
+            if (_frameContext.CameraMotion != null)
+                RenderTexture.ReleaseTemporaryRT(_frameContext.CameraMotion);
+            _frameContext.ClearFrameTargets();
+            if (capturing)
+                FrameDebugger.EndGroup();
+        }
     }
 
     [HotPath]
@@ -1858,7 +1870,8 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         bool needsMotionVectors = (ctx.RequiredFeatures & RenderFeatureRequirements.MotionVectors) != 0;
         if (requiresPrepass)
         {
-            ctx.Prepass = _rtHandles.AllocCameraPrepass(needsMotionVectors ? s_prepassFormats : s_prepassNormalsOnlyFormats);
+            ctx.Prepass = _rtHandles.AllocCameraPrepass(needsMotionVectors && Graphics.MaxFramebufferColorAttachments >= 2
+                ? s_prepassFormats : s_prepassNormalsOnlyFormats);
             RenderStats.RecordPrepassSubmitted();
         }
         else
@@ -1965,7 +1978,8 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         bool needsMotionVectors = (ctx.RequiredFeatures & RenderFeatureRequirements.MotionVectors) != 0;
         RenderTexture? prepass;
         if (requiresPrepass)
-            prepass = _rtHandles.AllocCameraPrepass(needsMotionVectors ? s_prepassFormats : s_prepassNormalsOnlyFormats);
+            prepass = _rtHandles.AllocCameraPrepass(needsMotionVectors && Graphics.MaxFramebufferColorAttachments >= 2
+                ? s_prepassFormats : s_prepassNormalsOnlyFormats);
         else
         {
             _rtHandles.ReleasePrepass();
@@ -1994,8 +2008,17 @@ internal sealed class StandardRenderPipeline : RenderPipeline
 
             mainCmd.SetGlobalTexture("_CameraDepthTexture", prepass.InternalDepth);
             mainCmd.SetGlobalTexture("_CameraNormalsTexture", prepass.InternalTextures[0]);
-            if (prepass.InternalTextures.Length > 1)
-                mainCmd.SetGlobalTexture("_CameraMotionVectorsTexture", prepass.InternalTextures[1]);
+            if (needsMotionVectors && prepass.InternalTextures.Length == 1)
+            {
+                // On single-target devices keep normals in the prepass. A
+                // fullscreen depth reprojection costs one draw regardless of
+                // scene size and supplies camera motion to TAA and temporal GI.
+                s_cameraMotion ??= new Material(Shader.LoadDefault(DefaultShader.CameraMotion));
+                ctx.CameraMotion = RenderTexture.GetTemporaryRT(prepass.Width, prepass.Height, false, s_cameraMotionFormats);
+                mainCmd.Blit(ctx.CameraMotion, s_cameraMotion);
+            }
+            if (ctx.MotionVectors is { } motion)
+                mainCmd.SetGlobalTexture("_CameraMotionVectorsTexture", motion);
 
             // Seed the color RT depth with the prepass depth so opaques get early-z for free.
             // A multisample depth attachment cannot receive a single-sample copy (no API allows
@@ -2315,7 +2338,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             RenderTexture? prepass = ctx.Prepass;
             _afterOpaqueContext.Dispose();
             _afterOpaqueContext.DepthNormals = prepass!;
-            _afterOpaqueContext.MotionVectors = prepass != null && prepass.InternalTextures.Length > 1 ? prepass.InternalTextures[1] : null!;
+            _afterOpaqueContext.MotionVectors = ctx.MotionVectors!;
             _afterOpaqueContext.GiAlbedoTexture = _giCaptureActive && _giAlbedoRT != null ? _giAlbedoRT.MainTexture : null;
             _afterOpaqueContext.SceneColor = ctx.ColorRT;
             _afterOpaqueContext.Camera = ctx.Camera;
@@ -2454,7 +2477,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             RenderTexture? prepass = ctx.Prepass;
             _postProcessContext.Dispose();
             _postProcessContext.DepthNormals = prepass!;
-            _postProcessContext.MotionVectors = prepass != null && prepass.InternalTextures.Length > 1 ? prepass.InternalTextures[1] : null!;
+            _postProcessContext.MotionVectors = ctx.MotionVectors!;
             _postProcessContext.SceneColor = ctx.ColorRT;
             _postProcessContext.Camera = ctx.Camera;
             _postProcessContext.Width = (int)css.PixelWidth;

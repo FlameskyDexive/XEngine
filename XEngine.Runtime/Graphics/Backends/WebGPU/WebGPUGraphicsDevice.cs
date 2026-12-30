@@ -539,6 +539,13 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         return 0;
     }
 
+    // The WeChat host currently writes colorAttachments[0] only. It can
+    // still expose the underlying adapter's higher limit to emdawn.
+    // https://developers.weixin.qq.com/minigame/dev/guide/performance/WebGPU.html
+    internal static int ColorAttachmentLimit(uint reported, string? host)
+        => string.Equals(host, "WeChat", StringComparison.OrdinalIgnoreCase)
+            ? 1 : (int)Math.Min(int.MaxValue, reported);
+
     private GraphicsDeviceCapabilities QueryCapabilities()
     {
         WGPULimits limits = default;
@@ -581,7 +588,8 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             MaxTextureSize = (int)Math.Min(int.MaxValue, limits.maxTextureDimension2D),
             MaxCubeMapTextureSize = (int)Math.Min(int.MaxValue, limits.maxTextureDimension2D),
             MaxArrayTextureLayers = (int)Math.Min(int.MaxValue, limits.maxTextureArrayLayers),
-            MaxFramebufferColorAttachments = (int)Math.Min(int.MaxValue, limits.maxColorAttachments),
+            MaxFramebufferColorAttachments = ColorAttachmentLimit(limits.maxColorAttachments,
+                OperatingSystem.IsBrowser() ? Environment.GetEnvironmentVariable("XENGINE_MINIGAME_PLATFORM") : null),
             MaxFramesInFlight = 2,
             SupportsCompute = supportsCompute,
             SupportsGeometryShader = false,

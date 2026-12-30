@@ -30,9 +30,24 @@ try
 {
     var gpu = (WebGPUGraphicsDevice)Graphics.BackendDevice!;
     VerifyMixedAttachments(gpu);
-    VerifyCameraEffects(gpu);
+    int limit = Graphics.MaxFramebufferColorAttachments;
+    var mrt = VerifyCameraEffects(gpu);
+    if (WebGPUGraphicsDevice.ColorAttachmentLimit(8, null) != 8 ||
+        WebGPUGraphicsDevice.ColorAttachmentLimit(8, "WeChat") != 1)
+        throw new InvalidOperationException("Incorrect host attachment limit.");
+    try
+    {
+        Graphics.MaxFramebufferColorAttachments = WebGPUGraphicsDevice.ColorAttachmentLimit(8, "WeChat");
+        var single = VerifyCameraEffects(gpu);
+        for (int i = 0; i < mrt.Length; i++)
+            if (!float.IsFinite(single[i]) || !float.IsFinite(mrt[i]) || MathF.Abs(mrt[i] - single[i]) > .001f)
+                throw new InvalidOperationException($"Reprojection differs at {i}: {single[i]} vs {mrt[i]}.");
+        if (MathF.Abs(single[0]) < .005f || MathF.Abs(single[1]) < .005f)
+            throw new InvalidOperationException("Lost camera motion after a translation.");
+    }
+    finally { Graphics.MaxFramebufferColorAttachments = limit; }
     if (errors != 0) throw new InvalidOperationException($"WebGPU reported {errors} errors.");
-    Console.WriteLine("PASS WebGPU MRT, GTAO and SSR history.");
+    Console.WriteLine("PASS WebGPU MRT, single-target camera motion, GTAO and SSR history.");
 }
 finally
 {
@@ -83,7 +98,7 @@ static void VerifyMixedAttachments(WebGPUGraphicsDevice gpu)
     Console.WriteLine("Both color attachments passed full-image readback.");
 }
 
-static void VerifyCameraEffects(WebGPUGraphicsDevice gpu)
+static float[] VerifyCameraEffects(WebGPUGraphicsDevice gpu)
 {
     using var mesh = Mesh.CreateCube(Float3.One);
     using var material = new Material(Shader.LoadDefault(DefaultShader.Standard));
@@ -107,12 +122,16 @@ static void VerifyCameraEffects(WebGPUGraphicsDevice gpu)
     StandardAdditionalCameraData.GetOrAdd(camera).RenderPostProcessing = true;
     camera.Effects.Add(new GTAOEffect { UseTemporal = true });
     camera.Effects.Add(new ScreenSpaceReflectionEffect { UseTemporal = true, RayDistance = 48 });
+    var probe = new MotionProbe();
+    camera.Effects.Add(probe);
+    camera.Effects.Add(new TAAEffect());
     scene.Enable();
 
     // The first frame exercises SSR combine. The second consumes AO and reflection
     // history, including the separate GTAO temporal constant block.
     for (int frame = 0; frame < 2; frame++)
     {
+        if (frame == 1) eye.Transform.Position += new Float3(.12f, .06f, .15f);
         RenderStats.BeginFrame();
         Graphics.BeginFrame();
         camera.Render();
@@ -124,5 +143,29 @@ static void VerifyCameraEffects(WebGPUGraphicsDevice gpu)
         Console.WriteLine($"Frame {frame} prepasses={stats.PrepassSubmissions} postFx={stats.PostFxSubmissions} center={Convert.ToHexString(center)}");
         if (stats.PrepassSubmissions == 0 || stats.PostFxSubmissions < 2 || center[..3].SequenceEqual(pixels.AsSpan(0, 3)))
             throw new InvalidOperationException("Missing prepass, camera effects or visible receiver.");
+    }
+    if (probe.Texture == null || probe.Attachments != Math.Min(2, Graphics.MaxFramebufferColorAttachments))
+        throw new InvalidOperationException("Motion buffer or expected prepass attachment count missing.");
+    var raw = MemoryMarshal.Cast<byte, Half>(Read(gpu, probe.Texture));
+    int[] samples = [64 * 128 + 64, 59 * 128 + 60, 67 * 128 + 71];
+    var motion = new float[samples.Length * 2];
+    for (int i = 0; i < samples.Length; i++)
+    {
+        motion[i * 2] = (float)raw[samples[i] * 4];
+        motion[i * 2 + 1] = (float)raw[samples[i] * 4 + 1];
+    }
+    Console.WriteLine($"Color slots={probe.Attachments}, motion={string.Join(", ", motion)}");
+    return motion;
+}
+
+sealed class MotionProbe : ImageEffect
+{
+    public Texture2D? Texture;
+    public int Attachments;
+    public override RenderFeatureRequirements Requirements => RenderFeatureRequirements.Depth | RenderFeatureRequirements.MotionVectors;
+    public override void OnRenderEffect(RenderContext context)
+    {
+        Texture = context.MotionVectors;
+        Attachments = context.DepthNormals.InternalTextures.Length;
     }
 }
