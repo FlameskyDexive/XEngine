@@ -85,7 +85,9 @@ public readonly record struct WorldRenderBudget(
         long imagesMiB = mobile ? (limited ? 128 : 512) : 4096;
         if (gpuMiB > 0) imagesMiB = Math.Min(imagesMiB, gpuMiB / (mobile ? 5 : 3));
         if (mobile && systemMiB > 0) imagesMiB = Math.Min(imagesMiB, systemMiB / 8);
-        if (web && mobile) imagesMiB = Math.Min(imagesMiB, 256);
+        // A browser RAM hint is not a dedicated GPU heap. Keep a conservative
+        // cap when capacity is unknown, increase it only on capable handhelds.
+        if (web && mobile) imagesMiB = Math.Min(imagesMiB, systemMiB >= 6144 ? 384 : 256);
 
         int scaleSteps = mobile ? pressure : 0;
         while (scaleSteps > 0 && (8 - scaleSteps) * (long)shortSide < 540 * 8)

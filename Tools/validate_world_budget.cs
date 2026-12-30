@@ -43,6 +43,9 @@ Check(low.GeometryBytes < high.GeometryBytes && low.TextureBytes < high.TextureB
     smallGpu.GeometryBytes + smallGpu.TextureBytes <= 1024 * MiB / 5, "Device limits missing");
 Check(low.MaxGiQuality == GiQuality.Low && low.ConcurrentReads <= 2, "Small device budget");
 var g = new WorldRenderGovernor(phone);
+Check(g.Current.GpuTextureBytes == 384 * MiB && low.GpuTextureBytes <= 128 * MiB &&
+    WorldRenderBudget.Resolve(phone with { SystemMemoryBytes = 0 }).GpuTextureBytes == 256 * MiB,
+    "Browser atlas budget should scale with known device capacity");
 Sample(g, 16.67, 300);
 Sample(g, 86, 1);
 Sample(g, 16.67, 280);

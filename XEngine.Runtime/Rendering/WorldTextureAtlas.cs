@@ -53,6 +53,11 @@ public sealed class WorldTextureAtlas : IDisposable
     private readonly Texture2D?[] _high;
     private readonly ReadOnlyMemory<byte> _payload;
     private readonly float[] _prediction;
+    private readonly int[] _priorities;
+    private readonly long[] _rank;
+    private const int Foreground = 100000;
+    private long _lastBudget = -1;
+    private float _lastErrorScale;
     private float[] _pending, _visible;
     private WorldRenderGovernor? _governor;
     private long _frame;
@@ -64,7 +69,10 @@ public sealed class WorldTextureAtlas : IDisposable
     public int PageCount => _archive?.Count ?? 0;
     public int ResidentSets { get; private set; }
     public int PendingSets { get; private set; }
+    /// <summary>Foreground sets admitted for detail but still loading.</summary>
     public int MissingSets { get; private set; }
+    /// <summary>Visible sets kept on previews by memory or dimension limits.</summary>
+    public int BudgetLimitedSets { get; private set; }
     public long ResidentBytes { get; private set; }
     public int Evictions { get; private set; }
     public string? LastError { get; private set; }
@@ -108,6 +116,8 @@ public sealed class WorldTextureAtlas : IDisposable
         _pending = new float[count];
         _visible = new float[count];
         _prediction = new float[count];
+        _priorities = new int[count];
+        _rank = new long[count];
         int first = 0;
         try
         {
@@ -206,7 +216,11 @@ public sealed class WorldTextureAtlas : IDisposable
         if (projectedPixels > _pending[set]) _pending[set] = projectedPixels;
     }
 
-    public void PublishSelection() => (_pending, _visible) = (_visible, _pending);
+    public void PublishSelection()
+    {
+        (_pending, _visible) = (_visible, _pending);
+        _lastBudget = -1;
+    }
 
     public ViewPlan RecordView(ViewPlan? append = null)
     {
@@ -221,19 +235,64 @@ public sealed class WorldTextureAtlas : IDisposable
         if (first.Owner != this || (second != null && second.Owner != this))
             throw new ArgumentException("Wrong atlas");
         for (int i = 0; i < Count; i++) _prediction[i] = Math.Max(first.Coverage[i], second?.Coverage[i] ?? 0);
+        _lastBudget = -1;
     }
 
-    public void ClearPrefetch() => Array.Clear(_prediction);
-
-    private int Priority(int i)
+    public void ClearPrefetch()
     {
-        var set = _sets[i];
-        if (set.Footprint == 0 || set.Width > _governor!.Device.MaxTextureSize ||
-            set.Height > _governor.Device.MaxTextureSize) return 0;
-        float threshold = set.PreviewSize * _governor.Current.PixelErrorScale;
-        if (_visible[i] > threshold) return 100000 + (int)Math.Min(65535, _visible[i]);
-        if (_prediction[i] > threshold) return (int)Math.Min(65535, _prediction[i]);
-        return 0;
+        Array.Clear(_prediction);
+        _lastBudget = -1;
+    }
+
+    private int Priority(int i) => _priorities[i];
+
+    // Plan against the space left by other atlas and material caches. When
+    // oversubscribed, keep the most detailed view that can actually converge.
+    // In-flight and resident sets get a small margin to prevent boundary churn.
+    private void Admit(WorldRenderGovernor governor)
+    {
+        var budget = governor.Current;
+        long available = Math.Max(0, budget.GpuTextureBytes - (governor.DetailTextureBytes - ResidentBytes));
+        if (available == _lastBudget && budget.PixelErrorScale == _lastErrorScale) return;
+        _lastBudget = available;
+        _lastErrorScale = budget.PixelErrorScale;
+        BudgetLimitedSets = 0;
+        int count = 0;
+        long demand = 0;
+        int limit = governor.Device.MaxTextureSize;
+        for (int i = 0; i < Count; i++)
+        {
+            _priorities[i] = 0;
+            var set = _sets[i];
+            if (set.Footprint == 0) continue;
+            float threshold = set.PreviewSize * budget.PixelErrorScale;
+            bool visible = _visible[i] > threshold;
+            float pixels = visible ? _visible[i] : _prediction[i];
+            if (pixels <= threshold) continue;
+            if (set.Width > limit || set.Height > limit || set.Footprint > available)
+            {
+                if (visible) BudgetLimitedSets++;
+                continue;
+            }
+            demand += set.Footprint;
+            _priorities[i] = (visible ? Foreground : 0) + (int)Math.Min(65535, pixels);
+            // Pack a descending score and a deterministic ascending tie breaker.
+            int score = (visible ? 1 << 29 : 0) + (int)Math.Min(1 << 28, pixels * (set.Claimed ? 1.125f : 1f));
+            _rank[count++] = (-(long)score << 32) | (uint)i;
+        }
+        if (demand <= available) return;
+        Array.Sort(_rank, 0, count);
+        for (int k = 0; k < count; k++)
+        {
+            int i = unchecked((int)_rank[k]);
+            long size = _sets[i].Footprint;
+            if (size <= available) available -= size;
+            else
+            {
+                if (Priority(i) >= Foreground) BudgetLimitedSets++;
+                _priorities[i] = 0;
+            }
+        }
     }
 
     private bool Claim(int id)
@@ -292,12 +351,14 @@ public sealed class WorldTextureAtlas : IDisposable
             if (_governor != null)
                 for (int i = 0; i < Count; i++) Release(i);
             _governor = governor;
+            _lastBudget = -1;
         }
         _frame++;
         var budget = governor.Current;
         var cache = governor.Pages;
         int active = 0;
         long decoding = 0;
+        Admit(governor);
         PendingSets = MissingSets = 0;
         for (int i = 0; i < Count; i++)
         {
@@ -309,10 +370,10 @@ public sealed class WorldTextureAtlas : IDisposable
                 if (!set.Complete)
                 {
                     PendingSets++;
-                    if (priority >= 100000) MissingSets++;
+                    if (priority >= Foreground) MissingSets++;
                 }
             }
-            else if (set.Claimed && _frame - set.LastUse > (set.Complete ? IdleFrames : 16))
+            else if (set.Claimed && (!set.Complete || _frame - set.LastUse > IdleFrames))
                 Release(i);
             if (set.Claimed && !set.Complete)
             {
@@ -371,7 +432,7 @@ public sealed class WorldTextureAtlas : IDisposable
                     set.Complete = true;
                     ResidentSets++;
                     PendingSets--;
-                    if (Priority(i) >= 100000) MissingSets--;
+                    if (Priority(i) >= Foreground) MissingSets--;
                     changed = true;
                 }
                 _cursor = (i + 1) % Count;

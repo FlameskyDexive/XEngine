@@ -129,6 +129,33 @@ try
         Check(atlas[1, 0].Width == low && gov.Pages.Stats.CompletedReads == atlas.PageCount / 2,
             "Fetched an unrelated atlas");
         Check(gov.DetailTextureBytes == atlas.ResidentBytes && gov.DetailTextureBytes > 0, "Missing GPU reservation");
+        // Simulate a second atlas holding the rest of the camera's pool.
+        long reserved = gov.Current.GpuTextureBytes - atlas.ResidentBytes;
+        Check(gov.ClaimAtlas(reserved), "Could not reserve test budget");
+        void SelectBoth(int a, int b)
+        {
+            atlas.BeginSelection();
+            atlas.Request(0, a);
+            atlas.Request(1, b);
+            atlas.PublishSelection();
+            Step();
+            Check(atlas.BudgetLimitedSets == 1 && gov.DetailTextureBytes <= gov.Current.GpuTextureBytes,
+                "Unbounded admission");
+        }
+        // Changing coverage by less than the residency margin must not flip the winner.
+        SelectBoth(1500, 1520);
+        Check(atlas.MissingSets == 0 && atlas.PendingSets == 0 && atlas[0, 0].Width == width,
+            "Stable material blocked by an impossible request");
+        SelectBoth(950, 2000);
+        for (int i = 0; i < 1000 && atlas.MissingSets != 0; i++) { Step(); Thread.Sleep(2); }
+        Check(atlas[1, 0].Width == width && atlas[0, 0].Width == low && atlas.MissingSets == 0 &&
+            atlas.PendingSets == 0 && atlas.BudgetLimitedSets == 1, "Foreground failed to take priority");
+        gov.ReleaseAtlas(reserved);
+        // A budget change alone re-admits the first set without another selection.
+        Step();
+        Check(atlas.BudgetLimitedSets == 0 && atlas.PendingSets == 1, "Released budget was ignored");
+        for (int i = 0; i < 1000 && atlas.MissingSets != 0; i++) { Step(); Thread.Sleep(2); }
+        Check(atlas.ResidentSets == 2 && atlas.MissingSets == 0, "Detail not restored");
         Select(30);
         for (int i = 0; i < 20; i++) Step();
         Check(atlas.ResidentSets == 0 && gov.DetailTextureBytes == 0 && atlas[0, 0].Width == low, "Unreleased detail");
