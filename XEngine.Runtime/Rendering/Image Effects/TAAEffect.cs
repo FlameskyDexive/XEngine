@@ -43,8 +43,13 @@ public sealed class TAAEffect : ImageEffect
     /// <summary>Number of Halton samples in the jitter sequence before repeating.</summary>
     public int JitterSpread = 8;
 
+    /// <summary>Use five-tap color and history filters on bandwidth-limited devices.</summary>
+    public bool FastResolve;
+
     private Material _mat;
     private RenderTexture _history;
+    private RenderTexture _resolve;
+    private int _accumulatedFrames;
     private bool _historyValid;
     private int _frameIndex;
     private Float2 _jitter;
@@ -83,8 +88,8 @@ public sealed class TAAEffect : ImageEffect
         // Apply jitter as sub-pixel offset to the projection matrix.
         // Column-major layout: c2 is the third column. c2.X = row0/col2, c2.Y = row1/col2.
         Float4x4 proj = camera.ProjectionMatrix;
-        float pixelWidth = camera.PixelWidth;
-        float pixelHeight = camera.PixelHeight;
+        float pixelWidth = MathF.Max(camera.PixelWidth, 1);
+        float pixelHeight = MathF.Max(camera.PixelHeight, 1);
 
         // Convert pixel offset to NDC offset (2/width, 2/height because NDC is [-1,1])
         proj.c2.X += _jitter.X * (2.0f / pixelWidth);
@@ -114,20 +119,31 @@ public sealed class TAAEffect : ImageEffect
         var format = context.SceneColor.MainTexture.ImageFormat;
 
         // Invalidate history if resolution changed
-        if (_history != null && (_history.Width != w || _history.Height != h))
+        if (_history != null && (_history.Width != w || _history.Height != h || _history.MainTexture.ImageFormat != format))
         {
             _history.Dispose();
-            _history = null;
+            _resolve?.Dispose();
+            _history = _resolve = null;
             _historyValid = false;
+            _accumulatedFrames = 0;
         }
 
-        _history ??= new RenderTexture(w, h, false, [format]);
+        if (_history == null)
+        {
+            _history = new RenderTexture(w, h, false, [format]);
+            _history.MainTexture.SetTextureFilters(TextureMin.Linear, TextureMag.Linear);
+            _history.MainTexture.SetWrapModes(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
+            _resolve = new RenderTexture(w, h, false, [format]);
+            _resolve.MainTexture.SetTextureFilters(TextureMin.Linear, TextureMag.Linear);
+            _resolve.MainTexture.SetWrapModes(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
+        }
 
         // Set uniforms
         _mat.SetVector("_Resolution", new Float2(w, h));
         _mat.SetVector("_Jitter", _jitter);
         _mat.SetFloat("_HistoryValid", _historyValid ? 1.0f : 0.0f);
-        _mat.SetFloat("_BlendFactor", Maths.Clamp(BlendFactor, 0.0f, 0.99f));
+        _mat.SetFloat("_FastResolve", FastResolve ? 1f : 0f);
+        _mat.SetFloat("_BlendFactor", HistoryWeight(BlendFactor, _accumulatedFrames));
         _mat.SetFloat("_MotionScale", Math.Max(0.0f, MotionScale));
         _mat.SetFloat("_Sharpness", Maths.Clamp(Sharpness, 0.0f, 1.0f));
         _mat.SetTexture("_HistoryTex", _history.MainTexture);
@@ -142,13 +158,15 @@ public sealed class TAAEffect : ImageEffect
         cmd.SetGlobalTexture("_CameraDepthTexture", context.DepthNormals.InternalDepth);
 
         // Resolve: blend current jittered frame with reprojected history
-        var resolved = RenderTexture.GetTemporaryRT(w, h, false, [format]);
+        var resolved = _resolve;
         cmd.Blit(context.SceneColor, resolved, _mat, 0);
         cmd.ClearGlobalTexture("_CameraDepthTexture");
 
-        // Store resolved result as history for next frame
-        cmd.Blit(resolved, _history, null, 0);
+        // Swap the history pair. A full-resolution copy on every frame is unnecessary.
+        _resolve = _history;
+        _history = resolved;
         _historyValid = true;
+        _accumulatedFrames = Math.Min(100, _accumulatedFrames + 1);
 
         // Copy resolved back to scene color, optionally upsampling to the viewrect (M23 TAAU).
         int outW = UpscaleWidth > w ? UpscaleWidth : w;
@@ -158,15 +176,27 @@ public sealed class TAAEffect : ImageEffect
             var upscaled = RenderTexture.GetTemporaryRT(outW, outH, false, [format]);
             cmd.Blit(resolved, upscaled, null, 0);
             Graphics.Submit(cmd);
-            RenderTexture.ReleaseTemporaryRT(resolved);
             context.ReplaceSceneColor(upscaled);
         }
         else
         {
             cmd.Blit(resolved, context.SceneColor, null, 0);
             Graphics.Submit(cmd);
-            RenderTexture.ReleaseTemporaryRT(resolved);
         }
+    }
+
+    // Give the first N samples equal weight after a cut or a resize. Immediately
+    // using 95% history would leave 44% of the very first sample after 16 frames.
+    internal static float HistoryWeight(float requested, int frames) =>
+        Math.Clamp(requested, 0f, MathF.Min(0.99f, frames / (1f + frames)));
+
+    /// <summary>Invalidate the temporal buffer on a camera cut without allocating another texture.</summary>
+    public void ResetHistory()
+    {
+        _historyValid = false;
+        _frameIndex = 0;
+        _accumulatedFrames = 0;
+        _previousJitter = _jitter = default;
     }
 
     public override void OnDisable()
@@ -174,9 +204,9 @@ public sealed class TAAEffect : ImageEffect
         _mat?.Dispose();
         _mat = null;
         _history?.Dispose();
-        _history = null;
-        _historyValid = false;
-        _frameIndex = 0;
+        _resolve?.Dispose();
+        _history = _resolve = null;
+        ResetHistory();
         UpscaleWidth = 0;
         UpscaleHeight = 0;
     }

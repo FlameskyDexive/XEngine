@@ -712,7 +712,7 @@ internal struct AutoExposureApplyUniformsData
     public float Padding;
 }
 
-[StructLayout(LayoutKind.Sequential, Pack = 16)]
+[StructLayout(LayoutKind.Sequential, Pack = 16, Size = 48)]
 internal struct TAAUniformsData
 {
 #pragma warning disable IDE1006
@@ -722,6 +722,7 @@ internal struct TAAUniformsData
     public float _BlendFactor;
     public float _MotionScale;
     public float _Sharpness;
+    public float _FastResolve;
 #pragma warning restore IDE1006
 }
 
@@ -2932,6 +2933,8 @@ internal static class MaterialUniformPacking
                     data._MotionScale = property.Value.X;
                 else if (property.Name == "_Sharpness")
                     data._Sharpness = property.Value.X;
+                else if (property.Name == "_FastResolve")
+                    data._FastResolve = property.Value.X;
             }
         }
 
@@ -2949,6 +2952,8 @@ internal static class MaterialUniformPacking
                 data._MotionScale = motionScale;
             if (properties._floats.TryGetValue("_Sharpness", out float sharpness))
                 data._Sharpness = sharpness;
+            if (properties._floats.TryGetValue("_FastResolve", out float fastResolve))
+                data._FastResolve = fastResolve;
         }
         return data;
     }
