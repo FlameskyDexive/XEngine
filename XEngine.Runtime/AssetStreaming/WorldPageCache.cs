@@ -55,6 +55,7 @@ public sealed class WorldPageCache : IDisposable
     private bool _disposed;
 
     public long Frame => _clock;
+    public int RemainingUploadBytes => (int)Math.Max(0L, _limits.UploadBytesPerFrame - _uploaded);
     public long Revision { get; private set; }
     public string? LastError { get; private set; }
     public WorldPageStats Stats => new(_pending.Count, _reading.Count, _lru[0].Count + _lru[1].Count,

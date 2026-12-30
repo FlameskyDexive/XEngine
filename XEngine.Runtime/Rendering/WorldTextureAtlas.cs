@@ -1,0 +1,398 @@
+// This file is part of the XEngine Game Engine
+// Licensed under the MIT License. See the LICENSE file in the project root for details.
+
+using System;
+using System.IO;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+
+using XEngine.Runtime.AssetStreaming;
+using XEngine.Runtime.Resources;
+
+namespace XEngine.Runtime.Rendering;
+
+/// <summary>
+/// Atlas sets with arbitrary channels (for example base color, normal and roughness).
+/// Each compiled set has permanent previews. All high-resolution channels of a set
+/// become visible in the same frame. A worker may accumulate a cut between
+/// BeginSelection and PublishSelection. Only the rendering thread calls Advance.
+/// </summary>
+public sealed class WorldTextureAtlas : IDisposable
+{
+    public static ReadOnlySpan<byte> Signature => "XWATLAS1"u8;
+    public static ReadOnlySpan<byte> PagedSignature => "XWATLOD1"u8;
+
+    private readonly record struct Map(int First, int Count, int Width, int Height);
+
+    private sealed class Set
+    {
+        public int Width, Height, PreviewSize;
+        public long Footprint, LastUse, Retry;
+        public bool Claimed;
+        public WorldTextureTransfer? Transfer;
+        public bool Complete;
+        public int NextLayer;
+    }
+
+    public sealed class ViewPlan
+    {
+        internal readonly WorldTextureAtlas Owner;
+        internal readonly float[] Coverage;
+
+        internal ViewPlan(WorldTextureAtlas owner)
+        {
+            Owner = owner;
+            Coverage = new float[owner.Count];
+        }
+    }
+
+    private readonly Set[] _sets;
+    private readonly Map[] _maps;
+    private readonly WorldPageArchive? _archive;
+    private readonly Texture2D[] _base;
+    private readonly Texture2D?[] _high;
+    private readonly ReadOnlyMemory<byte> _payload;
+    private readonly float[] _prediction;
+    private float[] _pending, _visible;
+    private WorldRenderGovernor? _governor;
+    private long _frame;
+    private bool _disposed;
+    private int _cursor;
+
+    public int Count => _sets.Length;
+    public int Channels { get; }
+    public int PageCount => _archive?.Count ?? 0;
+    public int ResidentSets { get; private set; }
+    public int PendingSets { get; private set; }
+    public int MissingSets { get; private set; }
+    public long ResidentBytes { get; private set; }
+    public int Evictions { get; private set; }
+    public string? LastError { get; private set; }
+
+    internal static void Validate(int count, int channels, int color)
+    {
+        if (count is <= 0 or > 4096 || channels is <= 0 or > 16 || (color >> channels) != 0)
+            throw new InvalidDataException("Invalid atlas layout");
+    }
+
+    internal static void ValidateMap(int width, int height)
+    {
+        if (width is <= 0 or > 16384 || height is <= 0 or > 16384 || width * (long)height > (1 << 26))
+            throw new InvalidDataException("Invalid atlas dimensions");
+    }
+
+    private static MemoryStream Open(ReadOnlyMemory<byte> memory)
+    {
+        if (!MemoryMarshal.TryGetArray(memory, out var segment)) throw new InvalidDataException();
+        return new MemoryStream(segment.Array!, segment.Offset, segment.Count, writable: false);
+    }
+
+    public BinaryReader OpenPayload() => new(Open(_payload));
+
+    public WorldTextureAtlas(byte[] source, IAssetStreamProvider? provider = null)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (WorldPageArchive.HasSignature(source)) _archive = new WorldPageArchive(source, provider);
+        ReadOnlyMemory<byte> data = _archive?.Metadata ?? source;
+        using var r = new BinaryReader(Open(data));
+        if (!r.ReadBytes(8).AsSpan().SequenceEqual(_archive == null ? Signature : PagedSignature))
+            throw new InvalidDataException("Unknown atlas signature");
+        int count = r.ReadInt32();
+        Channels = r.ReadInt32();
+        int colors = r.ReadInt32();
+        Validate(count, Channels, colors);
+        _sets = new Set[count];
+        _maps = new Map[count * Channels];
+        _base = new Texture2D[_maps.Length];
+        _high = new Texture2D?[_maps.Length];
+        _pending = new float[count];
+        _visible = new float[count];
+        _prediction = new float[count];
+        int first = 0;
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                var set = _sets[i] = new Set();
+                for (int c = 0; c < Channels; c++)
+                {
+                    int index = i * Channels + c;
+                    int width = 0, height = 0, w = 0, h = 0, pages = 0;
+                    if (_archive != null)
+                    {
+                        width = r.ReadInt32();
+                        height = r.ReadInt32();
+                        w = r.ReadInt32();
+                        h = r.ReadInt32();
+                        pages = r.ReadInt32();
+                        ValidateMap(width, height);
+                        ValidateMap(w, h);
+                        if (w > width || h > height || pages < 0 || pages > _archive.Count - first ||
+                            ((width == w && height == h) != (pages == 0)))
+                            throw new InvalidDataException("Invalid atlas page range");
+                    }
+                    int n = r.ReadInt32();
+                    if (n <= 0 || n > data.Length - r.BaseStream.Position)
+                        throw new InvalidDataException("Truncated atlas map");
+                    using var image = Open(data.Slice((int)r.BaseStream.Position, n));
+                    r.BaseStream.Position += n;
+                    Texture2D.DecodedRgba pixels;
+                    if (_archive != null)
+                    {
+                        byte[] preview = GC.AllocateUninitializedArray<byte>(checked(w * h * 4));
+                        using var zip = new ZLibStream(image, CompressionMode.Decompress);
+                        zip.ReadExactly(preview);
+                        if (zip.ReadByte() != -1) throw new InvalidDataException("Invalid preview size");
+                        pixels = new Texture2D.DecodedRgba(preview, (uint)w, (uint)h);
+                    }
+                    else
+                    {
+                        pixels = Texture2D.DecodeForUpload(image);
+                        width = w = (int)pixels.Width;
+                        height = h = (int)pixels.Height;
+                        ValidateMap(width, height);
+                    }
+                    if (c != 0 && (width != set.Width || height != set.Height || Math.Max(w, h) != set.PreviewSize))
+                        throw new InvalidDataException("Channels in one material set must have matching dimensions");
+                    set.Width = width;
+                    set.Height = height;
+                    set.PreviewSize = Math.Max(w, h);
+                    _maps[index] = new(first, pages, width, height);
+                    first += pages;
+                    if (pages != 0) set.Footprint += MipBytes(width, height);
+                    var tex = _base[index] = pixels.Upload(true, (colors & (1 << c)) != 0);
+                    tex.SetWrapModes(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
+                }
+            }
+            if (first != PageCount) throw new InvalidDataException("Unreferenced atlas pages");
+            _payload = data[(int)r.BaseStream.Position..];
+        }
+        catch
+        {
+            foreach (var tex in _base) tex?.Dispose();
+            throw;
+        }
+    }
+
+    private static long MipBytes(int width, int height)
+    {
+        long bytes = 0;
+        for (;;)
+        {
+            bytes += width * (long)height * 4;
+            if (width == 1 && height == 1) return bytes;
+            width = Math.Max(1, width / 2);
+            height = Math.Max(1, height / 2);
+        }
+    }
+
+    public Texture2D this[int set, int channel]
+    {
+        get
+        {
+            if ((uint)channel >= Channels) throw new ArgumentOutOfRangeException(nameof(channel));
+            int i = set * Channels + channel;
+            return _sets[set].Complete ? _high[i]! : _base[i];
+        }
+    }
+
+    public void BeginSelection() => Array.Clear(_pending);
+
+    /// <summary>Largest projected pixel diameter of the full atlas. For a single
+    /// region, divide object coverage by the fraction occupied by that region.</summary>
+    public void Request(int set, float projectedPixels)
+    {
+        if ((uint)set >= Count) throw new ArgumentOutOfRangeException(nameof(set));
+        if (projectedPixels > _pending[set]) _pending[set] = projectedPixels;
+    }
+
+    public void PublishSelection() => (_pending, _visible) = (_visible, _pending);
+
+    public ViewPlan RecordView(ViewPlan? append = null)
+    {
+        var plan = append ?? new ViewPlan(this);
+        if (plan.Owner != this) throw new ArgumentException("Wrong atlas", nameof(append));
+        for (int i = 0; i < Count; i++) plan.Coverage[i] = Math.Max(plan.Coverage[i], _pending[i]);
+        return plan;
+    }
+
+    public void Prefetch(ViewPlan first, ViewPlan? second = null)
+    {
+        if (first.Owner != this || (second != null && second.Owner != this))
+            throw new ArgumentException("Wrong atlas");
+        for (int i = 0; i < Count; i++) _prediction[i] = Math.Max(first.Coverage[i], second?.Coverage[i] ?? 0);
+    }
+
+    public void ClearPrefetch() => Array.Clear(_prediction);
+
+    private int Priority(int i)
+    {
+        var set = _sets[i];
+        if (set.Footprint == 0 || set.Width > _governor!.Device.MaxTextureSize ||
+            set.Height > _governor.Device.MaxTextureSize) return 0;
+        float threshold = set.PreviewSize * _governor.Current.PixelErrorScale;
+        if (_visible[i] > threshold) return 100000 + (int)Math.Min(65535, _visible[i]);
+        if (_prediction[i] > threshold) return (int)Math.Min(65535, _prediction[i]);
+        return 0;
+    }
+
+    private bool Claim(int id)
+    {
+        var set = _sets[id];
+        while (!_governor!.ClaimAtlas(set.Footprint))
+        {
+            int victim = -1;
+            for (int i = 0; i < Count; i++)
+            {
+                if (!_sets[i].Claimed || Priority(i) != 0) continue;
+                if (victim < 0 || _sets[i].LastUse < _sets[victim].LastUse) victim = i;
+            }
+            if (victim < 0) return false;
+            Release(victim);
+        }
+        ResidentBytes += set.Footprint;
+        set.Claimed = true;
+        return true;
+    }
+
+    private void Release(int i)
+    {
+        var set = _sets[i];
+        if (!set.Claimed) return;
+        set.Transfer?.Dispose();
+        set.Transfer = null;
+        for (int c = 0; c < Channels; c++)
+        {
+            int index = i * Channels + c;
+            if (_high[index] is { } texture) Graphics.DeferDispose(texture);
+            _high[index] = null;
+        }
+        if (set.Complete) ResidentSets--;
+        _governor!.ReleaseAtlas(set.Footprint);
+        ResidentBytes -= set.Footprint;
+        set.Claimed = set.Complete = false;
+        set.NextLayer = 0;
+        Evictions++;
+    }
+
+    /// <summary>Maximum number of frames to keep an inactive set without memory
+    /// pressure. The oldest inactive set can always be reclaimed immediately.</summary>
+    public int IdleFrames { get; set; } = 3600;
+
+    /// <summary>Advance on the graphics thread before binding any material. Rebind
+    /// all channels if true. Otherwise all previously returned bindings are valid.</summary>
+    public bool Advance(WorldRenderGovernor governor)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_archive == null) return false;
+        int evicted = Evictions;
+        bool changed = false;
+        if (_governor != governor)
+        {
+            if (_governor != null)
+                for (int i = 0; i < Count; i++) Release(i);
+            _governor = governor;
+        }
+        _frame++;
+        var budget = governor.Current;
+        var cache = governor.Pages;
+        int active = 0;
+        long decoding = 0;
+        PendingSets = MissingSets = 0;
+        for (int i = 0; i < Count; i++)
+        {
+            var set = _sets[i];
+            int priority = Priority(i);
+            if (priority != 0)
+            {
+                set.LastUse = _frame;
+                if (!set.Complete)
+                {
+                    PendingSets++;
+                    if (priority >= 100000) MissingSets++;
+                }
+            }
+            else if (set.Claimed && _frame - set.LastUse > (set.Complete ? IdleFrames : 16))
+                Release(i);
+            if (set.Claimed && !set.Complete)
+            {
+                active++;
+                decoding += set.Width * (long)set.Height * 4;
+            }
+        }
+
+        // Keep staging bounded even when every atlas is visible in the first frame.
+        // A single large image can exceed a small device's target staging size.
+        int workers = Math.Min(budget.ConcurrentReads, governor.Device.IsHandheld ? 1 : governor.Device.IsBrowser ? 3 : 4);
+        while (active < workers)
+        {
+            int next = -1, best = 0;
+            for (int i = 0; i < Count; i++)
+            {
+                var set = _sets[i];
+                if (set.Claimed || set.Retry > _frame) continue;
+                int priority = Priority(i);
+                if (priority <= best) continue;
+                if (active > 0 && decoding + set.Width * (long)set.Height * 4 > budget.StagingBytes) continue;
+                next = i;
+                best = priority;
+            }
+            if (next < 0) break;
+            if (!Claim(next))
+            {
+                _sets[next].Retry = _frame + 8;
+                continue;
+            }
+            decoding += _sets[next].Width * (long)_sets[next].Height * 4;
+            active++;
+        }
+        if (active == 0) return Evictions != evicted;
+
+        // Round-robin over active channels. Complete at most one mip pyramid per
+        // frame to avoid stacking the cost of several 4K mip builds.
+        for (int n = 0; n < Count; n++)
+        {
+            int i = (_cursor + n) % Count;
+            var set = _sets[i];
+            if (!set.Claimed || set.Complete || Priority(i) == 0) continue;
+            int index = i * Channels + set.NextLayer;
+            var map = _maps[index];
+            set.Transfer ??= new WorldTextureTransfer(_archive, map.First, map.Count, map.Width, map.Height);
+            try
+            {
+                var tex = set.Transfer.Advance(cache, _base[index], Priority(i), budget.ConcurrentReads,
+                    Math.Min(budget.UploadBytesPerFrame, governor.Device.IsBrowser ? 8 << 20 : 12 << 20));
+                if (tex == null) continue;
+                set.Transfer.Dispose();
+                set.Transfer = null;
+                _high[index] = tex;
+                if (++set.NextLayer == Channels)
+                {
+                    set.Complete = true;
+                    ResidentSets++;
+                    PendingSets--;
+                    if (Priority(i) >= 100000) MissingSets--;
+                    changed = true;
+                }
+                _cursor = (i + 1) % Count;
+                break;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                LastError = $"Atlas {i}, channel {set.NextLayer}: {ex.Message}";
+                Debug.LogWarning(LastError);
+                Release(i);
+                set.Retry = _frame + 300;
+            }
+        }
+        return changed || Evictions != evicted;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        for (int i = 0; i < Count; i++) Release(i);
+        foreach (var texture in _base) texture.Dispose();
+    }
+}

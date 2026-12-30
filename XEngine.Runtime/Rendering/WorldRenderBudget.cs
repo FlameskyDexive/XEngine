@@ -55,6 +55,10 @@ public readonly record struct WorldRenderBudget(
 {
     private const int MiB = 1024 * 1024;
 
+    /// <summary>Separate GPU pool for complete material maps. TextureBytes is the
+    /// CPU page cache. A browser may have a much smaller WASM heap than GPU memory.</summary>
+    public long GpuTextureBytes { get; init; }
+
     public static WorldRenderBudget Resolve(in WorldDeviceProfile device, int pressure = 0, int shortSide = 0)
     {
         bool mobile = device.IsHandheld;
@@ -78,6 +82,11 @@ public readonly record struct WorldRenderBudget(
         int uploadMiB = Math.Min(stagingMiB, mobile ? (limited ? 2 : 4) : web ? 8 : 16);
 
         // On desktop a slow frame may pace future reads and uploads, never lower image quality.
+        long imagesMiB = mobile ? (limited ? 128 : 512) : 4096;
+        if (gpuMiB > 0) imagesMiB = Math.Min(imagesMiB, gpuMiB / (mobile ? 5 : 3));
+        if (mobile && systemMiB > 0) imagesMiB = Math.Min(imagesMiB, systemMiB / 8);
+        if (web && mobile) imagesMiB = Math.Min(imagesMiB, 256);
+
         int scaleSteps = mobile ? pressure : 0;
         while (scaleSteps > 0 && (8 - scaleSteps) * (long)shortSide < 540 * 8)
             scaleSteps--;
@@ -86,7 +95,10 @@ public readonly record struct WorldRenderBudget(
             geometryMiB * MiB, (poolMiB - geometryMiB) * MiB, stagingMiB * MiB,
             Math.Max(1, uploadMiB >> Math.Min(pressure, 2)) * MiB, Math.Max(1, maxReads - pressure),
             updates, mobile ? (limited ? GiQuality.Low : GiQuality.High) : GiQuality.Custom,
-            1f - scaleSteps * .125f, mobile ? 1f + pressure * .25f : 1f, pressure);
+            1f - scaleSteps * .125f, mobile ? 1f + pressure * .25f : 1f, pressure)
+        {
+            GpuTextureBytes = Math.Max(16L, imagesMiB) * MiB
+        };
     }
 
     internal SurfaceCacheSettings Limit(in SurfaceCacheSettings settings)
@@ -111,7 +123,21 @@ public sealed class WorldRenderGovernor
 
     private WorldPageCache? _pages;
     private WorldTextureCache? _textures;
-    public long DetailTextureBytes => _textures?.ResidentBytes ?? 0;
+    private long _atlasBytes;
+    public long DetailTextureBytes => (_textures?.ResidentBytes ?? 0) + _atlasBytes;
+
+    internal bool ClaimAtlas(long bytes)
+    {
+        if (bytes <= 0 || bytes > Current.GpuTextureBytes - DetailTextureBytes) return false;
+        _atlasBytes += bytes;
+        return true;
+    }
+
+    internal void ReleaseAtlas(long bytes)
+    {
+        if (bytes < 0 || bytes > _atlasBytes) throw new ArgumentOutOfRangeException(nameof(bytes));
+        _atlasBytes -= bytes;
+    }
     public long UploadedTextureBytes => _textures?.UploadedBytes ?? 0;
 
     /// <summary>Obtain a complete, ready-to-sample view. A request can only change the
@@ -148,7 +174,7 @@ public sealed class WorldRenderGovernor
         _lastFrame = frame;
         // Fixed-step captures still need IO completions and texture/geometry uploads.
         _pages?.BeginFrame(Current);
-        _textures?.BeginFrame(Pages, Current);
+        _textures?.BeginFrame(Pages, Current with { GpuTextureBytes = Current.GpuTextureBytes - _atlasBytes });
         if (!AutomaticFrameSampling) return;
         if (_warmup < 4000)
         {

@@ -682,6 +682,7 @@ public sealed class Texture2D : Texture, ISerializable
     public sealed class DecodedRgba
     {
         private readonly byte[] _pixels;
+        internal byte[] Pixels => _pixels;
         public uint Width { get; }
         public uint Height { get; }
 

@@ -145,10 +145,11 @@ internal sealed class WorldTextureCache : IDisposable
             {
                 if (desired == entry.Resident || (desired < entry.Resident && entry.Quiet < 90)) continue;
                 int next = desired < entry.Resident ? desired : entry.Resident + 1;
-                if (ResidentBytes + entry.Bytes(next) > budget.TextureBytes)
+                long capacity = Math.Min(budget.GpuTextureBytes, budget.TextureBytes);
+                if (ResidentBytes + entry.Bytes(next) > capacity)
                 {
-                    EvictIdle(entry.Bytes(next), budget.TextureBytes);
-                    if (ResidentBytes + entry.Bytes(next) > budget.TextureBytes) continue;
+                    EvictIdle(entry.Bytes(next), capacity);
+                    if (ResidentBytes + entry.Bytes(next) > capacity) continue;
                 }
                 var mip = entry.Pages.Levels[next];
                 entry.Incoming = new Texture2D((uint)mip.Width, (uint)mip.Height, false, entry.Source.ImageFormat)
