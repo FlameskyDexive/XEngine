@@ -326,6 +326,20 @@ raster camera and units per pixel tied to the lens. The envelope covers the
 sampled views. Increase the sampling rate or reserve extra margin for motion
 between samples and use conservative occlusion bounds.
 
+Pass the same **world-space eye positions** to
+`VirtualGeometryOcclusion.BuildSwept(eye, walls, eyes)`. A wall can cover
+a window at one endpoint of a dolly shot and reveal it at the other.
+The buffer intersects the wall's angular extents over the supplied eyes
+before rasterizing it. A query then costs the same as a stationary one.
+The covered positions include the convex hull of the samples. A curved
+path can extend outside this hull. Include intermediate samples and allow
+clearance for the unsampled motion. Walls crossed by the path do not cull.
+
+For a moving mirror view use
+`BuildSweptReflection(eye, height, walls, eyes)` with the **unreflected**
+camera and samples. It folds both parts of the ray about the specified
+horizontal plane. An eye on or below that plane disables this optimization.
+
 For a horizontal mirror viewed from above, call `BuildReflection` on a separate
 occlusion buffer with the reflected eye and world-space plane height. Only use
 solid opaque panels. The buffer tests both legs of the ray and preserves gaps

@@ -80,8 +80,32 @@ public sealed class VirtualGeometryOcclusion
         BuildDepth(reflectedEye, walls, maxDistance, margin, height);
     }
 
+    /// <summary>
+    /// Cull only through the part of each wall that remains opaque for the
+    /// eye and every position in the convex hull of the supplied world eyes.
+    /// Rotation does not affect this full-azimuth test.
+    /// </summary>
+    public void BuildSwept(in Float3 eye, ReadOnlySpan<VerticalOccluder> walls,
+        ReadOnlySpan<Float3> additionalEyes, float maxDistance = 180f, float margin = .6f)
+        => BuildDepth(eye, walls, maxDistance, margin, null, additionalEyes);
+
+    /// <summary>
+    /// Moving planar view. Supply the original world eyes, including the
+    /// central one, before reflection. Crossing the receiver disables culling.
+    /// </summary>
+    public void BuildSweptReflection(in Float3 eye, float height, ReadOnlySpan<VerticalOccluder> walls,
+        ReadOnlySpan<Float3> additionalEyes, float maxDistance = 180f, float margin = .6f)
+    {
+        _valid = false;
+        if (!(eye.Y > height) || !float.IsFinite(height)) return;
+        foreach (ref readonly var sample in additionalEyes)
+            if (!(sample.Y > height)) return;
+        var reflected = new Float3(eye.X, 2f * height - eye.Y, eye.Z);
+        BuildDepth(reflected, walls, maxDistance, margin, height, additionalEyes);
+    }
+
     private void BuildDepth(in Float3 eye, ReadOnlySpan<VerticalOccluder> walls,
-        float maxDistance, float margin, float? reflector)
+        float maxDistance, float margin, float? reflector, ReadOnlySpan<Float3> additionalEyes = default)
     {
         _eye = eye;
         _margin = MathF.Max(0f, margin);
@@ -122,6 +146,55 @@ public sealed class VirtualGeometryOcclusion
             float top = wall.Top - eye.Y - _margin;
             if (!(top > bottom)) continue;
             var normal = new Float2(-dz * invLength, dx * invLength);
+            bool gap = reflector is { } level && wall.Bottom > level;
+            float secondLow = gap ? 2 * reflector.GetValueOrDefault() - wall.Top - eye.Y + _margin : 0;
+            float secondHigh = gap ? 2 * reflector.GetValueOrDefault() - wall.Bottom - eye.Y - _margin : 0;
+            if (!additionalEyes.IsEmpty)
+            {
+                // For a point at infinity on a ray through this plane, project
+                // each eye's valid slopes back to the original eye's plane.
+                // For any finite point behind it the intersection on the wall
+                // lies between the nominal hit and the infinity hit. Intersect
+                // these rectangles once per wall, leaving queries unchanged.
+                var tangent = new Float2(dx * invLength, dz * invLength);
+                float u0 = tangent.X * a.X + tangent.Y * a.Y;
+                float u1 = tangent.X * b.X + tangent.Y * b.Y;
+                float leftEdge = u0, rightEdge = u1;
+                float minY = bottom, maxY = top;
+                float lower = secondLow, upper = secondHigh;
+                foreach (ref readonly var sample in additionalEyes)
+                {
+                    float sx = sample.X - eye.X, sz = sample.Z - eye.Z;
+                    float sy = (reflector is { } surface ? 2 * surface - sample.Y : sample.Y) - eye.Y;
+                    float distance = plane - (normal.X * sx + normal.Y * sz);
+                    if (!(distance > _margin + .4f) || !float.IsFinite(distance) || !float.IsFinite(sy))
+                    {
+                        rightEdge = leftEdge;
+                        break;
+                    }
+                    float scale = plane / distance;
+                    float du = tangent.X * sx + tangent.Y * sz;
+                    leftEdge = MathF.Max(leftEdge, (u0 - du) * scale);
+                    rightEdge = MathF.Min(rightEdge, (u1 - du) * scale);
+                    if (!(rightEdge > leftEdge)) break;
+                    minY = MathF.Max(minY, (bottom - sy) * scale);
+                    maxY = MathF.Min(maxY, (top - sy) * scale);
+                    if (gap)
+                    {
+                        lower = MathF.Max(lower, (secondLow - sy) * scale);
+                        upper = MathF.Min(upper, (secondHigh - sy) * scale);
+                    }
+                }
+                if (!(rightEdge > leftEdge) || !(maxY > minY || upper > lower)) continue;
+                a += tangent * (leftEdge - u0);
+                b += tangent * (rightEdge - u1);
+                a2 = a.X * a.X + a.Y * a.Y;
+                b2 = b.X * b.X + b.Y * b.Y;
+                bottom = minY;
+                top = maxY;
+                secondLow = lower;
+                secondHigh = upper;
+            }
             float a0 = MathF.Atan2(a.X, a.Y);
             float a1 = MathF.Atan2(b.X, b.Y);
             if (a1 < a0) a1 += MathF.PI * 2f;
@@ -132,13 +205,8 @@ public sealed class VirtualGeometryOcclusion
             int first = (int)MathF.Ceiling(left * PerRadian);
             int end = (int)MathF.Floor(right * PerRadian);
             if (first >= end) continue;
-            Rasterize(first, end, normal, plane, bottom, top);
-            if (reflector is { } y && wall.Bottom > y)
-            {
-                float lo = 2 * y - wall.Top - eye.Y + _margin;
-                float hi = 2 * y - wall.Bottom - eye.Y - _margin;
-                Rasterize(first, end, normal, plane, lo, hi);
-            }
+            if (top > bottom) Rasterize(first, end, normal, plane, bottom, top);
+            if (secondHigh > secondLow) Rasterize(first, end, normal, plane, secondLow, secondHigh);
         }
         _valid = true;
     }

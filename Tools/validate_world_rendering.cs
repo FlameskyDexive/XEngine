@@ -20,6 +20,7 @@ CheckWorkingSet();
 CheckValidation();
 CheckFrameLifetime();
 CheckOcclusion();
+CheckSweptOcclusion();
 CheckReflection();
 CheckReflectionWindow();
 CheckViewEnvelope();
@@ -262,6 +263,60 @@ static void CheckReflection()
         field.BuildReflection(new(0, 3, 0), 2, [raised], margin:.1f);
         Check(!field.IsOccluded(target, .1f), "Stale visibility for an invalid reflected eye.");
     }
+}
+
+static void CheckSweptOcclusion()
+{
+    var field = new VirtualGeometryOcclusion();
+    var eye = new Float3(0, 4, 0);
+    Float3[] eyes = [new(5, 7, 1), new(-1, 2, -2), new(2, 5, 3)];
+    var wall = new VerticalOccluder(new(-10, 10), new(10, 10), 0, 16);
+    var corner = new Float3(32, 4, 40);
+    field.Build(eye, [wall], margin: .1f);
+    Check(field.IsOccluded(corner, .05f), "Expected static occlusion at the corner");
+    field.BuildSwept(eye, [wall], eyes, margin: .1f);
+    Check(!field.IsOccluded(corner, .05f), "Moving around a wall hid a visible corner");
+    Check(field.IsOccluded(new(0, 4, 40), .5f), "Swept occlusion discarded the whole wall");
+    field.BuildSwept(eye, [wall], [new(0, 4, 11)]);
+    Check(!field.IsOccluded(new(0, 4, 40), .05f), "An eye crossed the blocking plane");
+    field.BuildSweptReflection(eye, 0, [wall], [new(0, -1, 0)]);
+    Check(!field.IsOccluded(new(0, 5, 40), .05f), "An eye crossed the reflector");
+
+    int rays = 0;
+    var random = new Random(12511);
+    foreach (int sign in new[] { 1, -1 })
+    foreach (bool mirror in new[] { false, true })
+    foreach (int bottom in new[] { 0, 4 })
+    {
+        int z = 10 * sign, hidden = 0;
+        // At this steep angle leave multiple complete elevation cells
+        // between the lintel and the roof after intersecting all eyes.
+        var solid = new VerticalOccluder(new(-10, z), new(10, z), bottom, 36);
+        if (mirror) field.BuildSweptReflection(eye, 0, [solid], eyes, margin: .1f);
+        else field.BuildSwept(eye, [solid], eyes, margin: .1f);
+        for (int i = 0; i < 4096; i++)
+        {
+            float distance = 12 + 64 * random.NextSingle();
+            var target = new Float3((random.NextSingle() * 2.6f - 1.3f) * distance,
+                random.NextSingle() * 3.75f * distance, sign * distance);
+            if (!field.IsOccluded(target, .05f)) continue;
+            ++hidden;
+            for (int k = 0; k < 8; ++k)
+            {
+                float u = random.NextSingle(), v = random.NextSingle();
+                var p = k == 0 ? eye : k < 4 ? eyes[k-1]
+                    : (eyes[0] * u + eye * (1 - u)) * (1 - v)
+                      + (eyes[1] * u + eyes[2] * (1 - u)) * v;
+                if (mirror) p = new Float3(p.X, -p.Y, p.Z);
+                var hit = p + (target - p) * ((z - p.Z) / (target.Z - p.Z));
+                float y = mirror ? MathF.Abs(hit.Y) : hit.Y;
+                Check(MathF.Abs(hit.X) <= 10 && y >= solid.Bottom && y <= solid.Top, "Swept wall failed an exact ray");
+                ++rays;
+            }
+        }
+        Check(hidden > 20, $"Only {hidden} occlusions at z={z} reflection={mirror} base={bottom}");
+    }
+    Console.WriteLine($"PASS {rays} exact moving-eye wall intersections including mirrors");
 }
 
 static void CheckOcclusion()
