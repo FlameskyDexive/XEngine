@@ -44,6 +44,18 @@ Check(low.GeometryBytes < high.GeometryBytes && low.TextureBytes < high.TextureB
 Check(low.MaxGiQuality == GiQuality.Low && low.ConcurrentReads <= 2, "Small device budget");
 var compact = phone with { IsBrowser = false, SystemMemoryBytes = 3919 * MiB };
 var mid = WorldRenderBudget.Resolve(compact);
+Check(mid.BatchGeometryBytes > mid.GeometryBytes && mid.GeometryCacheBytes >= 16 * MiB &&
+    mid.BatchGeometryBytes + mid.GeometryCacheBytes == 2 * mid.GeometryBytes, "Handheld geometry memory was double counted");
+Check(mid.ConcurrentReads > 2 && mid.UploadBytesPerFrame <= 2 * MiB && mid.StagingBytes <= 24 * MiB,
+    "Local IO width changed staging or upload capacity");
+var constrained = WorldRenderBudget.Resolve(compact, 3);
+Check(constrained.ConcurrentReads < mid.ConcurrentReads &&
+    constrained.BatchGeometryBytes == mid.BatchGeometryBytes && constrained.GeometryCacheBytes == mid.GeometryCacheBytes,
+    "Pressure must pace transfers without invalidating buffer sizes");
+var tiny = mid with { GeometryBytes = MiB };
+Check(tiny.BatchGeometryBytes == MiB && tiny.GeometryCacheBytes == MiB, "Cannot reassign space in a tiny cache");
+Check(high.BatchGeometryBytes == high.GeometryBytes && high.GeometryCacheBytes == high.GeometryBytes &&
+    low.BatchGeometryBytes == low.GeometryBytes && low.GeometryCacheBytes == low.GeometryBytes, "Unexpected pool transfer");
 var browserFull = WorldRenderBudget.Resolve(browser);
 var busy = WorldRenderBudget.Resolve(browser, 3);
 Check(mid.GeometryBytes > 80 * MiB && mid.GeometryBytes + mid.TextureBytes <= compact.SystemMemoryBytes / 24,

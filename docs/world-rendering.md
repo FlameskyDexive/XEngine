@@ -114,6 +114,32 @@ with `BudgetLimitedGroups` and `BudgetLimitedSets` when diagnosing a soft
 image. Budget-limited resources can remain at preview quality even after all
 pending reads have finished.
 
+On compute-capable handhelds with float render targets, 8192-pixel textures,
+at least 3 GiB of reported system memory and at least 1 GiB of local memory
+when known, the governor shifts up to three quarters of the geometry read
+cache into GPU batch buffers. `GeometryCacheBytes` retains at least one
+maximum-size page when the original pool can hold one. The combined size
+of that cache and `BatchGeometryBytes` stays at twice `GeometryBytes`.
+Native devices in this tier can start up to six page reads concurrently.
+Upload and staging limits still apply. The texture-backed fallback and
+ordinary mesh buffers retain their original GPU limits.
+
+### Optional handheld atlas compression
+
+Point `XENGINE_WORLD_ETC2COMP` at the [etc2comp](https://github.com/google/etc2comp)
+EtcTool executable before starting the editor or build. Handheld atlas builds
+can then add ETC2 mip chains to the original image pages in `XWATLOD2`.
+Detail images must have both dimensions divisible by four. The runtime
+uses the variant supported by the adapter and requests only the selected
+pages. Check package size as well as GPU memory, since both encodings ship.
+Desktop archives keep their original detail. Without the encoder the builder
+emits the original-only archive. If encoding fails for one image its original
+pages remain usable and the partial build stays out of the persistent cache.
+
+Standalone Android textures use the separate `XENGINE_ANDROID_ETC2COMP`
+setting. A standalone ETC2 payload requires device support. Leave that setting
+unset when targeting adapters without ETC2.
+
 ## Regional detail for instanced batches
 
 Start with an XVBATCH1 file containing the source triangles for every

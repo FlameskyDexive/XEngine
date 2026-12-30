@@ -59,6 +59,16 @@ public readonly record struct WorldRenderBudget(
     /// CPU page cache. A browser may have a much smaller WASM heap than GPU memory.</summary>
     public long GpuTextureBytes { get; init; }
 
+    // Mobile compute batches keep a GPU copy after upload. Leave room for
+    // at least one maximum-size page in the read cache and transfer only
+    // its surplus to the fixed buffers. GeometryBytes stays the nominal
+    // per-pool size for custom budgets and traditional streamed renderers.
+    private bool PreferMappedGeometry { get; init; }
+    private long TransferBytes => PreferMappedGeometry && GeometryBytes > WorldPageArchive.MaxPageBytes &&
+        GeometryBytes <= long.MaxValue / 2 ? GeometryBytes - Math.Max(WorldPageArchive.MaxPageBytes, GeometryBytes / 4) : 0;
+    public long GeometryCacheBytes => GeometryBytes - TransferBytes;
+    public long BatchGeometryBytes => GeometryBytes + TransferBytes;
+
     /// <summary>Main-view error for a projected cluster in output pixels. A
     /// secondary raster can scale this by the ratio of the raster heights.</summary>
     public float GeometryPixelError { get; init; } = 1f;
@@ -95,7 +105,9 @@ public readonly record struct WorldRenderBudget(
         // keep visible child groups resident across turns.
         long geometryMiB = poolMiB * (mapped ? 3 : 2) / 5;
         int stagingMiB = (int)Math.Clamp(poolMiB / 4, 4, mobile ? 24 : web ? 64 : 256);
-        int maxReads = mobile ? (limited ? 2 : 4) : (web ? 6 : 8);
+        // Native handheld pages are small and normally come from local
+        // storage. Keep the same upload and staging caps for a wider queue.
+        int maxReads = mapped && !web ? 6 : mobile ? (limited ? 2 : 4) : (web ? 6 : 8);
         int uploadMiB = Math.Min(stagingMiB, mobile ? (limited ? 2 : 4) : web ? 8 : 16);
 
         // On desktop a slow frame may pace future reads and uploads, never lower image quality.
@@ -116,6 +128,7 @@ public readonly record struct WorldRenderBudget(
             updates, mobile ? (limited ? GiQuality.Low : GiQuality.High) : GiQuality.Custom,
             1f - scaleSteps * .125f, mobile ? 1f + pressure * .25f : 1f, pressure)
         {
+            PreferMappedGeometry = mapped,
             GpuTextureBytes = Math.Max(16L, imagesMiB) * MiB,
             GeometryPixelError = mobile ? (limited ? 2.75f : 1.5f) * (1f + pressure * .25f) : 1f,
             GeometrySliceMilliseconds = (mobile ? 2.25 : 3.25) - .2 * pressure

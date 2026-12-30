@@ -152,7 +152,8 @@ public sealed class VirtualGeometryBatchStream : IDisposable
             throw new InvalidDataException("The permanent mesh cut exceeds this device's vertex texture limit");
         int stride = textureStorage ? 32 : 16;
         long desired = vertices * stride + indices * 4;
-        double ratio = Math.Clamp((double)budget.GeometryBytes / Math.Max(1L, desired), 0, 1);
+        long available = textureStorage ? budget.GeometryBytes : budget.BatchGeometryBytes;
+        double ratio = Math.Clamp((double)available / Math.Max(1L, desired), 0, 1);
         _detailVertices = (int)Math.Min(limitV - rootV, vertices * ratio);
         _detailIndices = (int)Math.Min((1 << 25) - rootI, indices * ratio);
         if (_detailVertices < vertices || _detailIndices < indices)

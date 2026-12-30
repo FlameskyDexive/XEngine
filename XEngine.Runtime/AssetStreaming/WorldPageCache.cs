@@ -118,7 +118,7 @@ public sealed class WorldPageCache : IDisposable
             Revision++;
         }
 
-        Trim(0, limits.GeometryBytes);
+        Trim(0, limits.GeometryCacheBytes);
         Trim(1, limits.TextureBytes);
         long admitted = 0;
         for (int i = _reading.Count - 1; i >= 0; i--)
@@ -138,7 +138,7 @@ public sealed class WorldPageCache : IDisposable
             _reads++;
             _bytes += entry.Key.Page.StoredBytes;
             int kind = (int)entry.Key.Kind;
-            long capacity = kind == 0 ? limits.GeometryBytes : limits.TextureBytes;
+            long capacity = kind == 0 ? limits.GeometryCacheBytes : limits.TextureBytes;
             int size = result.Bytes.Length;
             // Do not let a completed prefetch from a previous shot evict visible pages.
             if (size > capacity || !Trim(kind, capacity - size))
@@ -172,7 +172,7 @@ public sealed class WorldPageCache : IDisposable
             for (int i = _pending.Count - 1; i >= 0; i--)
             {
                 var e = _pending[i];
-                long capacity = e.Key.Kind == WorldPageKind.Geometry ? limits.GeometryBytes : limits.TextureBytes;
+                long capacity = e.Key.Kind == WorldPageKind.Geometry ? limits.GeometryCacheBytes : limits.TextureBytes;
                 if (e.Scratch > limits.StagingBytes || e.Key.Page.DecodedBytes > capacity)
                 {
                     RemoveAtSwap(_pending, i);
