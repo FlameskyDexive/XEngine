@@ -21,6 +21,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     private readonly Dictionary<string, PackedUniform> _transientUniformBuffers = new(StringComparer.Ordinal);
     private readonly List<nint> _transientUniformGpu = new();
     private readonly Dictionary<string, GraphicsTexture> _materialTextures = new(StringComparer.Ordinal);
+    private bool _materialSnapshotPending;
     private readonly HashSet<string> _objectTextureNames = new(StringComparer.Ordinal);
     private PropertyState? _materialProperties;
     private Resources.Shader? _materialShader;
@@ -71,6 +72,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         _standardLightingDirty = true;
         _objectTextureNames.Clear();
         _materialTextures.Clear();
+        _materialSnapshotPending = false;
         GraphicsBuffer? globalUniforms = GlobalUniforms.GetBuffer();
         if (globalUniforms is { Handle: not 0 })
             _uniformBuffers["GlobalUniforms"] = globalUniforms;
@@ -471,7 +473,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                 if (!texture.IsValid())
                     continue;
 
-                _textures[entry.Key] = texture.Handle;
+                WritableTextures[entry.Key] = texture.Handle;
                 _objectTextureNames.Add(entry.Key);
             }
         }
@@ -481,18 +483,34 @@ internal sealed unsafe partial class WebGPUCommandTranslator
 
     private void ApplyMaterialTextureBindings()
     {
-        // A material replaces the entire object overlay. Keep the resolved baseline
-        // for the next object without reloading assets or walking the layout twice.
         _objectTextureNames.Clear();
+        _materialTextures.Clear();
         ShaderBindingSlot[]? textureSlots = _currentShader?.Bytecode?.BindingLayout?.Textures;
-        MaterialUniformPacking.ApplyReflectedTextureBindings(_materialTextures, _materialProperties, _materialShader, textureSlots);
-        _textures.Clear();
-        foreach (var entry in _materialTextures)
-            _textures[entry.Key] = entry.Value;
+        MaterialUniformPacking.ApplyReflectedTextureBindings(_textures, _materialProperties, _materialShader, textureSlots);
+        _materialSnapshotPending = _textures.Count != 0;
+    }
+
+    // Most draws replace the material without any per-object texture overrides.
+    // Keep the resolved bindings in the draw dictionary. Save a baseline only
+    // on the first mutation, including global changes before an object override.
+    private Dictionary<string, GraphicsTexture> WritableTextures
+    {
+        get
+        {
+            if (_materialSnapshotPending)
+            {
+                foreach (var entry in _textures)
+                    _materialTextures[entry.Key] = entry.Value;
+                _materialSnapshotPending = false;
+            }
+            return _textures;
+        }
     }
 
     private void ClearObjectTextureBindings()
     {
+        if (_objectTextureNames.Count == 0)
+            return;
         foreach (string name in _objectTextureNames)
         {
             if (_materialTextures.TryGetValue(name, out GraphicsTexture materialTexture))
@@ -524,9 +542,9 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         if (name == null)
             return;
         if (texture != null)
-            _textures[name] = texture;
+            WritableTextures[name] = texture;
         else
-            _textures.Remove(name);
+            WritableTextures.Remove(name);
     }
 
     private void ApplySetUniformFloat(string name, float value)

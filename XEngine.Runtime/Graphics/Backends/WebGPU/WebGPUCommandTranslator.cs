@@ -381,12 +381,12 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         var texture = objects[ReadU16(stream, ref pos)] as Resources.Texture2D;
                         if (texture != null)
                         {
-                            _textures[name] = texture.Handle;
+                            WritableTextures[name] = texture.Handle;
                             Rendering.PropertyState.s_globalTextures[name] = texture;
                         }
                         else
                         {
-                            _textures.Remove(name);
+                            WritableTextures.Remove(name);
                             Rendering.PropertyState.s_globalTextures.TryRemove(name, out _);
                         }
                         break;
@@ -523,7 +523,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     case CommandOpcode.ClearGlobalTexture:
                     {
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
-                        _textures.Remove(name);
+                        WritableTextures.Remove(name);
                         Rendering.PropertyState.s_globalTextures.TryRemove(name, out _);
                         Rendering.PropertyState.s_globalTextures3D.TryRemove(name, out _);
                         Rendering.PropertyState.s_globalTextures2DArray.TryRemove(name, out _);
@@ -545,12 +545,12 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         var cube = objects[ReadU16(stream, ref pos)] as Resources.Cubemap;
                         if (cube != null)
                         {
-                            _textures[cubeName] = cube.Handle;
+                            WritableTextures[cubeName] = cube.Handle;
                             Rendering.PropertyState.s_globalTexturesCube[cubeName] = cube;
                         }
                         else
                         {
-                            _textures.Remove(cubeName);
+                            WritableTextures.Remove(cubeName);
                             Rendering.PropertyState.s_globalTexturesCube.TryRemove(cubeName, out _);
                         }
                         break;
@@ -561,12 +561,12 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         var tex3D = objects[ReadU16(stream, ref pos)] as Resources.Texture3D;
                         if (tex3D != null && tex3D.IsValid())
                         {
-                            _textures[tex3DName] = tex3D.Handle;
+                            WritableTextures[tex3DName] = tex3D.Handle;
                             Rendering.PropertyState.s_globalTextures3D[tex3DName] = tex3D;
                         }
                         else
                         {
-                            _textures.Remove(tex3DName);
+                            WritableTextures.Remove(tex3DName);
                             Rendering.PropertyState.s_globalTextures3D.TryRemove(tex3DName, out _);
                         }
                         break;
@@ -577,12 +577,12 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         var arrTex = objects[ReadU16(stream, ref pos)] as Resources.Texture2DArray;
                         if (arrTex != null && arrTex.IsValid())
                         {
-                            _textures[arrName] = arrTex.Handle;
+                            WritableTextures[arrName] = arrTex.Handle;
                             Rendering.PropertyState.s_globalTextures2DArray[arrName] = arrTex;
                         }
                         else
                         {
-                            _textures.Remove(arrName);
+                            WritableTextures.Remove(arrName);
                             Rendering.PropertyState.s_globalTextures2DArray.TryRemove(arrName, out _);
                         }
                         break;
@@ -592,11 +592,13 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         _materialShader = null;
                         _instanceMaterialOverrides = null;
                         _materialUniformsDirty = true;
-                        ClearObjectTextureBindings();
+                        _objectTextureNames.Clear();
                         Rendering.MaterialUniformPacking.ClearTextureBindings(_textures);
                         Rendering.MaterialUniformPacking.ClearTextureBindings(_materialTextures);
+                        _materialSnapshotPending = false;
                         break;
                     case CommandOpcode.ClearInstanceProperties:
+                        ClearObjectTextureBindings();
                         _objectUniforms = Rendering.ObjectUniformsData.Identity;
                         _objectUniformsDirty = true;
                         if (_instanceMaterialOverrides != null)
@@ -607,7 +609,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         break;
                     case CommandOpcode.ClearAllGlobals:
                         Rendering.PropertyState.ClearGlobalsInternal();
-                        _textures.Clear();
+                        WritableTextures.Clear();
                         _standardLightingDirty = true;
                         _materialUniformsDirty = true;
                         break;

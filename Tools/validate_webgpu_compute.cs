@@ -36,6 +36,7 @@ try
     VerifyMaterialSnapshots();
     VerifyLiveTextures();
     VerifyReflectedBindings();
+    VerifyTextureOverlays(gpu);
     VerifyCulling(gpu);
     VerifyExpansion(gpu);
     VerifyPartitions(gpu);
@@ -90,6 +91,48 @@ static void VerifyMaterialSnapshots()
         !ReferenceEquals(stable, material.GetOrRentRenderSnapshot(shader, out _)))
         throw new Exception("Stable materials did not resume caching after a dynamic pass.");
 }
+
+static void VerifyTextureOverlays(WebGPUGraphicsDevice gpu)
+{
+    using var tile = new Texture2D(4, 4, false, TextureImageFormat.Color4b);
+    using var decal = new Texture2D(4, 4, false, TextureImageFormat.Color4b);
+    using var global = new Texture2D(4, 4, false, TextureImageFormat.Color4b);
+    var baseline = new PropertyState();
+    var overlay = new PropertyState();
+    baseline.SetTexture("_MainTex", tile);
+    overlay.SetTexture("_MainTex", decal);
+    overlay.SetTexture("_DecalTest", decal);
+    var translator = new WebGPUCommandTranslator(gpu);
+    try
+    {
+        for (int phase = 0; phase < 5; phase++)
+        {
+            using var cmd = Graphics.GetCommandBuffer();
+            cmd.SetProperties(baseline);
+            if (phase == 2) cmd.SetGlobalTexture("_MainTex", global);
+            if (phase == 3) cmd.ClearGlobalTexture("_MainTex");
+            if (phase > 0) cmd.SetInstanceProperties(overlay);
+            if (phase > 1) cmd.ClearInstanceProperties();
+            if (phase == 4) cmd.ClearProperties();
+            translator.Translate(cmd);
+            bool bound = LookupTexture(translator, "_MainTex", out var main, false);
+            bool present = LookupTexture(translator, "_DecalTest", out var extra, false);
+            if (bound != (phase < 4) || (bound && main != (phase == 1 ? decal.Handle : tile.Handle)) ||
+                present != (phase == 1) || (present && extra != decal.Handle))
+                throw new Exception($"WebGPU material and object texture overlay mismatch at phase {phase}.");
+        }
+    }
+    finally
+    {
+        PropertyState.s_globalTextures.TryRemove("_MainTex", out _);
+        translator.ReleaseGpu();
+    }
+    Console.WriteLine("Material, global and object texture overlay restoration passed.");
+}
+
+[System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
+    Name = "TryGetBoundTexture")]
+static extern bool LookupTexture(WebGPUCommandTranslator translator, string name, out GraphicsTexture texture, bool fallback);
 
 static void VerifyLiveTextures()
 {
