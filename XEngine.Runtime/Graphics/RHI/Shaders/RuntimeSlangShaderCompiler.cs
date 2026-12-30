@@ -48,7 +48,7 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
     private static string? s_glslEsProfile;
     private static int s_sessionCompileCount;
 
-    internal static string CompilerIdentity => $"Slang {GlobalSession.GetBuildTagString()}; XEngine adapter 9";
+    internal static string CompilerIdentity => $"Slang {GlobalSession.GetBuildTagString()}; XEngine adapter 10";
 
     internal static string GetTargetProfile(GraphicsBackend backend)
         => GetTargetProfile(backend, requiresRayQuery: false);
@@ -650,6 +650,7 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
             if (request.TargetBackend == GraphicsBackend.WebGPU)
             {
                 NormalizeWgslInterpolation(vertexBytecode);
+                vertexBytecode = NormalizeWgslVertexPosition(vertexBytecode);
                 NormalizeWgslInterpolation(fragmentBytecode);
             }
 
@@ -675,6 +676,35 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
         {
             return ShaderCompileResult.Fail($"Slang compile exception for {request.TargetBackend}: {ex.Message}");
         }
+    }
+
+    // Depth-primed passes must compute identical clip coordinates. Slang
+    // currently drops 'precise' on SV_Position and can emit the HLSL-only
+    // 'precise var' spelling for intermediate locals. WGSL places the
+    // invariant on the vertex position output, never a fragment input.
+    // This method sees only Slang-generated single-entry vertex modules.
+    internal static byte[] NormalizeWgslVertexPosition(byte[] source)
+    {
+        ReadOnlySpan<byte> output = "@builtin(position)"u8;
+        ReadOnlySpan<byte> attribute = "@invariant "u8;
+        int index = source.AsSpan().IndexOf(output);
+        if (index < 0) return source;
+        ReadOnlySpan<byte> qualifier = "precise var "u8;
+        Span<byte> tail = source;
+        while (true)
+        {
+            int pos = tail.IndexOf(qualifier);
+            if (pos < 0) break;
+            if (pos == 0 || tail[pos - 1] is 9 or 10 or 13 or 32)
+                tail.Slice(pos, "precise"u8.Length).Fill((byte)' ');
+            tail = tail[(pos + qualifier.Length)..];
+        }
+        if (source.AsSpan().IndexOf("@invariant"u8) >= 0) return source;
+        byte[] decorated = new byte[source.Length + attribute.Length];
+        source.AsSpan(0, index).CopyTo(decorated);
+        attribute.CopyTo(decorated.AsSpan(index));
+        source.AsSpan(index).CopyTo(decorated.AsSpan(index + attribute.Length));
+        return decorated;
     }
 
     // Slang may emit an interface struct and a second, plain value type

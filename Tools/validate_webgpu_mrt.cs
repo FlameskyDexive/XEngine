@@ -83,7 +83,8 @@ static void VerifyFlatVaryings(WebGPUGraphicsDevice gpu)
             Payload main(float2 p : POSITION)
             {
                 Payload o;
-                o.position = float4(p, 0, 1);
+                precise float4 clip = float4(p, 0, 1);
+                o.position = clip;
                 o.texcoord = p + 4;
                 o.id = uint3(19, 123, 251);
                 return o;
@@ -102,6 +103,13 @@ static void VerifyFlatVaryings(WebGPUGraphicsDevice gpu)
             """
     });
     if (!result.Success) throw new InvalidOperationException(result.ErrorMessage);
+    string vertex = System.Text.Encoding.UTF8.GetString(result.VertexBytecode!);
+    string pixel = System.Text.Encoding.UTF8.GetString(result.FragmentBytecode!);
+    if (!vertex.Contains("@invariant @builtin(position)") || vertex.Contains("precise var ") ||
+        pixel.Contains("@invariant") ||
+        !ReferenceEquals(result.VertexBytecode,
+            RuntimeSlangShaderCompiler.NormalizeWgslVertexPosition(result.VertexBytecode!)))
+        throw new InvalidOperationException("Inconsistent WebGPU position qualifiers.");
     const string plain = "struct Data { @interpolate(flat) a : u32, @interpolate(linear, centroid) b : f32, };";
     const string io = "struct In { @interpolate(flat) @location(1) a : u32, @location(2) @interpolate(flat) b : u32, };";
     byte[] probe = System.Text.Encoding.UTF8.GetBytes(plain + io);
