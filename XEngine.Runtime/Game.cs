@@ -501,7 +501,7 @@ public abstract class Game
         Directory.CreateDirectory(directory);
         string path = Path.Combine(directory, $"frame-{_captureFrameIndex:000000}.png");
         PngEncoder.Write(path, pixels, options.Width, options.Height, _captureCompression ??= new MemoryStream());
-        _captureFrameHashes.Add(Convert.ToHexString(PortableSha256.HashData(pixels)).ToLowerInvariant());
+        _captureFrameHashes.Add(CaptureColorSpace.PixelDigest(pixels));
         _captureFrameIndex++;
         if (_captureFrameIndex >= options.Frames)
         {

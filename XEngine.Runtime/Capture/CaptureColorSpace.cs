@@ -4,6 +4,18 @@ namespace XEngine.Runtime.Capture;
 
 internal static class CaptureColorSpace
 {
+    // Fixed-step movie exports hash the original pixels, independent of PNG filters.
+    // Use Windows system acceleration without introducing a native crypto dependency on mobile.
+    internal static string PixelDigest(ReadOnlySpan<byte> rgba)
+    {
+        Span<byte> digest = stackalloc byte[PortableSha256.DigestLength];
+        if (OperatingSystem.IsWindows())
+            System.Security.Cryptography.SHA256.HashData(rgba, digest);
+        else
+            PortableSha256.HashData(rgba, digest);
+        return Convert.ToHexStringLower(digest);
+    }
+
     private static readonly byte[] LinearToDisplay = CreateLinearToDisplayTable();
 
     /// <summary>Camera readback is raw UNORM. PNG consumers need display RGB, regardless of
