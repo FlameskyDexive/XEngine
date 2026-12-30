@@ -184,8 +184,15 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     }
                     case CommandOpcode.SetTextureSamplerParametersOp:
                     {
-                        _ = ReadU16(stream, ref pos);
-                        pos += sizeof(float) + sizeof(int);
+                        var texture = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
+                        _ = ReadF32(stream, ref pos); // There is no sampler LOD bias in WebGPU.
+                        int level = ReadI32(stream, ref pos);
+                        if (texture.Handle != 0 && _device.Textures.TryGetValue(texture.Handle, out var resource) &&
+                            resource.AnisoLevel != level)
+                        {
+                            resource.AnisoLevel = level;
+                            resource.SamplerDirty = true;
+                        }
                         break;
                     }
                     case CommandOpcode.SetTextureFiltersOp:
@@ -1002,7 +1009,6 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             default: throw new ArgumentOutOfRangeException(nameof(axis), axis, "WebGPU texture wrap axis must be 0, 1, or 2.");
         }
         resource.SamplerDirty = true;
-        EnsureSampler(resource);
     }
 
     private void SetTextureFilters(GraphicsTexture texture, TextureMin min, TextureMag mag)
@@ -1012,12 +1018,12 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         resource.MinFilter = min;
         resource.MagFilter = mag;
         resource.SamplerDirty = true;
-        EnsureSampler(resource);
     }
 
     private void EnsureSampler(WebGPUTextureResource resource)
     {
-        if (!resource.SamplerDirty && resource.Sampler != 0)
+        var mode = QualitySettings.AnisotropicFiltering;
+        if (!resource.SamplerDirty && resource.Sampler != 0 && resource.SamplerAnisoMode == mode)
             return;
 
         resource.ReleaseSampler();
@@ -1031,11 +1037,12 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             mipmapFilter = WebGPUFormats.ToMipFilter(resource.MinFilter),
             lodMinClamp = 0f,
             lodMaxClamp = 32f,
-            maxAnisotropy = 1,
+            maxAnisotropy = resource.EffectiveAnisotropy(mode),
         };
         resource.Sampler = WebGPUNative.wgpuDeviceCreateSampler(_device.NativeDevice, &desc);
         if (resource.Sampler == 0)
             throw new InvalidOperationException("wgpuDeviceCreateSampler returned null.");
+        resource.SamplerAnisoMode = mode;
         resource.SamplerDirty = false;
     }
 
@@ -1392,6 +1399,10 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                 _ = ReadBlob<byte>(stream, ref pos, store);
                 break;
             case CommandOpcode.SetTextureWrap:
+                _ = ReadU16(stream, ref pos);
+                _ = ReadU8(stream, ref pos);
+                _ = ReadU8(stream, ref pos);
+                break;
             case CommandOpcode.SetTextureSamplerParametersOp:
             {
                 _ = ReadU16(stream, ref pos);

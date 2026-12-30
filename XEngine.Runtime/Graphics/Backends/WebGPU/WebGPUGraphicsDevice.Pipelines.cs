@@ -238,7 +238,11 @@ public sealed unsafe partial class WebGPUGraphicsDevice
         WGPUVertexAttribute* attributes,
         WGPUVertexBufferLayout* buffers)
     {
-        if (vertexArray == null)
+        // An empty reflected layout means the shader only uses built-ins
+        // (e.g. vertex_index) and storage buffers. A dummy per-vertex stream,
+        // even with no attributes, limits the legal Draw vertex count.
+        // A null layout still means reflection is unavailable.
+        if (vertexArray == null || shaderInputs is { Inputs.Length: 0 })
             return 0;
 
         VertexFormat format = vertexArray.Format;

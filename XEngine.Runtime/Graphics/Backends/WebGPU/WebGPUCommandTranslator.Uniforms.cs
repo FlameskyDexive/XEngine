@@ -54,6 +54,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     private void ResetUniformState(CommandBuffer commandBuffer)
     {
         _transientUniformBuffers.Clear();
+        _pagesInUse = 0;
         _objectUniforms = ObjectUniformsData.Identity;
         _objectUniformsDirty = true;
         _uiVertexUniforms = default;
@@ -327,6 +328,39 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     // Batch transient uniforms per encoder. Every draw retains an immutable range
     // until submission, including draws recorded before a page fills.
     private const int UniformPageSize = 256 * 1024;
+    // A translator is serialized on one device queue. Reuse only on the next
+    // Translate, when every command referencing the old ranges is submitted.
+    // Queue writes are ordered after those draws. Nested translations have
+    // separate pages. Cap persistent memory even after a very large UI frame.
+    private readonly nint[] _uniformPages = new nint[4];
+    private int _pagesInUse;
+
+    private nint AcquireUniformPage()
+    {
+        if (_pagesInUse < _uniformPages.Length)
+        {
+            ref nint page = ref _uniformPages[_pagesInUse++];
+            if (page == 0)
+                page = CreateGpuBuffer(UniformPageSize, WGPUBufferUsage.Uniform | WGPUBufferUsage.CopyDst, mappedAtCreation: false);
+            return page;
+        }
+
+        nint transient = CreateGpuBuffer(UniformPageSize, WGPUBufferUsage.Uniform | WGPUBufferUsage.CopyDst, mappedAtCreation: false);
+        _transientUniformGpu.Add(transient);
+        return transient;
+    }
+
+    private void ReleaseUniformPages()
+    {
+        for (int i = 0; i < _uniformPages.Length; i++)
+        {
+            if (_uniformPages[i] == 0) continue;
+            WebGPUNative.wgpuBufferRelease(_uniformPages[i]);
+            _uniformPages[i] = 0;
+        }
+        _pagesInUse = 0;
+    }
+
     private byte[]? _uniformPageData;
     private nint _uniformPage;
     private int _uniformPageLength;
@@ -354,8 +388,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             if (_uniformPage == 0)
             {
                 _uniformPageData ??= new byte[UniformPageSize];
-                _uniformPage = CreateGpuBuffer(UniformPageSize, WGPUBufferUsage.Uniform | WGPUBufferUsage.CopyDst, mappedAtCreation: false);
-                _transientUniformGpu.Add(_uniformPage);
+                _uniformPage = AcquireUniformPage();
             }
             var slice = _uniformPageData.AsSpan(offset, size);
             bytes.CopyTo(slice);

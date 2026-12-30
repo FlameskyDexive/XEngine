@@ -18,6 +18,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     internal void ReleaseGpu()
     {
         AbandonEncoder();
+        ReleaseUniformPages();
         ReleaseScratch();
         if (_depthPointSampler != 0)
         {
@@ -375,7 +376,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         WebGPUNative.wgpuRenderPassEncoderSetPipeline(_pass, pipeline);
         BindGroups(layout);
 
-        if (vertexArray != null)
+        if (vertexArray != null && shader.Bytecode.VertexInputLayout is not { Inputs.Length: 0 })
         {
             int bindingCount = vertexArray.VertexBuffers.Length + (vertexArray.InstanceFormat == null ? 0 : 1);
             if (vertexArray.VertexBuffers.Length == 0 || bindingCount > 8)
@@ -561,6 +562,20 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         return bindGroup;
     }
 
+    // Shader slot strings are stable across submissions. Slicing every sampler name
+    // while recording every draw allocates a new string for each textured binding.
+    private readonly System.Collections.Generic.Dictionary<(string, int), string> _samplerTextures = new();
+
+    private string PairedTexture(string name, int suffixLength)
+    {
+        if (!_samplerTextures.TryGetValue((name, suffixLength), out string? texture))
+        {
+            texture = name[..^suffixLength];
+            _samplerTextures.Add((name, suffixLength), texture);
+        }
+        return texture;
+    }
+
     private WebGPUTextureResource RequireTexture(ShaderDescriptorBinding binding)
     {
         string name = binding.Slot.Name;
@@ -568,13 +583,13 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         if (binding.Slot.Kind == ShaderBindingKind.Sampler)
         {
             if (name.EndsWith("Sampler", StringComparison.Ordinal) &&
-                TryResolveGpuTexture(name[..^7], out resource, allowFallback: false))
+                TryResolveGpuTexture(PairedTexture(name, 7), out resource, allowFallback: false))
             {
                 return resource!;
             }
 
             if (name.EndsWith("_sampler", StringComparison.OrdinalIgnoreCase) &&
-                TryResolveGpuTexture(name[..^8], out resource, allowFallback: false))
+                TryResolveGpuTexture(PairedTexture(name, 8), out resource, allowFallback: false))
             {
                 return resource!;
             }
@@ -611,10 +626,6 @@ internal sealed unsafe partial class WebGPUCommandTranslator
 
     private nint CreateBindingView(WebGPUTextureResource texture, ShaderResourceShape shape, WGPUTextureUsage usage)
     {
-        // Binding views have the same lifetime as the current command encoder.
-        var key = (texture.Texture, shape, usage);
-        if (_bindingViews.TryGetValue(key, out nint existing))
-            return existing;
         WGPUTextureViewDimension dimension = shape switch
         {
             ShaderResourceShape.TextureCube or ShaderResourceShape.TextureCubeArray => WGPUTextureViewDimension.Cube,
@@ -622,6 +633,14 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             ShaderResourceShape.Texture3D => WGPUTextureViewDimension.D3,
             _ => texture.Type == TextureType.TextureCubeMap ? WGPUTextureViewDimension.Cube : WGPUTextureViewDimension.D2,
         };
+        // Keep the common full-mip sampling view on the resource. Storage
+        // bindings and alternate dimensions remain scoped to this encoder.
+        bool sampled = usage == WGPUTextureUsage.TextureBinding;
+        if (sampled && texture.SampledView != 0 && texture.SampledDimension == dimension)
+            return texture.SampledView;
+        var key = (texture.Texture, shape, usage);
+        if (_bindingViews.TryGetValue(key, out nint existing))
+            return existing;
         uint arrayLayers = dimension == WGPUTextureViewDimension.Cube ? 6u : 1u;
         uint mipCount = Math.Max(1u, texture.MipLevels);
         WGPUTextureViewDescriptor descriptor = new()
@@ -643,6 +662,12 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         nint view = WebGPUNative.wgpuTextureCreateView(texture.Texture, &descriptor);
         if (view == 0)
             throw new InvalidOperationException("wgpuTextureCreateView returned null.");
+        if (sampled && texture.SampledView == 0)
+        {
+            texture.SampledDimension = dimension;
+            texture.SampledView = view;
+            return view;
+        }
         _transientViews.Add(view);
         _bindingViews.Add(key, view);
         return view;
