@@ -34,6 +34,7 @@ try
     VerifyTextureUpload(gpu);
     VerifyVolumeUpload(gpu);
     VerifyMaterialSnapshots();
+    VerifyLiveTextures();
     VerifyReflectedBindings();
     VerifyCulling(gpu);
     VerifyExpansion(gpu);
@@ -88,6 +89,37 @@ static void VerifyMaterialSnapshots()
     if (stablePooled || stable.GetFloat("_SnapshotValue") != 3 ||
         !ReferenceEquals(stable, material.GetOrRentRenderSnapshot(shader, out _)))
         throw new Exception("Stable materials did not resume caching after a dynamic pass.");
+}
+
+static void VerifyLiveTextures()
+{
+    using var first = new Texture2D(4, 4, false, TextureImageFormat.Color4b) { Srgb = true };
+    using var second = new Texture2D(4, 4, false, TextureImageFormat.Color4b);
+    using var volume = new Texture3D(2, 2, 2);
+    var p = new PropertyState();
+    p.SetTexture("_Ink", first);
+    p.SetTexture3D("_Grid", volume);
+    RenderStats.AdvanceFrameIndex();
+    var saved = p.GetOrRentInstanceSnapshot(out bool pooled);
+    if (pooled || !ReferenceEquals(saved, p.GetOrRentInstanceSnapshot(out _)) ||
+        !saved.TryGetRecordedTextureHandle("_Grid", out var grid) || grid != volume.Handle ||
+        saved.TryGetRecordedTextureHandle(TextureType.Texture2D, "_Grid", out _) ||
+        !saved.TryGetRecordedTextureHandle("_Ink", out var ink) || ink != first.Handle)
+        throw new Exception("Stable texture bindings changed.");
+    first.Srgb = false;
+    var linear = p.GetOrRentInstanceSnapshot(out _);
+    if (ReferenceEquals(saved, linear) || !linear.TryGetTextureSrgbDecode("_Ink", out var decode) || decode != 0)
+        throw new Exception("Same-frame decode-mode transition lost.");
+    first.Dispose();
+    if (linear.AreRecordedTexturesCurrent(p))
+        throw new Exception("Snapshot still current after dispose.");
+    p.SetTexture("_Ink", second);
+    var swapped = p.GetOrRentInstanceSnapshot(out bool rented);
+    if (!saved.TryGetRecordedTextureHandle("_Ink", out var queued) || queued != ink ||
+        !swapped.TryGetRecordedTextureHandle("_Ink", out var live) || live != second.Handle)
+        throw new Exception("Replacing a texture changed an earlier draw.");
+    if (rented) PropertyStatePool.Return(swapped);
+    Console.WriteLine("Direct 2D/3D snapshots, decode, disposal and replacement passed.");
 }
 
 static void VerifyReflectedBindings()

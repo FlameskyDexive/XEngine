@@ -1210,11 +1210,7 @@ internal static class MaterialUniformPacking
             if (bindings.ContainsKey(name))
                 continue;
 
-            if (properties != null &&
-                (properties.TryGetRecordedTextureHandle(TextureType.Texture2D, name, out GraphicsTexture? recorded) ||
-                 properties.TryGetRecordedTextureHandle(TextureType.Texture2DArray, name, out recorded) ||
-                 properties.TryGetRecordedTextureHandle(TextureType.Texture3D, name, out recorded) ||
-                 properties.TryGetRecordedTextureHandle(TextureType.TextureCubeMap, name, out recorded)))
+            if (properties != null && properties.TryGetRecordedTextureHandle(name, out GraphicsTexture? recorded))
             {
                 bindings[name] = recorded!;
                 continue;

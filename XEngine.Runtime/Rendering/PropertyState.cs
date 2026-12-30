@@ -94,7 +94,41 @@ public partial class PropertyState
 
     internal long MutationVersion => _mutationVersion;
     internal long SnapshotId => _snapshotId;
-    internal void AssignSnapshotId() => _snapshotId = Interlocked.Increment(ref s_nextSnapshotId);
+    // Only immutable snapshots have this compact view. A runtime-generated
+    // texture is already a direct reference. A pending or GUID-backed asset
+    // still goes through AssetRef on every validation so it can stream in,
+    // refresh, and participate in the asset database's idle-timeout policy.
+    private readonly record struct DirectTexture(string Name, TextureType Type, Texture Source,
+        GraphicsTexture Handle, float Decode);
+    [System.NonSerialized] private DirectTexture[]? _directTextures;
+
+    internal void AssignSnapshotId()
+    {
+        _snapshotId = Interlocked.Increment(ref s_nextSnapshotId);
+        int count = _textures.Count + _textures3D.Count + _textures2DArray.Count + _texturesCube.Count;
+        if (count == 0 || count > 32 || _recordedTextureHandles?.Count != count) return;
+        DirectTexture[]? entries = null;
+        int i = 0;
+        // Preserve the lookup precedence of reflected material bindings.
+        if (Append(_textures, TextureType.Texture2D) && Append(_textures2DArray, TextureType.Texture2DArray)
+            && Append(_textures3D, TextureType.Texture3D) && Append(_texturesCube, TextureType.TextureCubeMap))
+            _directTextures = entries;
+
+        bool Append<T>(Dictionary<string, AssetRef<T>> table, TextureType kind) where T : Texture
+        {
+            foreach (var item in table)
+            {
+                var reference = item.Value;
+                if (!reference.IsRuntimeResource || reference.Res is not T texture ||
+                    !_recordedTextureHandles!.TryGetValue((kind, item.Key), out var binding) ||
+                    !ReferenceEquals(binding.Handle, texture.GetLiveHandle()))
+                    return false;
+                entries ??= new DirectTexture[count];
+                entries[i++] = new(item.Key, kind, texture, binding.Handle, binding.SrgbDecode);
+            }
+            return true;
+        }
+    }
 
     internal bool HasMutableArrayOrBufferEntries =>
         _floatArr.Count > 0 || _vector4Arr.Count > 0 || _matrixArr.Count > 0 || _buffers.Count > 0;
@@ -323,6 +357,7 @@ public partial class PropertyState
     private void InvalidateBatchHash()
     {
         _batchHashCacheValid = false;
+        _directTextures = null;
         _mutationVersion++;
     }
 
@@ -563,10 +598,40 @@ public partial class PropertyState
     internal bool TryGetRecordedTextureHandle(TextureType type, string name, out GraphicsTexture? handle)
     {
         handle = null;
+        if (_directTextures is { } entries)
+        {
+            for (int i = 0; i < entries.Length; i++)
+            {
+                ref readonly var item = ref entries[i];
+                if (item.Type != type || item.Name != name) continue;
+                handle = item.Handle;
+                return true;
+            }
+            return false;
+        }
         if (_recordedTextureHandles == null || !_recordedTextureHandles.TryGetValue((type, name), out var binding))
             return false;
         handle = binding.Handle;
         return true;
+    }
+
+    internal bool TryGetRecordedTextureHandle(string name, out GraphicsTexture? handle)
+    {
+        if (_directTextures is { } entries)
+        {
+            for (int i = 0; i < entries.Length; i++)
+            {
+                if (entries[i].Name != name) continue;
+                handle = entries[i].Handle;
+                return true;
+            }
+            handle = null;
+            return false;
+        }
+        return TryGetRecordedTextureHandle(TextureType.Texture2D, name, out handle)
+            || TryGetRecordedTextureHandle(TextureType.Texture2DArray, name, out handle)
+            || TryGetRecordedTextureHandle(TextureType.Texture3D, name, out handle)
+            || TryGetRecordedTextureHandle(TextureType.TextureCubeMap, name, out handle);
     }
 
     /// <summary>
@@ -576,6 +641,20 @@ public partial class PropertyState
     /// </summary>
     internal bool AreRecordedTexturesCurrent(PropertyState source)
     {
+        // The caller has checked the source version, shader and device. Keep
+        // checking live handles and color space even on a second draw within
+        // the same frame, including any textures supplied by shader defaults.
+        if (_directTextures is { } entries)
+        {
+            for (int i = 0; i < entries.Length; i++)
+            {
+                ref readonly var item = ref entries[i];
+                if (item.Handle.Handle == 0 || !ReferenceEquals(item.Source.GetLiveHandle(), item.Handle) ||
+                    (item.Source is Texture2D color && item.Decode != TextureSamplingMetadata.GetDecode(color, item.Handle)))
+                    return false;
+            }
+            return true;
+        }
         if (!AreTextureDictCurrent(source._textures, TextureType.Texture2D, checkSrgbDecode: true)) return false;
         if (!AreTextureDictCurrent(source._textures3D, TextureType.Texture3D, checkSrgbDecode: false)) return false;
         if (!AreTextureDictCurrent(source._textures2DArray, TextureType.Texture2DArray, checkSrgbDecode: false)) return false;
