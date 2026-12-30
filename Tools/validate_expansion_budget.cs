@@ -158,6 +158,70 @@ try
         Publish(slots + 1);
         Verify(0);
         Verify(1);
+        // Two full section tables, three interleaved materials. Material 1
+        // spans both tables, so the second draw must start partway into its
+        // list. A second update shifts the other complete instance set.
+        using var grouped = new VirtualGeometryBatch(go, default, view with { GroupOpaqueByMaterial = true },
+            [material, material, material], []);
+        void AddSet(int n, int seed)
+        {
+            for (int j = 0; j < n; ++j)
+                for (int m = 2; m >= 0; --m)
+                    grouped.Select(m, 3 * ((j + m + seed) % 3), 3, 0, j, m);
+        }
+        void CheckGroups(int firstCount, int secondCount, int seed, int expectedDraws)
+        {
+            draws.Clear();
+            grouped.Collect(draws);
+            Require(grouped.VisibleTriangles == (firstCount + secondCount) * 3 &&
+                grouped.VisibleClusters == grouped.VisibleTriangles, "Opaque counts");
+            Require(draws.Count == expectedDraws, "Opaque partition repeated a material draw");
+            int set = firstCount > 0 ? 0 : 1, m = 0, ordinal = 0;
+            foreach (VirtualGeometryBatch.BatchDraw draw in draws)
+            {
+                using var command = Graphics.GetCommandBuffer();
+                draw.Batch.Expand(command);
+                Graphics.SubmitAndWait(command);
+                int entries = draw.First + draw.Count;
+                var words = MemoryMarshal.Cast<byte, uint>(Read(draw.VertexArray.Indices!, entries * 4).AsSpan());
+                Require(m == draw.GetSubMeshIndex(), "Crossed opaque material boundary");
+                for (int j = draw.First; j < entries; ++j)
+                {
+                    uint expected = (uint)((j / 3 << 16) | (3 * ((ordinal + m + (set == 0 ? seed : 2)) % 3) + j % 3));
+                    if (words[j] != expected) throw new Exception($"Opaque entry mismatch {set}/{m}/{ordinal} at {j}");
+                    if (j % 3 == 2) ++ordinal;
+                    ++tested;
+                }
+                if (ordinal == (set == 0 ? firstCount : secondCount))
+                {
+                    ordinal = 0;
+                    if (++m == 3) { m = 0; ++set; }
+                }
+            }
+            Require(ordinal == 0 && m == 0 && set == (secondCount > 0 ? 2 : 1), "Incomplete opaque readback");
+        }
+        const int span = 43690;
+        grouped.Begin(2);
+        AddSet(span, 1);
+        Require(!grouped.NextSegment(true), "First grouped set published early");
+        AddSet(3, 2);
+        grouped.Publish();
+        CheckGroups(span, 3, 1, 7);
+        grouped.Begin(2);
+        AddSet(2, 0);
+        Require(grouped.NextSegment(true), "Grouped change suppressed");
+        CheckGroups(2, 3, 0, 6);
+        AddSet(span, 2);
+        grouped.Publish();
+        CheckGroups(2, span, 0, 7);
+        grouped.Begin(2);
+        Require(grouped.NextSegment(true), "Empty grouped change suppressed");
+        CheckGroups(0, span, 0, 4);
+        grouped.Publish();
+        grouped.Begin();
+        AddSet(span, 0);
+        grouped.Publish();
+        CheckGroups(span, 0, 0, 4);
         Require(errors.Count == 0, string.Join("\n", errors));
         Console.WriteLine($"PASS {args[0]} budget={budget} compared {tested} expanded indices with cache reuse and growth");
     }

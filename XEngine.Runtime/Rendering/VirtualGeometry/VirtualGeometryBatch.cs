@@ -48,6 +48,10 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         public bool PackedIndices { get; init; }
         /// <summary>One or more expanded index buffers per view. Zero detects the device budget.</summary>
         public int ExpansionBuffers { get; init; }
+        /// <summary>Group opaque ranges by material across physical partitions.
+        /// Preserves order within a material and each complete instance set.
+        /// Leave off when different materials have ordering dependencies.</summary>
+        public bool GroupOpaqueByMaterial { get; init; }
     }
 
     private readonly Storage _storage;
@@ -121,7 +125,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
     private struct RunList
     {
         public Range[]? Items;
-        public int Count;
+        public int Start, Count;
 
         public void Add(Range range)
         {
@@ -134,6 +138,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
     private sealed class Cut
     {
         public readonly RunList[] Runs;
+        public RunList[]? Opaque;
         public int Sections, Clusters, Workgroups, Indices;
         public long Revision;
         public Cut? Next;
@@ -153,6 +158,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
 
     private readonly Cut _first;
     private Cut _writing;
+    private RunList[]? _byMaterial;
     private Cut? _uploadedCut;
     private long _uploadedRevision;
     // An optional set of stable, disjoint instance lists. A list may
@@ -269,8 +275,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             for (int i = old; i < segments; i++)
                 _segmentHeads[i] = i == 0 ? _first : new Cut(_draws.Length);
         }
-        _writing = _first;
-        _writing.Reset();
+        StartPart(_first);
     }
 
     /// <summary>
@@ -286,11 +291,11 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_segment + 1 >= _segmentCount)
             throw new InvalidOperationException("Use Publish for the final segment.");
+        FinishPart();
         _segmentTails[_segment] = _writing;
         bool changed = publish && _canPublishSegment;
         if (changed) PublishSegments();
-        _writing = _segmentHeads[++_segment];
-        _writing.Reset();
+        StartPart(_segmentHeads[++_segment]);
         return changed;
     }
 
@@ -312,6 +317,13 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         while (indexCount > 0)
         {
             int count = Math.Min(indexCount, MaxIndices / 3 * 3);
+            if (_byMaterial != null)
+            {
+                _byMaterial[material].Add(new Range(entry, firstIndex, count));
+                firstIndex += count;
+                indexCount -= count;
+                continue;
+            }
             if (_writing.Sections == MaxSections || count > MaxIndices - _writing.Indices)
             {
                 _writing = _writing.Next ??= new Cut(_draws.Length);
@@ -329,11 +341,60 @@ public sealed partial class VirtualGeometryBatch : IDisposable
 
     private static int Grow(int n, int limit) => Math.Min(limit, (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Max(n, 64)));
 
+    private void StartPart(Cut head)
+    {
+        _writing = head;
+        _writing.Reset();
+        if (!_storage.GroupOpaqueByMaterial) return;
+        _byMaterial = head.Opaque ??= new RunList[_draws.Length];
+        for (int i = 0; i < _byMaterial.Length; i++) _byMaterial[i].Count = 0;
+    }
+
+    // A view can span many device buffers. Cutting it in submission order
+    // repeats most material draws in every buffer. Instead let each opaque
+    // list span adjacent buffers. Published slices refer to their segment's
+    // backing arrays without copying or changing any section or index.
+    private void FinishPart()
+    {
+        if (_byMaterial == null) return;
+        for (int material = 0; material < _byMaterial.Length; material++)
+        {
+            ref readonly var source = ref _byMaterial[material];
+            int cursor = 0;
+            while (cursor < source.Count)
+            {
+                if (_writing.Sections == MaxSections || source.Items![cursor].Count > MaxIndices - _writing.Indices)
+                {
+                    _writing = _writing.Next ??= new Cut(_draws.Length);
+                    _writing.Reset();
+                }
+                int end = Math.Min(source.Count, cursor + MaxSections - _writing.Sections);
+                int start = cursor, indices = _writing.Indices, clusters = 0, workgroups = 0;
+                while (cursor < end)
+                {
+                    int count = source.Items![cursor].Count;
+                    if (count > MaxIndices - indices) break;
+                    indices += count;
+                    clusters += (count + ClusterIndices - 1) / ClusterIndices;
+                    workgroups += (count + WorkIndices - 1) / WorkIndices;
+                    cursor++;
+                }
+                _writing.Runs[material] = new RunList { Items = source.Items, Start = start, Count = cursor - start };
+                _writing.Sections += cursor - start;
+                _writing.Indices = indices;
+                _writing.Clusters += clusters;
+                _writing.Workgroups += workgroups;
+            }
+        }
+        _byMaterial = null;
+    }
+
     public void Publish()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_segment + 1 != _segmentCount)
             throw new InvalidOperationException("Record each geometry segment before publishing the view.");
+        FinishPart();
         if (_segmentCount > 1) _segmentTails[_segment] = _writing;
         PublishSegments();
         _lastComplete = _segmentCount;
@@ -427,7 +488,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             ref readonly var runs = ref cut.Runs[i];
             for (int j = 0; j < runs.Count; j++)
             {
-                ref readonly var run = ref runs.Items![j];
+                ref readonly var run = ref runs.Items![runs.Start + j];
                 _sectionTable[section] = run.Entry;
                 for (int start = 0; start < run.Count; start += WorkIndices)
                 {

@@ -268,6 +268,14 @@ inspect individual clusters. The selector requests finer groups in parallel
 and retains every coarser representation until all contributors are active
 and its replacement is resident. A group can also contain terminal clusters.
 
+For opaque geometry with no ordering dependencies across materials, enable
+`VirtualGeometryBatch.Storage.GroupOpaqueByMaterial`. The batch fills physical
+buffers from consecutive runs of the same material within a single instance
+set. This avoids drawing a material again for every partition it touched in
+submission order. The ranges inside each material retain their original
+order. Keep the default for blending or passes that rely on the order of
+different materials, including coplanar surfaces that depend on depth ties.
+
 A single-threaded client can spread visibility changes over several frames.
 Use `WorldRenderBudget.GeometryUpdateSegments` as a starting point when the
 geometry mapping will stay stable through the update. Call
