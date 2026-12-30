@@ -268,6 +268,25 @@ inspect individual clusters. The selector requests finer groups in parallel
 and retains every coarser representation until all contributors are active
 and its replacement is resident. A group can also contain terminal clusters.
 
+A single-threaded client can spread visibility changes over several frames.
+Call `batch.Begin(n)` for a fixed number of disjoint sets, such as all
+instances with the same `instanceId % n`. Record every material of each
+instance in the same set. After each set except the last call
+`batch.NextSegment(publish: true)` on the rendering thread. A true return
+means the finished sets have replaced their counterparts. Other sets
+continue to use their last complete selection. Finish with `batch.Publish()`.
+Call `NextSegment()` without early publication for atomic changes such as
+switching to a new inspection mode. A restart, the first view and a changed
+set count also publish atomically.
+
+Do not advance the geometry allocator during this operation. Keep both
+the current and incoming mappings valid until all views are complete.
+Allow for the first and last presentation times in the visibility envelope.
+Each set starts a new physical partition. More sets can increase the number
+of draws and index re-expansions. Check both the update cadence and the
+frame times. With a background worker or a tight cache, use the ordinary
+`Begin()` and publish the whole selection.
+
 The loader caches a conservative radius and maximum error for successive
 blocks in child-first order. At runtime the selector skips a prefix only
 when its entire bound fails the projected-error test with hysteresis.

@@ -135,6 +135,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
     {
         public readonly RunList[] Runs;
         public int Sections, Clusters, Workgroups, Indices;
+        public long Revision;
         public Cut? Next;
 
         public Cut(int pages)
@@ -144,6 +145,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
 
         public void Reset()
         {
+            Revision++;
             Sections = Clusters = Workgroups = Indices = 0;
             for (int i = 0; i < Runs.Length; i++) Runs[i].Count = 0;
         }
@@ -151,6 +153,15 @@ public sealed partial class VirtualGeometryBatch : IDisposable
 
     private readonly Cut _first;
     private Cut _writing;
+    private Cut? _uploadedCut;
+    private long _uploadedRevision;
+    // An optional set of stable, disjoint instance lists. A list may
+    // need several physical index buffers. The next list starts at its own
+    // head so pending writes cannot overwrite a different displayed list.
+    private Cut[] _segmentHeads = [];
+    private Cut[] _segmentTails = [];
+    private int _segment, _segmentCount = 1, _lastComplete;
+    private bool _canPublishSegment;
     private readonly TextureStorage? _textures;
     private VirtualGeometryBatch? _next;
     private bool _hasNext;
@@ -233,11 +244,54 @@ public sealed partial class VirtualGeometryBatch : IDisposable
     }
 
     /// <summary>Begin building a cut. Published ranges stay valid until Publish.</summary>
-    public void Begin()
+    public void Begin() => Begin(1);
+
+    /// <summary>
+    /// Partition a view into stable disjoint instance sets. Record them in
+    /// the same order every update. Keep every material of one instance
+    /// together. Pin the last complete view's pages and the incoming pages
+    /// until Publish finishes. Begin(1) retains atomic whole-view updates.
+    /// </summary>
+    public void Begin(int segments)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentOutOfRangeException.ThrowIfLessThan(segments, 1);
+        _canPublishSegment = segments == _lastComplete;
+        // Abandoning an incomplete update requires a whole view on retry.
+        _lastComplete = 0;
+        _segment = 0;
+        _segmentCount = segments;
+        if (segments > 1 && _segmentHeads.Length < segments)
+        {
+            int old = _segmentHeads.Length;
+            Array.Resize(ref _segmentHeads, segments);
+            Array.Resize(ref _segmentTails, segments);
+            for (int i = old; i < segments; i++)
+                _segmentHeads[i] = i == 0 ? _first : new Cut(_draws.Length);
+        }
         _writing = _first;
         _writing.Reset();
+    }
+
+    /// <summary>
+    /// Finish a complete set of instances and start the next. On the
+    /// rendering thread, request early publication to distribute changes
+    /// across frames. Returns true if new and still-displayed sets were
+    /// published together. The first update, a restart or a partition count
+    /// change always waits for the final Publish. Do not mix incompatible
+    /// view modes. A worker may call this with publish set to false.
+    /// </summary>
+    public bool NextSegment(bool publish = false)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_segment + 1 >= _segmentCount)
+            throw new InvalidOperationException("Use Publish for the final segment.");
+        _segmentTails[_segment] = _writing;
+        bool changed = publish && _canPublishSegment;
+        if (changed) PublishSegments();
+        _writing = _segmentHeads[++_segment];
+        _writing.Reset();
+        return changed;
     }
 
     internal readonly record struct Range(Section Entry, int First, int Count);
@@ -278,33 +332,57 @@ public sealed partial class VirtualGeometryBatch : IDisposable
     public void Publish()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_segment + 1 != _segmentCount)
+            throw new InvalidOperationException("Record each geometry segment before publishing the view.");
+        if (_segmentCount > 1) _segmentTails[_segment] = _writing;
+        PublishSegments();
+        _lastComplete = _segmentCount;
+    }
+
+    private Cut? NextCut(Cut cut, ref int segment)
+    {
+        if (_segmentCount == 1) return cut == _writing ? null : cut.Next;
+        if (cut != _segmentTails[segment]) return cut.Next;
+        return ++segment < _segmentCount ? _segmentHeads[segment] : null;
+    }
+
+    private void PublishSegments()
+    {
         VisibleClusters = VisibleTriangles = 0;
         var part = this;
-        for (var cut = _first; ; cut = cut.Next!)
+        int segment = 0;
+        for (Cut? cut = _first; cut != null;)
         {
-            // Reserve the shared tail once. A short leading range should
-            // not cause several reallocations during a single publication.
-            if (part._ownsSlot && part._remainingSlots == 0 && cut != _writing)
+            var next = NextCut(cut, ref segment);
+            // Reserve the whole shared tail before uploading any part.
+            if (part._ownsSlot && part._remainingSlots == 0 && next != null)
             {
                 int maximum = cut.Indices;
-                for (var scan = cut; scan != _writing; )
-                {
-                    scan = scan.Next!;
+                int index = segment;
+                for (var scan = next; scan != null; scan = NextCut(scan, ref index))
                     maximum = Math.Max(maximum, scan.Indices);
-                }
                 part._slot.Reserve(maximum, part);
             }
-            part.PublishPart(cut);
+            // An earlier set can grow or shrink, shifting ranges between
+            // physical slots. Only reuse a table at the same slot when both
+            // its source and revision match.
+            if (part._uploadedCut != cut || part._uploadedRevision != cut.Revision)
+            {
+                part.PublishPart(cut);
+                part._uploadedCut = cut;
+                part._uploadedRevision = cut.Revision;
+            }
             VisibleClusters += part.PublishedClusters;
             VisibleTriangles += part.PublishedIndices / 3;
-            part._hasNext = cut != _writing;
-            if (!part._hasNext) break;
+            part._hasNext = next != null;
+            if (next == null) break;
             if (part._next == null)
             {
                 var materials = new Material[_draws.Length];
                 for (int i = 0; i < materials.Length; i++) materials[i] = _draws[i].GetMaterial();
-                part._next = new VirtualGeometryBatch(_owner, _bounds, _storage, _textures, materials, [], cut.Next, part);
+                part._next = new VirtualGeometryBatch(_owner, _bounds, _storage, _textures, materials, [], next, part);
             }
+            cut = next;
             part = part._next;
         }
     }

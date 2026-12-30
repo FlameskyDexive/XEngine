@@ -63,7 +63,7 @@ try
         }
 
         long tested = 0;
-        void Verify(int n)
+        void Verify(int n, int source = -1)
         {
             var draw = (VirtualGeometryBatch.BatchDraw)draws[n];
             using (var cmd = Graphics.GetCommandBuffer())
@@ -73,7 +73,7 @@ try
             }
             var values = MemoryMarshal.Cast<byte, uint>(Read(draw.VertexArray.Indices!, draw.Count * 4).AsSpan());
             for (int i = 0; i < values.Length; i++)
-                if (values[i] != (uint)((i / 3 << 16) | (n * 3 + i % 3)))
+                if (values[i] != (uint)((i / 3 << 16) | ((source < 0 ? n : source) * 3 + i % 3)))
                     throw new Exception($"Index mismatch in partition {n} at {i}");
             tested += values.Length;
         }
@@ -94,6 +94,70 @@ try
         Publish(slots + 1);
         Verify(1);
         Verify(0);
+
+        // Keep each instance atomic, including when a set grows into two
+        // physical slots or becomes empty. Compare the actual GPU index data
+        // after every partial and complete publication, in both orders.
+        void Fill(int source, int count = 1)
+        {
+            for (int i = 0; i < count; i++) batch.Select(0, 3 * source, 3, 0, source, 0);
+        }
+        void Expect(params (int Source, int Count)[] ranges)
+        {
+            draws.Clear();
+            batch.Collect(draws);
+            Require(batch.VisibleTriangles == ranges.Sum(r => r.Count), "Wrong partial triangle count");
+            Require(draws.Count == ranges.Length, "Missing or duplicate partial draw");
+            for (int k = 0; k < 2 * draws.Count; k++)
+            {
+                int i = k < draws.Count ? k : 2 * draws.Count - k - 1;
+                Require(((VirtualGeometryBatch.BatchDraw)draws[i]).Count == 3 * ranges[i].Count, "Wrong partial span");
+                Verify(i, ranges[i].Source);
+            }
+        }
+        batch.Begin(3);
+        Fill(1);
+        Require(!batch.NextSegment(true), "Mixed cuts with different set counts");
+        Fill(0);
+        batch.NextSegment();
+        Fill(2);
+        batch.Publish();
+        Expect((1, 1), (0, 1), (2, 1));
+        batch.Begin(3);
+        Fill(0, slots + 1);
+        Require(batch.NextSegment(true), "No partial update");
+        Expect((0, slots), (0, 1), (0, 1), (2, 1));
+        Require(batch.NextSegment(true), "No empty update");
+        Expect((0, slots), (0, 1), (2, 1));
+        Fill(1, 31);
+        batch.Publish();
+        Expect((0, slots), (0, 1), (1, 31));
+        batch.Begin(3);
+        Fill(2, 2);
+        Require(batch.NextSegment(true), "No shrinking update");
+        Expect((2, 2), (1, 31));
+        Fill(1, 7);
+        // A restart must never show the seven uncommitted instances.
+        batch.Begin(3);
+        Fill(0);
+        Require(!batch.NextSegment(true), "Exposed an abandoned set");
+        Expect((2, 2), (1, 31));
+        Fill(2);
+        batch.NextSegment();
+        bool rejected = false;
+        try { batch.NextSegment(true); }
+        catch (InvalidOperationException) { rejected = true; }
+        Require(rejected, "Accepted an extra set");
+        batch.Publish();
+        Expect((0, 1), (2, 1));
+        batch.Begin(3);
+        rejected = false;
+        try { batch.Publish(); }
+        catch (InvalidOperationException) { rejected = true; }
+        Require(rejected, "Accepted an incomplete cut");
+        Publish(slots + 1);
+        Verify(0);
+        Verify(1);
         Require(errors.Count == 0, string.Join("\n", errors));
         Console.WriteLine($"PASS {args[0]} budget={budget} compared {tested} expanded indices with cache reuse and growth");
     }
