@@ -173,6 +173,78 @@ try
     using var tri = Graphics.CreateBuffer(BufferType.StructuredBuffer, new uint[] { 0, 1, 2 });
     using var target = new RenderTexture(97, 83, true, [TextureImageFormat.Color4b]);
     var storage3 = new VirtualGeometryBatch.Storage(extra, tri, extra, extra, 3);
+    // Camera at the origin looks along +Z. A depth of one corresponds to
+    // Z=10 and the narrow strip around Y=-3 covers the mirrored first box.
+    var poses = new Float4[12];
+    for (int i = 0; i < 3; ++i)
+        VirtualGeometryInstance.Pack(poses.AsSpan(i * 4), new Float3(0, 3 - i * 3, 10),
+            Quaternion.Identity, new Float3(-1, 1, 2), new Float3(.05f,.05f,.05f));
+    using var transforms = Graphics.CreateBuffer(BufferType.StructuredBuffer, poses);
+    using var depth = new RenderTexture(97, 83, true, [TextureImageFormat.Color4b]);
+    using var reflected = new VirtualGeometryBatch(go, default,
+        storage3 with { Instances = transforms, FilterReflections = true }, [surface], []);
+    reflected.Begin();
+    for (int i = 0; i < 3; ++i) reflected.Select(0, 0, 3, 0, i, 0);
+    reflected.Publish();
+    var reflectionItems = new List<IRenderable>();
+    reflected.Collect(reflectionItems);
+    Require(VirtualGeometryBatch.VisibilityOwner(reflectionItems, null) == null, "Reflections enabled main-view filtering");
+    var plane = new PlanarReflectionView(default, Float3.UnitZ, Float3.UnitX, Float3.UnitY,
+        new(1,1), .1f, 10, default, 0, new(-3.3f,-2.7f), default);
+    void CheckPlane(PlanarReflectionView view, int expected, int first = 0, bool coverTop = false)
+    {
+        long before = reflected.VisibilityPasses;
+        Graphics.BeginFrame();
+        using (var cmd = Graphics.GetCommandBuffer("Check receiver"))
+        {
+            cmd.SetRenderTarget(depth.frameBuffer);
+            cmd.SetViewport(0,0,97,83);
+            cmd.ClearRenderTarget(ClearFlags.Color | ClearFlags.Depth, new Color(0,0,0,0));
+            if (coverTop)
+            {
+                // An occluder close to the camera covers only the first
+                // texture rows. A constant depth can't catch a Y flip used
+                // consistently in both tile generation and projected bounds.
+                cmd.SetViewport(0,0,97,41);
+                reflected.DrawPass(cmd, "Standard");
+            }
+            cmd.SetRenderTarget(target.frameBuffer);
+            cmd.SetViewport(0,0,97,83);
+            cmd.ClearRenderTarget(ClearFlags.Color | ClearFlags.Depth, new Color(0,0,0,0));
+            reflected.DrawPlanarReflection(cmd, "Standard", depth, view);
+            Graphics.Submit(cmd);
+        }
+        Graphics.EndFrameAndWait();
+        // A queued backend can still owe the current submission. The test
+        // reads native storage directly, bypassing the ordinary readback queue.
+        Graphics.Device.WaitIdle();
+        Require(errors.Count == 0, string.Join("\n", errors));
+        Require(reflected.VisibilityPasses == before + (expected < 0 ? 0 : 1), "Unexpected reflection fallback.");
+        if (expected < 0) return;
+        int drawn = BitConverter.ToInt32(Read(reflected.VisibleArguments, 20));
+        Require(drawn == expected, $"Reflected index count {drawn}, expected {expected}.");
+        if (expected > 0)
+        {
+            var data = Read(reflected.VisibleArray.Indices!, 12);
+            Require((BitConverter.ToUInt32(data) >> 16) == first, "Incorrect surviving reflection section.");
+        }
+    }
+    CheckPlane(plane, 3);
+    CheckPlane(plane with { ReceiverHeights = new(2.7f,3.3f) }, 3, 2);
+    CheckPlane(plane with { SampleRadius = new(0,.45f) }, 9);
+    CheckPlane(plane with { ReceiverHeights = new(15,16) }, 0);
+    CheckPlane(plane, 3, coverTop: true);
+    CheckPlane(plane with { ReceiverHeights = new(2.7f,3.3f) }, 0, coverTop: true);
+    CheckPlane(plane with { ReceiverFar = 5 }, 0);
+    // Clear RGB = 0 encodes (-1,-1,-1) with absolute alignment 0.577.
+    CheckPlane(plane with { MinimumUp = .7f }, 0);
+    CheckPlane(plane with { MinimumUp = .5f }, 3);
+    CheckPlane(plane with { Forward = Float3.UnitX }, -1);
+    CheckPlane(plane with { MinimumUp = float.NaN }, -1);
+    CheckPlane(plane with { HalfTangents = default }, -1);
+    CheckPlane(plane with { ReceiverHeights = new(-.2f,.2f) }, 3, 1);
+    CheckPlane(plane, 3);
+    Console.WriteLine($"PASS {backend} receiver mask, odd viewport, empty, moving, padding and fallback.");
     var fixture = go.AddComponent<SectionFixture>();
     using var original = new VirtualGeometryBatch(go, default, storage3, [surface], []);
     using var filtered = new VirtualGeometryBatch(go, default, storage3 with {FilterVisibleSections = VirtualGeometryBatch.SectionFilter.Enabled}, [surface], []);

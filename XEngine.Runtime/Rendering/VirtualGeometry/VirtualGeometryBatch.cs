@@ -68,6 +68,9 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         /// Requires a VisibleSections pass matching Prepass and Opaque coverage.
         /// Only enable for order-independent opaque and cutout materials.</summary>
         public SectionFilter FilterVisibleSections { get; init; }
+        /// <summary>Reserve material boundaries for DrawPlanarReflection.
+        /// Requires VirtualGeometryInstance layout and undeformed positions.</summary>
+        public bool FilterReflections { get; init; }
     }
 
     private readonly Storage _storage;
@@ -256,7 +259,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         _emptyStream = Graphics.CreateBuffer(BufferType.VertexBuffer, new float[3]);
         _properties.SetInt("_ObjectID", owner.InstanceID);
         _slot = _ownsSlot ? ClaimExpansionSlot() : parent!._slot;
-        if (parent == null && DrawBoundaries != 0)
+        if (parent == null && DrawBoundaries != 0 && storage.FilterVisibleSections != SectionFilter.Disabled)
             System.Threading.Interlocked.Increment(ref s_visibilityOwners);
         if (_rays.Length != 0) owner.Scene?.BumpStructureVersion();
     }
@@ -591,7 +594,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         FinishExpansion(cmd);
     }
 
-    private void PrepareInput(CommandBuffer cmd)
+    private void PrepareInput(CommandBuffer cmd, bool transition = true)
     {
         if (_dirty)
         {
@@ -600,7 +603,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             cmd.UpdateBuffer<Section>(_sections!, _sectionTable.AsSpan(0, PublishedSections));
             cmd.UpdateBuffer<Cluster>(_clusters!, _clusterTable.AsSpan(0, PublishedWorkgroups + 1 + DrawBoundaries));
         }
-        if (_slot.Contents != null) cmd.ResourceBarrier(GpuBarrierKind.VertexToCompute, _indices!);
+        if (transition && _slot.Contents != null) cmd.ResourceBarrier(GpuBarrierKind.VertexToCompute, _indices!);
     }
 
     private void DispatchExpansion(CommandBuffer cmd)
@@ -645,9 +648,9 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             if (part.PublishedIndices != 0) part.DrawPublished(command, passName);
     }
 
-    private void DrawPublished(CommandBuffer command, string passName)
+    private void DrawPublished(CommandBuffer command, string passName, bool filtered = false)
     {
-        Expand(command);
+        if (!filtered) Expand(command);
         foreach (BatchDraw draw in _draws)
         {
             if (draw.Count == 0) continue;
@@ -663,7 +666,8 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             command.SetInstanceProperties(_properties);
             command.SetMatrix("xengine_ObjectToWorld", Float4x4.Identity);
             Bind(command);
-            command.DrawIndexed(draw.VertexArray, Topology.Triangles, (uint)draw.Count, (uint)draw.First, 0, true);
+            if (filtered) DrawVisible(command, draw);
+            else command.DrawIndexed(draw.VertexArray, Topology.Triangles, (uint)draw.Count, (uint)draw.First, 0, true);
             RenderStats.RecordVirtualGeometryDraw(0);
         }
     }
@@ -733,9 +737,10 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         if (_ownsSlot) _slot.Retire();
         if (_sections != null) Graphics.DeferDispose(_sections);
         if (_clusters != null) Graphics.DeferDispose(_clusters);
-        if (_root == this && DrawBoundaries != 0)
+        if (_root == this && DrawBoundaries != 0 && _storage.FilterVisibleSections != SectionFilter.Disabled)
             System.Threading.Interlocked.Decrement(ref s_visibilityOwners);
         ReleaseVisibility();
+        ReleaseReflection();
         _textureExpansion?.Retire();
         Graphics.DeferDispose(_emptyStream);
         VirtualGeometrySystem.TrackPageBytes(-_resident);

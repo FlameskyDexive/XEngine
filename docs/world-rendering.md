@@ -347,6 +347,39 @@ dotnet run --file Tools/validate_visible_sections.cs -- WebGPU
 dotnet run --file Tools/validate_visible_sections.cs -- Vulkan --threaded
 ```
 
+### Filtering horizontal reflections
+
+A planar effect may only read a small part of its mirror image. Set
+`Storage.FilterReflections` on a dedicated reflected batch using
+`VirtualGeometryInstance.Pack`. Keep `FilterVisibleSections` disabled on
+this batch. Select, stream and publish its cut independently. Bind the
+mirror render target and call
+`mirror.DrawPlanarReflection(cmd, passName, context.DepthNormals, view)`.
+The named pass must mirror the unmodified world position about `view.Height`
+and project it with the unjittered perspective camera. Use the same
+viewport shape for both images and clamp reflection samplers at the edge.
+
+Describe the real camera in `PlanarReflectionView`. Supply its eye,
+orthonormal forward, right and up vectors, the tangents of both half
+angles, near and far planes and the projection jitter divided by viewport
+dimensions. The depth texture uses the standard non-reversed depth range.
+`ReceiverHeights` encloses the full range of world-space Y values at
+which the composite reads the mirror. Include every ripple, filter tap
+and sampling footprint in the normalized UV extents of `SampleRadius`.
+Optional `ReceiverFar` limits visible receiver depth along the optical axis.
+`MinimumUp` sets a lower bound on absolute world normal Y for receivers.
+Only set this when the composite uses the same decoded prepass normals.
+Leave both at zero to include the full range.
+
+The compute pass builds a 32 by 32 occupancy mask from current depth and
+an inclusive area table for constant-time rectangle tests. Each section
+uses the projected bounds of the entire mirrored instance. The ordered
+expansion and indexed indirect draw reuse the main view's filtering
+algorithm. The CPU never waits for visibility results. Shared spill
+buffers, unsupported views and disabled filters use ordinary indexed
+draws. Toggle `SectionFilteringEnabled` on the mirror to compare pixels,
+draw arguments and frame time against the identical selection.
+
 ### Scheduling regional updates
 
 A single-threaded client can spread visibility changes over several frames.

@@ -531,3 +531,195 @@ Variants
         }
         ENDSLANG
     }
+
+    // Build one coverage bit per tile from the *current* undistorted
+    // camera depth. A caller can also restrict receivers to a depth range
+    // and a minimum absolute normal alignment with the horizontal plane.
+    Pass "ReceiverCoverage"
+    {
+        SLANGPROGRAM
+        Compute
+        {
+            Texture2D<float> _CameraDepthTexture : register(t0);
+            [[vk::binding(1, 1)]] StructuredBuffer<float4> _VgPlaneView : register(t1);
+            [[vk::binding(2, 1)]] Texture2D<float4> _CameraNormalsTexture : register(t2);
+            #if defined(XENGINE_D3D11)
+            RWStructuredBuffer<uint> _VgTiles : register(u0);
+            #else
+            [[vk::binding(8, 1)]] RWStructuredBuffer<uint> _VgTiles : register(u8);
+            #endif
+
+            groupshared uint touched[128];
+            [numthreads(16, 8, 1)]
+            void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint tid : SV_GroupIndex)
+            {
+                uint w, h;
+                _CameraDepthTexture.GetDimensions(w,h);
+                uint2 dims = uint2(w,h);
+                uint2 begin = group.xy * dims / 32u;
+                uint2 stop = (group.xy + 1u) * dims / 32u;
+                float4 eye = _VgPlaneView[0];
+                float4 forward = _VgPlaneView[1];
+                float4 right = _VgPlaneView[2];
+                float4 up = _VgPlaneView[3];
+                float4 limits = _VgPlaneView[4];
+                float4 raster = _VgPlaneView[5];
+                float2 rule = _VgPlaneView[6].xy;
+                float2 unit = float2(2.0, 2.0*raster.z) / float2(dims);
+                float2 bias = -float2(1.0,raster.z) - 2.0*raster.xy;
+                uint hit = 0u;
+                for (uint y = begin.y + lane.y; y < stop.y && hit == 0u; y += 8u)
+                {
+                    float vertical = ((float(y) + 0.5) * unit.y + bias.y) * up.w;
+                    for (uint x = begin.x + lane.x; x < stop.x; x += 16u)
+                    {
+                        float d = _CameraDepthTexture.Load(int3(x,y,0));
+                        float z = eye.w / (1.0 - d * (1.0 - eye.w / forward.w));
+                        float horizontal = ((float(x) + 0.5) * unit.x + bias.x) * right.w;
+                        float yWorld = eye.y + z * (forward.y + right.y * horizontal + up.y * vertical);
+                        // A few depth ulps at grazing angles must not clip
+                        // a receiver. Overflow or an invalid depth keeps it.
+                        float pad = 0.0001 + 0.000002 * z * (1.0 + abs(yWorld-eye.y) / eye.w);
+                        float zPad = .0001 + .000002*z*(1.0 + z/eye.w);
+                        if (!(yWorld + pad < limits.x || yWorld - pad > limits.y || z - zPad > rule.x))
+                        {
+                            if (rule.y > 0.0)
+                            {
+                                // Keep either side of a two-sided receiver. Comparing
+                                // squared values avoids a divide for degenerate normals.
+                                float3 n = _CameraNormalsTexture.Load(int3(x,y,0)).xyz*2.0-1.0;
+                                float verticalNormal = dot(n, float3(right.y,up.y,forward.y));
+                                if (verticalNormal*verticalNormal < rule.y*rule.y*dot(n,n)) continue;
+                            }
+                            hit = 1u;
+                            break;
+                        }
+                    }
+                }
+                touched[tid] = hit;
+                GroupMemoryBarrierWithGroupSync();
+                [unroll]
+                for (uint k = 64u; k != 0u; k >>= 1u)
+                {
+                    if (tid < k) touched[tid] |= touched[tid+k];
+                    GroupMemoryBarrierWithGroupSync();
+                }
+                if (tid == 0u) _VgTiles[group.y*32u + group.x] = touched[0];
+            }
+        }
+        ENDSLANG
+    }
+
+    Pass "ReceiverPrefix"
+    {
+        SLANGPROGRAM
+        Compute
+        {
+            #if defined(XENGINE_D3D11)
+            RWStructuredBuffer<uint> _VgTiles : register(u0);
+            #else
+            [[vk::binding(8, 1)]] RWStructuredBuffer<uint> _VgTiles : register(u8);
+            #endif
+            // Inclusive 2-D prefix sum for constant-time box queries.
+            groupshared uint verticalSum[32 * 33];
+            [numthreads(32, 1, 1)]
+            void main(uint tid : SV_GroupIndex)
+            {
+                uint sum = 0u;
+                [unroll]
+                for (uint j = 0u; j < 32u; ++j)
+                {
+                    sum += _VgTiles[j*32u + tid];
+                    verticalSum[j*33u + tid] = sum;
+                }
+                GroupMemoryBarrierWithGroupSync();
+                sum = 0u;
+                [unroll]
+                for (uint i = 0u; i < 32u; ++i)
+                {
+                    sum += verticalSum[tid*33u + i];
+                    _VgTiles[1024u + tid*32u + i] = sum;
+                }
+            }
+        }
+        ENDSLANG
+    }
+
+    Pass "CullReceiverSections"
+    {
+        SLANGPROGRAM
+        Compute
+        {
+            [[vk::binding(0, 1)]] StructuredBuffer<uint4> _PageClusters : register(t0);
+            [[vk::binding(1, 1)]] StructuredBuffer<uint4> _VgSections : register(t1);
+            [[vk::binding(2, 1)]] StructuredBuffer<float4> _VgInstances : register(t2);
+            [[vk::binding(3, 1)]] StructuredBuffer<float4> _VgPlaneView : register(t3);
+            [[vk::binding(4, 1)]] StructuredBuffer<uint> _VgTiles : register(t4);
+            #if defined(XENGINE_D3D11)
+            RWStructuredBuffer<uint> _VgVisible : register(u0);
+            #else
+            [[vk::binding(8, 1)]] RWStructuredBuffer<uint> _VgVisible : register(u8);
+            #endif
+            uint prefix(int x, int y)
+            {
+                return min(x,y) < 0 ? 0u : _VgTiles[1024u + uint(max(y,0))*32u + uint(max(x,0))];
+            }
+            float3 viewSpace(float3 p, float3 right, float3 up, float3 forward)
+            {
+                return float3(dot(p,right), dot(p,up), dot(p,forward));
+            }
+            // Instance axes bound every position produced from the [0,1]
+            // source box, irrespective of page selection or instance scale.
+            bool touches(uint section)
+            {
+                if (_VgTiles[2047] == 0u) return false;
+                uint at = _VgSections[section].y * 4u;
+                float4 x = _VgInstances[at+1u];
+                float4 y = _VgInstances[at+2u];
+                float4 z = _VgInstances[at+3u];
+                float4 eye = _VgPlaneView[0];
+                float4 forward = _VgPlaneView[1];
+                float4 right = _VgPlaneView[2];
+                float4 up = _VgPlaneView[3];
+                float4 raster = _VgPlaneView[5];
+                float2 pad = _VgPlaneView[4].zw;
+                float3 center = _VgInstances[at].xyz;
+                center.y = 2.0*raster.w - center.y;
+                float3 p = viewSpace(center-eye.xyz, right.xyz, up.xyz, forward.xyz);
+                float3 reflectAxis = float3(1,-1,1);
+                float3 halfBox = (abs(viewSpace(x.xyz * reflectAxis, right.xyz, up.xyz, forward.xyz)*x.w)
+                                 + abs(viewSpace(y.xyz * reflectAxis, right.xyz, up.xyz, forward.xyz)*y.w)
+                                 + abs(viewSpace(z.xyz * reflectAxis, right.xyz, up.xyz, forward.xyz)*z.w))*0.5;
+                halfBox += 0.001 + 0.00001 * (length(center) + length(eye.xyz) + length(halfBox));
+                float3 lo = p-halfBox, hi = p+halfBox;
+                if (hi.z < eye.w || lo.z > forward.w) return false;
+                float2 extent = hi.z * float2(right.w,up.w);
+                if (any(lo.xy > extent) || any(hi.xy < -extent)) return false;
+                if (lo.z <= 0.0) return true;
+                float2 scale = 0.5 / float2(right.w,up.w);
+                float2 lower = 0.5 + scale * min(lo.xy / lo.z, lo.xy / hi.z);
+                float2 upper = 0.5 + scale * max(hi.xy / lo.z, hi.xy / hi.z);
+                if (raster.z < 0.0)
+                {
+                    float bottom = lower.y;
+                    lower.y = 1.0 - upper.y;
+                    upper.y = 1.0 - bottom;
+                }
+                int2 a = int2(saturate(lower - pad) * 31.99999);
+                int2 b = min(int2(saturate(upper + pad) * 32.0), 31);
+                // Inclusive rectangle. A pixel close to a boundary is
+                // included even on a non-multiple-of-32 viewport.
+                return prefix(b.x,b.y) + prefix(a.x-1,a.y-1) != prefix(a.x-1,b.y) + prefix(b.x,a.y-1);
+            }
+            [numthreads(128,1,1)]
+            void main(uint3 tid : SV_DispatchThreadID)
+            {
+                uint4 header = _PageClusters[0];
+                uint last = _PageClusters[header.x].w;
+                if (tid.x > last) return;
+                uint pageStart = (header.w & 0xffff0000u) - 65536u;
+                _VgVisible[pageStart + tid.x] = touches(tid.x) ? 1u : 0u;
+            }
+        }
+        ENDSLANG
+    }

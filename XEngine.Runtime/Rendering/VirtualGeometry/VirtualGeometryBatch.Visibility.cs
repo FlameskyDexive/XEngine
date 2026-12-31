@@ -63,7 +63,8 @@ public sealed partial class VirtualGeometryBatch
     internal static bool IsDense(int triangles, int width, int height, bool previous) =>
         width > 0 && height > 0 && triangles / (previous ? 2L : 3L) >= (long)width * height;
 
-    private int DrawBoundaries => _storage.FilterVisibleSections != SectionFilter.Disabled && _textures == null && _draws.Length <= 65535 &&
+    private int DrawBoundaries => (_storage.FilterVisibleSections != SectionFilter.Disabled || _storage.FilterReflections) &&
+        _textures == null && _draws.Length <= 65535 &&
         _partition < MaxVisibilityPages ? _draws.Length : 0;
     private uint VisibilityHeader => DrawBoundaries == 0 ? 0 :
         ((uint)(_partition + 1) << 16) | (uint)DrawBoundaries;
@@ -106,7 +107,8 @@ public sealed partial class VirtualGeometryBatch
         {
             if ((culled != null && culled[i]) || renderables[i] is not BatchDraw draw || draw.Count == 0) continue;
             var part = draw.Batch;
-            if (!part._root.SectionFilteringEnabled || part.DrawBoundaries == 0 ||
+            if (part._storage.FilterVisibleSections == SectionFilter.Disabled ||
+                !part._root.SectionFilteringEnabled || part.DrawBoundaries == 0 ||
                 (owner != null && owner != part._root)) return null;
             if (owner == null)
             {
@@ -181,13 +183,18 @@ public sealed partial class VirtualGeometryBatch
         cmd.DispatchCompute(((uint)coverage.Width + 15) / 16, ((uint)coverage.Height + 15) / 16, 1);
         cmd.ResourceBarrier(GpuBarrierKind.ComputeToCompute, _visible);
 
+        CompactFlags(cmd, kernels, false);
+    }
+
+    private void CompactFlags(CommandBuffer cmd, VisibilityKernels kernels, bool reflected)
+    {
         for (var part = this; part != null; part = part.NextExclusive)
         {
-            if (!part.CanCompact || part._slot.Contents != part) continue;
+            if (!part.CanCompact || (!reflected && part._slot.Contents != part)) continue;
             part.ReserveVisibility();
             cmd.SetComputeShader(kernels.Scan);
             cmd.SetBuffer("_PageClusters", part._clusters!);
-            cmd.SetBuffer("_VgVisible", _visible);
+            cmd.SetBuffer("_VgVisible", _visible!);
             cmd.SetBuffer("_VgAddresses", part._addresses!);
             cmd.DispatchCompute(((uint)part.PublishedWorkgroups + ScanWidth - 1) / ScanWidth, 1, 1);
             cmd.ResourceBarrier(GpuBarrierKind.ComputeToCompute, part._addresses!);
@@ -203,7 +210,7 @@ public sealed partial class VirtualGeometryBatch
             // Retain full prepass indices if a spare slot is available.
             // Under pressure, reuse the same buffer and expand it again
             // before the next unfiltered draw. Both paths preserve order.
-            if (part._partition < _spareSlots)
+            if (!reflected && part._partition < _spareSlots)
             {
                 part._secondary ??= new IndexSlot();
                 part._secondary.Reserve(part.PublishedIndices, part);
@@ -220,6 +227,12 @@ public sealed partial class VirtualGeometryBatch
             cmd.ResourceBarrier(GpuBarrierKind.ComputeToVertex, color.Buffer!);
             color.Contents = part;
             color.Filtered = true;
+            if (reflected)
+            {
+                RenderStats.RecordVirtualGeometryPages(part.PublishedClusters, part._dirty ?
+                    16L * (part.PublishedSections + part.PublishedWorkgroups + 1 + part.DrawBoundaries) : 0L);
+                part._dirty = false;
+            }
             part.VisibilityPasses++;
         }
     }
