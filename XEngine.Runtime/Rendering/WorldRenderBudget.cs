@@ -83,7 +83,7 @@ public readonly record struct WorldRenderBudget(
     // at least one maximum-size page in the read cache and transfer only
     // its surplus to the fixed buffers. GeometryBytes stays the nominal
     // per-pool size for custom budgets and traditional streamed renderers.
-    private bool PreferMappedGeometry { get; init; }
+    internal bool PreferMappedGeometry { get; init; }
     private long TransferBytes => PreferMappedGeometry && GeometryBytes > WorldPageArchive.MaxPageBytes &&
         GeometryBytes <= long.MaxValue / 2 ? GeometryBytes - Math.Max(WorldPageArchive.MaxPageBytes, GeometryBytes / 4) : 0;
     public long GeometryCacheBytes => GeometryBytes - TransferBytes;
@@ -203,9 +203,28 @@ public sealed class WorldRenderGovernor
     private long _atlasBytes;
     public long DetailTextureBytes => (_textures?.ResidentBytes ?? 0) + _atlasBytes;
 
+    // A mapped world can need more space for its compressed index/vertex
+    // pool than for the full atlas. Permit a single primary batch to take
+    // that slack, leaving all existing claims and the entire atlas intact.
+    // Keep it separate from pressure, which never resizes live buffers.
+    private long _mappedExtra;
+    public long MappedGeometryExtraBytes => _mappedExtra;
+    public long TextureCapacityBytes => Current.GpuTextureBytes - _mappedExtra;
+
+    internal bool TryReserveMappedGeometry(long bytes, long atlasBytes)
+    {
+        if (!Current.PreferMappedGeometry || _mappedExtra != 0 || bytes <= 0 || atlasBytes < 0) return false;
+        long available = TextureCapacityBytes - DetailTextureBytes;
+        if (bytes > available || atlasBytes > available - bytes) return false;
+        _mappedExtra = bytes;
+        return true;
+    }
+
+    internal void ReleaseMappedGeometry() => _mappedExtra = 0;
+
     internal bool ClaimAtlas(long bytes)
     {
-        if (bytes <= 0 || bytes > Current.GpuTextureBytes - DetailTextureBytes) return false;
+        if (bytes <= 0 || bytes > TextureCapacityBytes - DetailTextureBytes) return false;
         _atlasBytes += bytes;
         return true;
     }
@@ -261,7 +280,7 @@ public sealed class WorldRenderGovernor
         _lastFrame = frame;
         // Fixed-step captures still need IO completions and texture/geometry uploads.
         _pages?.BeginFrame(Current);
-        _textures?.BeginFrame(Pages, Current with { GpuTextureBytes = Current.GpuTextureBytes - _atlasBytes });
+        _textures?.BeginFrame(Pages, Current with { GpuTextureBytes = TextureCapacityBytes - _atlasBytes });
         if (!AutomaticFrameSampling) return;
         if (_warmup < 4000)
         {

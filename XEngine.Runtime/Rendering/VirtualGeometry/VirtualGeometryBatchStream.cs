@@ -21,6 +21,7 @@ public sealed class VirtualGeometryBatchStream : IDisposable
 {
     private readonly record struct Range(int First, int Count);
     private readonly int _expansionBuffers;
+    private readonly WorldRenderGovernor? _reservation;
 
     private sealed class Arena(int start, int count)
     {
@@ -121,7 +122,19 @@ public sealed class VirtualGeometryBatchStream : IDisposable
     /// <summary>One stream per decoded batch. Read another copy of the directory for an
     /// independent stream. Use textureStorage for ES3/WebGL2 vertex pulling.</summary>
     public VirtualGeometryBatchStream(VirtualGeometryBatchData data, in WorldRenderBudget budget,
-        bool textureStorage = false)
+        bool textureStorage = false) : this(data, in budget, textureStorage, null, 0) { }
+
+    /// <summary>Bind the primary geometry and material atlas to the same camera
+    /// budget. On a mapped device, unused atlas capacity can hold the remaining
+    /// hierarchy when both fit in full. Page IO is still demand driven. Dispose
+    /// the stream before replacing it to return its reservation.</summary>
+    public VirtualGeometryBatchStream(VirtualGeometryBatchData data, WorldRenderGovernor governor,
+        WorldTextureAtlas atlas, bool textureStorage = false)
+        : this(data, governor?.Current ?? throw new ArgumentNullException(nameof(governor)), textureStorage,
+            governor, atlas?.FullDetailBytes ?? throw new ArgumentNullException(nameof(atlas))) { }
+
+    private VirtualGeometryBatchStream(VirtualGeometryBatchData data, in WorldRenderBudget budget,
+        bool textureStorage, WorldRenderGovernor? governor, long atlasBytes)
     {
         _expansionBuffers = budget.ExpansionBuffers;
         _groups = data.Groups;
@@ -155,43 +168,58 @@ public sealed class VirtualGeometryBatchStream : IDisposable
         int stride = textureStorage ? 32 : 16;
         long desired = vertices * stride + indices * 4;
         long available = textureStorage ? budget.GeometryBytes : budget.BatchGeometryBytes;
-        double ratio = Math.Clamp((double)available / Math.Max(1L, desired), 0, 1);
-        _detailVertices = (int)Math.Min(limitV - rootV, vertices * ratio);
-        _detailIndices = (int)Math.Min((1 << 25) - rootI, indices * ratio);
-        if (_detailVertices < vertices || _detailIndices < indices)
-            _admitted = new bool[_groups.Length];
-        _vertices = new Arena(rootV, _detailVertices);
-        _indices = new Arena(rootI, _detailIndices);
-        int vertexCapacity = rootV + _detailVertices;
-        _indexCapacity = IndexAddress(rootI + _detailIndices);
+        if (_packed && desired > available && vertices <= limitV - rootV && indices <= (1 << 25) - rootI &&
+            governor?.TryReserveMappedGeometry(desired - available, atlasBytes) == true)
+        {
+            _reservation = governor;
+            available = desired;
+        }
+        try
+        {
+            double ratio = Math.Clamp((double)available / Math.Max(1L, desired), 0, 1);
+            _detailVertices = (int)Math.Min(limitV - rootV, vertices * ratio);
+            _detailIndices = (int)Math.Min((1 << 25) - rootI, indices * ratio);
+            if (_detailVertices < vertices || _detailIndices < indices)
+                _admitted = new bool[_groups.Length];
+            _vertices = new Arena(rootV, _detailVertices);
+            _indices = new Arena(rootI, _detailIndices);
+            int vertexCapacity = rootV + _detailVertices;
+            _indexCapacity = IndexAddress(rootI + _detailIndices);
 
-        if (textureStorage)
-        {
-            _sourceIndices = _detailIndices == 0 ? data.Indices : new uint[_indexCapacity];
-            if (_detailIndices != 0) data.Indices.CopyTo(_sourceIndices, 0);
-            _texels = new Float4[MapWidth * 32];
-            int rows = (vertexCapacity * 2 + MapWidth - 1) / MapWidth;
-            _vertexTexture = new Texture2D(MapWidth, (uint)rows, false, TextureImageFormat.Float4);
-            _vertexTexture.SetTextureFilters(TextureMin.Nearest, TextureMag.Nearest);
-            _vertexTexture.SetWrapModes(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
-            WriteTexels(data.Vertices, 0);
-        }
-        else if (_archive == null)
-        {
-            _vertexBuffer = Graphics.CreateBuffer(BufferType.StructuredBuffer, data.Vertices);
-            _indexBuffer = Graphics.CreateBuffer(BufferType.StructuredBuffer, data.Indices);
-        }
-        else
-        {
-            _vertexBuffer = Reserve<Vertex>(vertexCapacity, data.Vertices);
-            if (_packed)
+            if (textureStorage)
             {
-                var words = new uint[rootI];
-                var lanes = MemoryMarshal.Cast<uint, ushort>(words.AsSpan());
-                for (int i = 0; i < data.Indices.Length; i++) lanes[i] = checked((ushort)data.Indices[i]);
-                _indexBuffer = Reserve<uint>(rootI + _detailIndices, words);
+                _sourceIndices = _detailIndices == 0 ? data.Indices : new uint[_indexCapacity];
+                if (_detailIndices != 0) data.Indices.CopyTo(_sourceIndices, 0);
+                _texels = new Float4[MapWidth * 32];
+                int rows = (vertexCapacity * 2 + MapWidth - 1) / MapWidth;
+                _vertexTexture = new Texture2D(MapWidth, (uint)rows, false, TextureImageFormat.Float4);
+                _vertexTexture.SetTextureFilters(TextureMin.Nearest, TextureMag.Nearest);
+                _vertexTexture.SetWrapModes(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
+                WriteTexels(data.Vertices, 0);
             }
-            else _indexBuffer = Reserve<uint>(_indexCapacity, data.Indices);
+            else if (_archive == null)
+            {
+                _vertexBuffer = Graphics.CreateBuffer(BufferType.StructuredBuffer, data.Vertices);
+                _indexBuffer = Graphics.CreateBuffer(BufferType.StructuredBuffer, data.Indices);
+            }
+            else
+            {
+                _vertexBuffer = Reserve<Vertex>(vertexCapacity, data.Vertices);
+                if (_packed)
+                {
+                    var words = new uint[rootI];
+                    var lanes = MemoryMarshal.Cast<uint, ushort>(words.AsSpan());
+                    for (int i = 0; i < data.Indices.Length; i++) lanes[i] = checked((ushort)data.Indices[i]);
+                    _indexBuffer = Reserve<uint>(rootI + _detailIndices, words);
+                }
+                else _indexBuffer = Reserve<uint>(_indexCapacity, data.Indices);
+            }
+        }
+        catch
+        {
+            // A rejected native allocation must not strand the other pool.
+            Dispose();
+            throw;
         }
     }
 
@@ -207,20 +235,30 @@ public sealed class VirtualGeometryBatchStream : IDisposable
     {
         uint stride = (uint)Marshal.SizeOf<T>();
         var buffer = new GraphicsBuffer(BufferType.StructuredBuffer, checked((uint)capacity * stride), stride, Graphics.Device);
-        using (var cmd = Graphics.GetCommandBuffer("VG.Batch.Reserve"))
+        try
         {
-            cmd.EncodeCreateBuffer(buffer, false, ReadOnlySpan<byte>.Empty);
-            Graphics.Submit(cmd);
+            using (var cmd = Graphics.GetCommandBuffer("VG.Batch.Reserve"))
+            {
+                cmd.EncodeCreateBuffer(buffer, false, ReadOnlySpan<byte>.Empty);
+                Graphics.Submit(cmd);
+            }
+            var data = MemoryMarshal.AsBytes(roots);
+            const int chunk = 2 << 20;
+            for (int i = 0; i < data.Length; i += chunk)
+            {
+                using var cmd = Graphics.GetCommandBuffer("VG.Batch.Root");
+                cmd.UpdateBuffer<byte>(buffer, data.Slice(i, Math.Min(chunk, data.Length - i)), (uint)i);
+                Graphics.Submit(cmd);
+            }
+            return buffer;
         }
-        var data = MemoryMarshal.AsBytes(roots);
-        const int chunk = 2 << 20;
-        for (int i = 0; i < data.Length; i += chunk)
+        catch
         {
-            using var cmd = Graphics.GetCommandBuffer("VG.Batch.Root");
-            cmd.UpdateBuffer<byte>(buffer, data.Slice(i, Math.Min(chunk, data.Length - i)), (uint)i);
-            Graphics.Submit(cmd);
+            // The caller cannot release a partially populated buffer until
+            // Reserve returns it. Keep allocation and root uploads atomic.
+            buffer.Dispose();
+            throw;
         }
-        return buffer;
     }
 
     public void BeginSelection() => Array.Clear(_pending);
@@ -584,6 +622,7 @@ public sealed class VirtualGeometryBatchStream : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _reservation?.ReleaseMappedGeometry();
         _vertexBuffer?.Dispose();
         _indexBuffer?.Dispose();
         _vertexTexture?.Dispose();

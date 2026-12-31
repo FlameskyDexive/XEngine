@@ -134,6 +134,17 @@ Native devices in this tier can start up to six page reads concurrently.
 Upload and staging limits still apply. The texture-backed fallback and
 ordinary mesh buffers retain their original GPU limits.
 
+To budget a packed primary hierarchy together with a material atlas, create
+`new VirtualGeometryBatchStream(batch, camera.WorldBudget, atlas)` before
+requesting high mips. When the compressed pages exceed `BatchGeometryBytes`
+but fit alongside the entire atlas and existing claims, the stream borrows
+only the difference from unused GPU texture capacity on these handhelds.
+`MappedGeometryExtraBytes` and `TextureCapacityBytes` report this transfer.
+Their sum stays equal to `Current.GpuTextureBytes`. A second reservation,
+an oversized pool or an address limit leaves the ordinary streaming path
+in use. Page reads still follow demand. Dispose the stream to release the
+reservation. Changing frame pressure leaves live buffers intact.
+
 ### Optional handheld atlas compression
 
 Point `XENGINE_WORLD_ETC2COMP` at the [etc2comp](https://github.com/google/etc2comp)

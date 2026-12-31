@@ -358,7 +358,7 @@ public sealed class WorldTextureAtlas : IDisposable
 
         var budget = governor.Current;
         int limit = governor.Device.MaxTextureSize;
-        long available = budget.GpuTextureBytes - governor.DetailTextureBytes;
+        long available = governor.TextureCapacityBytes - governor.DetailTextureBytes;
         if (_governor == governor) available += ResidentBytes;
         var plan = new ViewPlan(this);
         for (int i = 0; i < Count; i++)
@@ -390,7 +390,7 @@ public sealed class WorldTextureAtlas : IDisposable
     private void Admit(WorldRenderGovernor governor)
     {
         var budget = governor.Current;
-        long available = Math.Max(0, budget.GpuTextureBytes - (governor.DetailTextureBytes - ResidentBytes));
+        long available = Math.Max(0, governor.TextureCapacityBytes - (governor.DetailTextureBytes - ResidentBytes));
         if (available == _lastBudget && budget.PixelErrorScale == _lastErrorScale) return;
         _lastBudget = available;
         _lastErrorScale = budget.PixelErrorScale;

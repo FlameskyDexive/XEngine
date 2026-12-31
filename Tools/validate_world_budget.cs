@@ -60,6 +60,31 @@ Check(mid.BatchGeometryBytes > mid.GeometryBytes && mid.GeometryCacheBytes >= 16
     mid.BatchGeometryBytes + mid.GeometryCacheBytes == 2 * mid.GeometryBytes, "Handheld geometry memory was double counted");
 Check(mid.ConcurrentReads > 2 && mid.UploadBytesPerFrame <= 2 * MiB && mid.StagingBytes <= 24 * MiB,
     "Local IO width changed staging or upload capacity");
+var paired = new WorldRenderGovernor(compact);
+long textureLimit = paired.Current.GpuTextureBytes;
+Check(paired.ClaimAtlas(MiB), "Existing atlas");
+Check(!paired.TryReserveMappedGeometry(long.MaxValue, 0) &&
+    !paired.TryReserveMappedGeometry(1, long.MaxValue) &&
+    !paired.TryReserveMappedGeometry(textureLimit, 0) &&
+    !paired.TryReserveMappedGeometry(40 * MiB, textureLimit - 40 * MiB) &&
+    paired.MappedGeometryExtraBytes == 0, "Overcommitted paired pools");
+Check(paired.TryReserveMappedGeometry(40 * MiB, 46 * MiB) &&
+    paired.TextureCapacityBytes + paired.MappedGeometryExtraBytes == textureLimit &&
+    paired.TextureCapacityBytes == textureLimit - 40 * MiB &&
+    !paired.TryReserveMappedGeometry(1, 0), "Primary batch reservation");
+long free = paired.TextureCapacityBytes - MiB;
+Check(!paired.ClaimAtlas(free + 1) && paired.ClaimAtlas(free) &&
+    paired.DetailTextureBytes == paired.TextureCapacityBytes, "Secondary atlas overbooked the pool");
+Sample(paired, 38, 550);
+Check(paired.TextureCapacityBytes == paired.DetailTextureBytes && paired.Current.Pressure > 0,
+    "Pressure reset live reservations");
+paired.ResetPressure();
+Check(!paired.ClaimAtlas(1) && paired.MappedGeometryExtraBytes == 40 * MiB, "Reset lost a live claim");
+paired.ReleaseMappedGeometry();
+Check(paired.TextureCapacityBytes == textureLimit && paired.ClaimAtlas(40 * MiB), "Reservation not returned");
+paired.ReleaseAtlas(textureLimit);
+Check(!new WorldRenderGovernor(desktop).TryReserveMappedGeometry(1, 0) &&
+    !new WorldRenderGovernor(limited).TryReserveMappedGeometry(1, 0), "Unmapped devices must retain their normal budgets");
 var constrained = WorldRenderBudget.Resolve(compact, 3);
 Check(constrained.ConcurrentReads < mid.ConcurrentReads &&
     constrained.BatchGeometryBytes == mid.BatchGeometryBytes && constrained.GeometryCacheBytes == mid.GeometryCacheBytes,
