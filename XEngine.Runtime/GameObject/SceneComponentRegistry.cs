@@ -36,6 +36,11 @@ internal sealed class SceneComponentRegistry
         TriggerEnter = 128, TriggerStay = 256, TriggerExit = 512,
         CollisionEnter = 1024, CollisionStay = 2048, CollisionExit = 4096,
 
+        ApplicationPause = 8192,
+        ApplicationFocus = 16384,
+        ApplicationQuit = 32768,
+        LowMemory = 65536,
+
         AnyTrigger = TriggerEnter | TriggerStay | TriggerExit,
         AnyCollision = CollisionEnter | CollisionStay | CollisionExit,
     }
@@ -70,6 +75,10 @@ internal sealed class SceneComponentRegistry
         if (Overrides(type, nameof(MonoBehaviour.OnCollisionEnter))) ticks |= Ticks.CollisionEnter;
         if (Overrides(type, nameof(MonoBehaviour.OnCollisionStay))) ticks |= Ticks.CollisionStay;
         if (Overrides(type, nameof(MonoBehaviour.OnCollisionExit))) ticks |= Ticks.CollisionExit;
+        if (Overrides(type, nameof(MonoBehaviour.OnApplicationPause))) ticks |= Ticks.ApplicationPause;
+        if (Overrides(type, nameof(MonoBehaviour.OnApplicationFocus))) ticks |= Ticks.ApplicationFocus;
+        if (Overrides(type, nameof(MonoBehaviour.OnApplicationQuit))) ticks |= Ticks.ApplicationQuit;
+        if (Overrides(type, nameof(MonoBehaviour.OnLowMemory))) ticks |= Ticks.LowMemory;
 
         s_typeTicks[type] = ticks;
         return ticks;
@@ -169,6 +178,10 @@ internal sealed class SceneComponentRegistry
     private readonly Channel _staticRenderCollect = new();
     private readonly Channel _drawGizmos = new();
     private readonly Channel _onGui = new();
+    private readonly Channel _applicationPause = new();
+    private readonly Channel _applicationFocus = new();
+    private readonly Channel _applicationQuit = new();
+    private readonly Channel _lowMemory = new();
 
     // Enabled cameras in registration order. Editor viewports asked for "the cameras in this scene"
     // every frame by walking every GameObject with GetComponent<Camera>(); at 100k objects that is
@@ -196,6 +209,10 @@ internal sealed class SceneComponentRegistry
         }
         if ((ticks & Ticks.DrawGizmos) != 0) _drawGizmos.Add(c);
         if ((ticks & Ticks.OnGui) != 0) _onGui.Add(c);
+        if ((ticks & Ticks.ApplicationPause) != 0) _applicationPause.Add(c);
+        if ((ticks & Ticks.ApplicationFocus) != 0) _applicationFocus.Add(c);
+        if ((ticks & Ticks.ApplicationQuit) != 0) _applicationQuit.Add(c);
+        if ((ticks & Ticks.LowMemory) != 0) _lowMemory.Add(c);
     }
 
     public void Unregister(MonoBehaviour c)
@@ -212,6 +229,10 @@ internal sealed class SceneComponentRegistry
         _staticRenderCollect.Remove(c);
         _drawGizmos.Remove(c);
         _onGui.Remove(c);
+        _applicationPause.Remove(c);
+        _applicationFocus.Remove(c);
+        _applicationQuit.Remove(c);
+        _lowMemory.Remove(c);
     }
 
     /// <summary>Drops every membership and snapshot. Called when the owning scene is disposed so a
@@ -227,6 +248,10 @@ internal sealed class SceneComponentRegistry
         _staticRenderCollect.Clear();
         _drawGizmos.Clear();
         _onGui.Clear();
+        _applicationPause.Clear();
+        _applicationFocus.Clear();
+        _applicationQuit.Clear();
+        _lowMemory.Clear();
     }
 
     /// <summary>Appends the cameras currently enabled in this scene (component and object enabled,
@@ -273,6 +298,34 @@ internal sealed class SceneComponentRegistry
     {
         foreach (MonoBehaviour c in _fixedUpdate.Snapshot())
             if (!c.IsDisposed && c.EnabledInHierarchy) c.InternalFixedUpdate();
+    }
+
+    [HotPath]
+    public void RunApplicationPause(bool pauseStatus)
+    {
+        foreach (MonoBehaviour c in _applicationPause.Snapshot())
+            if (!c.IsDisposed && c.EnabledInHierarchy) c.InternalOnApplicationPause(pauseStatus);
+    }
+
+    [HotPath]
+    public void RunApplicationFocus(bool hasFocus)
+    {
+        foreach (MonoBehaviour c in _applicationFocus.Snapshot())
+            if (!c.IsDisposed && c.EnabledInHierarchy) c.InternalOnApplicationFocus(hasFocus);
+    }
+
+    [HotPath]
+    public void RunApplicationQuit()
+    {
+        foreach (MonoBehaviour c in _applicationQuit.Snapshot())
+            if (!c.IsDisposed && c.EnabledInHierarchy) c.InternalOnApplicationQuit();
+    }
+
+    [HotPath]
+    public void RunLowMemory()
+    {
+        foreach (MonoBehaviour c in _lowMemory.Snapshot())
+            if (!c.IsDisposed && c.EnabledInHierarchy) c.InternalOnLowMemory();
     }
 
     // ---- Rendering / gizmo / GUI callbacks (always run, even in edit mode; not gameplay-gated) ----

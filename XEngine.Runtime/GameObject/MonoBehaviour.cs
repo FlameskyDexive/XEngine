@@ -359,6 +359,29 @@ public abstract class MonoBehaviour : EngineObject, ISerializationCallbackReceiv
     public virtual void LateUpdate() { }
 
     /// <summary>
+    /// Called when the application enters or leaves background pause (OS suspend/minimize, or
+    /// focus loss when <see cref="Application.RunInBackground"/> is false).
+    /// </summary>
+    public virtual void OnApplicationPause(bool pauseStatus) { }
+
+    /// <summary>
+    /// Called when the application gains or loses OS foreground focus.
+    /// </summary>
+    public virtual void OnApplicationFocus(bool hasFocus) { }
+
+    /// <summary>
+    /// Called before the application quits (or exits Play Mode in the editor), prior to
+    /// <see cref="OnDisable"/> and <see cref="OnDispose"/>.
+    /// </summary>
+    public virtual void OnApplicationQuit() { }
+
+    /// <summary>
+    /// Called when the operating system reports critically low memory. Use to release non-critical
+    /// caches or pooled assets.
+    /// </summary>
+    public virtual void OnLowMemory() { }
+
+    /// <summary>
     /// Called every frame per camera to collect render data.
     /// Always called regardless of play mode.
     /// Components add their renderables/lights to the provided lists.
@@ -483,6 +506,38 @@ public abstract class MonoBehaviour : EngineObject, ISerializationCallbackReceiv
         using var timing = new Profiling.FrameStutterDiagnostics.Callback(this, nameof(FixedUpdate));
         try { FixedUpdate(); }
         catch (Exception ex) { Debug.LogError($"[{Name}/{GetType().Name}] FixedUpdate() threw: {ex.Message}\n{ex.StackTrace}"); }
+    }
+
+    /// <summary>Gated OnApplicationPause: play mode or [ExecuteAlways].</summary>
+    internal void InternalOnApplicationPause(bool pauseStatus)
+    {
+        if (!ShouldExecuteGameplay) return;
+        try { OnApplicationPause(pauseStatus); }
+        catch (Exception ex) { Debug.LogError($"[{Name}/{GetType().Name}] OnApplicationPause({pauseStatus}) threw: {ex.Message}\n{ex.StackTrace}"); }
+    }
+
+    /// <summary>Gated OnApplicationFocus: play mode or [ExecuteAlways].</summary>
+    internal void InternalOnApplicationFocus(bool hasFocus)
+    {
+        if (!ShouldExecuteGameplay) return;
+        try { OnApplicationFocus(hasFocus); }
+        catch (Exception ex) { Debug.LogError($"[{Name}/{GetType().Name}] OnApplicationFocus({hasFocus}) threw: {ex.Message}\n{ex.StackTrace}"); }
+    }
+
+    /// <summary>Gated OnApplicationQuit: play mode or [ExecuteAlways].</summary>
+    internal void InternalOnApplicationQuit()
+    {
+        if (!ShouldExecuteGameplay) return;
+        try { OnApplicationQuit(); }
+        catch (Exception ex) { Debug.LogError($"[{Name}/{GetType().Name}] OnApplicationQuit() threw: {ex.Message}\n{ex.StackTrace}"); }
+    }
+
+    /// <summary>Gated OnLowMemory: play mode or [ExecuteAlways].</summary>
+    internal void InternalOnLowMemory()
+    {
+        if (!ShouldExecuteGameplay) return;
+        try { OnLowMemory(); }
+        catch (Exception ex) { Debug.LogError($"[{Name}/{GetType().Name}] OnLowMemory() threw: {ex.Message}\n{ex.StackTrace}"); }
     }
 
     /// <summary>Gated trigger callbacks only run in play mode or with [ExecuteAlways].</summary>

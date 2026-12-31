@@ -23,6 +23,8 @@ public sealed class PlayerSettings : ProjectSettingsBase
     public ScreenOrientation DefaultOrientation = ScreenOrientation.AutoRotation;
     /// <summary>Keep the display awake while the player is running (maps to <see cref="SleepTimeout.NeverSleep"/>).</summary>
     public bool KeepScreenOn = true;
+    /// <summary>Keep running gameplay when the desktop player window loses focus.</summary>
+    public bool RunInBackground = true;
     /// <summary>Target player frame rate across desktop and mobile hosts (0 = platform default / unlimited).</summary>
     public int TargetFrameRate;
 
@@ -44,6 +46,7 @@ public sealed class PlayerSettings : ProjectSettingsBase
         Screen.AutoRotateToLandscapeRight = AutoRotateToLandscapeRight;
         Screen.Orientation = DefaultOrientation;
         Screen.SleepTimeout = KeepScreenOn ? SleepTimeout.NeverSleep : SleepTimeout.SystemSetting;
+        Runtime.Application.RunInBackground = RunInBackground;
         if (!Runtime.Application.IsEditor)
             Runtime.Application.TargetFrameRate = Math.Max(0, TargetFrameRate);
     }
@@ -52,6 +55,7 @@ public sealed class PlayerSettings : ProjectSettingsBase
     {
         TargetFrameRate = 0;
         KeepScreenOn = true;
+        RunInBackground = true;
         DefaultOrientation = ScreenOrientation.AutoRotation;
         AutoRotateToPortrait = true;
         AutoRotateToPortraitUpsideDown = true;
@@ -65,6 +69,8 @@ public sealed class PlayerSettings : ProjectSettingsBase
             value => { TargetFrameRate = value; EditorRegistries.SaveSettings(); });
         EditorGUI.SettingsToggle(paper, "player_keep_awake", XEngine.Rosetta.Loc.Get("settings.player.keep_screen_awake"), KeepScreenOn,
             value => { KeepScreenOn = value; Apply(); EditorRegistries.SaveSettings(); });
+        EditorGUI.SettingsToggle(paper, "player_run_in_bg", "Run In Background", RunInBackground,
+            value => { RunInBackground = value; Apply(); EditorRegistries.SaveSettings(); });
         Origami.Header(paper, "player_h_orientation", $"{EditorIcons.Mobile}  {XEngine.Rosetta.Loc.Get("settings.player.resolution")}").Underline().Show();
 
         EditorGUI.SettingsEnumDropdown(paper, "player_default_orientation", XEngine.Rosetta.Loc.Get("settings.player.default_orientation"), DefaultOrientation,

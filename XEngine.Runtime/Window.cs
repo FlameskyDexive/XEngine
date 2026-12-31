@@ -350,12 +350,15 @@ public static class Window
     }
 
     private static bool isFocused = true;
+    private static bool s_isMinimized;
     internal static DefaultInputHandler? WindowInputHandler { get; private set; }
 
     public static bool IsFocused
     {
         get { return isFocused; }
     }
+
+    public static bool IsMinimized => s_isMinimized;
 
     public static void InitWindow(string title, int width, int height, WindowState startState = WindowState.Normal, bool VSync = true)
         => InitWindow(title, width, height, startState, VSync, startHidden: false);
@@ -384,7 +387,11 @@ public static class Window
         InternalWindow.Resize += OnResize;
         InternalWindow.FramebufferResize += OnFramebufferResize;
         InternalWindow.Move += OnMove;
-        InternalWindow.StateChanged += (state) => StateChanged?.Invoke(state);
+        InternalWindow.StateChanged += (state) =>
+        {
+            s_isMinimized = state == WindowState.Minimized;
+            StateChanged?.Invoke(state);
+        };
         InternalWindow.FileDrop += (files) => FileDrop?.Invoke(files);
         InternalWindow.FocusChanged += (focused) =>
         {
@@ -523,6 +530,8 @@ public static class Window
             TimeSpan gcStart = slowThreshold > 0 ? GC.GetTotalPauseDuration() : default;
             long allocatedStart = slowThreshold > 0 ? GC.GetAllocatedBytesForCurrentThread() : 0;
             InternalWindow.DoEvents();
+            if (InternalWindow.IsClosing && !Application.IsEditor && !Application.TryRequestQuit())
+                InternalWindow.IsClosing = false;
             if (Graphics.DeviceLossReported)
             {
                 // A lost editor still needs a responsive OS close button.

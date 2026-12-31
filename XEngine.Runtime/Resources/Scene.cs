@@ -199,6 +199,30 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         _dontDestroyOnLoad.Clear();
     }
 
+    internal static void DispatchApplicationPause(bool pauseStatus)
+    {
+        if (Current is { IsDisposed: false, IsActive: true } scene)
+            scene._componentRegistry.RunApplicationPause(pauseStatus);
+    }
+
+    internal static void DispatchApplicationFocus(bool hasFocus)
+    {
+        if (Current is { IsDisposed: false, IsActive: true } scene)
+            scene._componentRegistry.RunApplicationFocus(hasFocus);
+    }
+
+    internal static void DispatchApplicationQuit()
+    {
+        if (Current is { IsDisposed: false, IsActive: true } scene)
+            scene._componentRegistry.RunApplicationQuit();
+    }
+
+    internal static void DispatchLowMemory()
+    {
+        if (Current is { IsDisposed: false, IsActive: true } scene)
+            scene._componentRegistry.RunLowMemory();
+    }
+
     #endregion
 
     [SerializeField]

@@ -2428,6 +2428,11 @@ public partial class EditorApplication : Game
             () => Core.BugReport.CrashHandler.OpenCrashesFolder(), icon: EditorIcons.FolderOpen);
         MenuRegistry.Register($"{help}/{Loc.Get("menu.help.diagnostics")}/{Loc.Get("menu.help.throw_test")}",
             () => Core.BugReport.CrashHandler.ThrowTestException());
+        MenuRegistry.RegisterSeparator($"{help}/{Loc.Get("menu.help.diagnostics")}");
+        MenuRegistry.Register($"{help}/{Loc.Get("menu.help.diagnostics")}/Simulate Low Memory",
+            () => Application.NotifyLowMemory());
+        MenuRegistry.Register($"{help}/{Loc.Get("menu.help.diagnostics")}/Toggle Background Pause",
+            () => Application.NotifyPauseChanged(!Application.IsBackgroundPaused));
 
         // Enforce canonical Unity 7 root menu bar order
         MenuRegistry.EnsureRootOrder(file, edit, assets, gameObject, component, tools, window, help);
@@ -3272,6 +3277,8 @@ public partial class EditorApplication : Game
 
         // Set play mode flags BEFORE loading so OnEnable/Start gates pass
         Runtime.Rendering.QualitySettings.ApplyPlayerDefaults();
+        Application.ResetPlaySessionLifecycleState();
+        Application.QuitHandler = _ => ExitPlayMode();
         Application.IsPlaying = true;
         try { EditorRegistries.GetSettings<GeneralSettings>().Apply(); } catch { }
         try { EditorRegistries.GetSettings<GraphicsSettings>().Apply(); } catch { }
@@ -3331,17 +3338,20 @@ public partial class EditorApplication : Game
         try
         {
             StopAnimationAuthoringForPlayTransition();
+            Application.NotifyQuitting();
             Selection.Clear();
             Runtime.Resources.Scene.Unload();
         }
         finally
         {
             _isUnloadingPlayScene = false;
+            Application.QuitHandler = null;
         }
 
         // Clear flags before restoring the editor scene.
         PlayerPrefs.SaveSilently();
         Application.IsPlaying = false;
+        Application.ResetPlaySessionLifecycleState();
         InputInjector.Reset();
         Application.IsPaused = false;
         Application.StepRequested = false;
@@ -4184,6 +4194,8 @@ public partial class EditorApplication : Game
         }
         if (focused)
             ActivateBackgroundAnimation();
+        if (Application.IsPlaying)
+            Application.NotifyFocusChanged(IsWindowGroupActive);
     }
 
     private void OnMainPaperPostRender(float _)
@@ -4251,6 +4263,8 @@ public partial class EditorApplication : Game
 
     public override void Closing()
     {
+        if (Application.IsPlaying)
+            ExitPlayMode();
         Core.BugReport.CrashSessionSentinel.MarkClosing();
         StopIpc();
         Window.PostRender -= OnMainPaperPostRender;

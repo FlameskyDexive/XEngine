@@ -423,8 +423,11 @@ public static class PlayerSettingsLoader
         try
         {
             if (!Application.IsEditor)
+            {
                 Application.TargetFrameRate = settings.TryGet("TargetFrameRate", out var frameRate)
                     ? Math.Max(0, frameRate!.IntValue) : 0;
+                Application.RunInBackground = !settings.TryGet("RunInBackground", out var runInBg) || runInBg!.BoolValue;
+            }
             var orientation = ScreenOrientation.AutoRotation;
             if (settings.TryGet("DefaultOrientation", out var orientationProperty))
             {

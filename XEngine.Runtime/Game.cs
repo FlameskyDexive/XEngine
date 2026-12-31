@@ -216,6 +216,7 @@ public abstract class Game
         // physics stepping) runs. The editor overrides this back to false in its own Initialize and
         // drives play/pause itself. Set before Window.Load -> Initialize so that override wins.
         Application.IsPlaying = true;
+        Application.ResetPlaySessionLifecycleState();
 
         // Player quality baseline (Full tier, 4096 shadow atlas). Without this a standalone
         // player leaves QualitySettings untouched and ShadowAtlas falls back to the device
@@ -322,14 +323,33 @@ public abstract class Game
             Resize(size.X, size.Y);
         };
 
+        Window.FocusChanged += (focused) =>
+        {
+            // Editor routes focus via EditorApplication (accounting for detached tool windows).
+            if (!Application.IsEditor)
+                Application.NotifyFocusChanged(focused);
+        };
+
+#if !XENGINE_MOBILE
+        Window.StateChanged += (state) =>
+        {
+            if (!Application.IsEditor)
+                Application.NotifyWindowMinimizedChanged(state == Silk.NET.Windowing.WindowState.Minimized);
+        };
+#endif
+
         Window.Closing += () =>
         {
+            if (!Application.IsEditor)
+                Application.NotifyQuitting();
+
             Closing();
 
             // Unload the current scene so OnDisable/OnDestroy can write preferences before auto-save.
             Scene.Unload();
             PlayerPrefs.SaveSilently();
 
+            Diagnostics.DesktopMemoryMonitor.Shutdown();
             AudioContext.Deinitialize();
             _profilerTelemetryPublisher?.Dispose();
             _profilerTelemetryPublisher = null;
@@ -601,6 +621,8 @@ public abstract class Game
 
         Application.IsPlaying = true;
         Application.IsHeadless = true;
+        Application.RunInBackground = true;
+        Application.ResetPlaySessionLifecycleState();
         ConfigureProfilerTelemetryFromCommandLine();
 
         // Registers built-in asset loaders (no GPU work happens until something resolves them).
@@ -683,9 +705,11 @@ public abstract class Game
             try { Console.CancelKeyPress -= cancelHandler; } catch { }
             if (options.StopOnError) Debug.OnLog -= StopOnError;
             InputInjector.Reset();
+            Application.NotifyQuitting();
             Closing();
             Scene.Unload();
             PlayerPrefs.SaveSilently();
+            Diagnostics.DesktopMemoryMonitor.Shutdown();
             _profilerTelemetryPublisher?.Dispose();
             _profilerTelemetryPublisher = null;
             Application.IsHeadless = false;
@@ -852,6 +876,9 @@ public abstract class Game
         // Deferred EngineObject.Destroy(): dispose queued objects at the true end of the frame,
         // after every update/late-update/gui pass could have queued more.
         EngineObject.FlushDestroyed();
+
+        // Low-frequency (1 Hz) zero-alloc desktop memory-pressure check.
+        Diagnostics.DesktopMemoryMonitor.Poll();
     }
 
     public virtual void Initialize() { }
@@ -1085,17 +1112,7 @@ public abstract class Game
 
     internal static Action? HeadlessExitRequested;
 
-    public static void Quit()
-    {
-        if (Application.IsHeadless && HeadlessExitRequested is { } requestExit)
-        {
-            requestExit();
-            return;
-        }
-        PlayerPrefs.SaveSilently();
-        Window.Stop();
-        Debug.Log("Is terminating...");
-    }
+    public static void Quit() => Application.Quit();
 }
 
 /// <summary>
