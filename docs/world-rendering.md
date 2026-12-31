@@ -380,6 +380,38 @@ The covered positions include the convex hull of the samples. A curved
 path can extend outside this hull. Include intermediate samples and allow
 clearance for the unsampled motion. Walls crossed by the path do not cull.
 
+For a large set of walls, call `VirtualGeometryOcclusion.Gather` into a
+reusable array once per camera. The returned count is the active prefix
+for the primary view and horizontal reflections. Supply the upright
+camera forward vector, the swept width and height tangents, and a margin
+covering translation and any finite receiver extending past the image.
+A vertical view keeps all walls. Gathering only shortens the potential
+blocker list. Each view still builds its own depth buffer.
+
+To generate physical backing for opaque, non-enterable shells, use
+`WorldOccluderBuilder.Fit` on the source positions and triangles. Cache
+the local cores per mesh. Call `AppendPanels` for each transform. The
+fit intersects horizontal sections of the surface, insets the resulting
+footprint and fits upright rectangles. This estimates an interior and
+can seal small openings. Only opt in assemblies intended to be closed.
+Inspect the resulting panels and render those same rectangles in all
+relevant depth, color and reflection passes as permanent two-sided,
+opaque geometry. Discard panels that would obstruct an opening.
+
+The batch equivalent runs before generating the cluster hierarchy.
+
+```powershell
+dotnet run --file Tools/bake_world_occluders.cs -- source.bytes shells.bin panels.bin
+```
+
+The input starts with `XVGOCIN1`, a little-endian int32 count and one
+record per opaque placement. Each record contains a zero-based mesh
+index (int32), translation (3 floats), unit rotation (4 floats in XYZW
+order) and scale (3 floats). The output starts with `XVGOCPL1`, an int32
+count and six floats per panel (start XZ, end XZ, bottom and top).
+The minimum local span defaults to seven mesh units. The optional fourth
+argument sets the span for meshes authored at another scale.
+
 For a moving mirror view use
 `BuildSweptReflection(eye, height, walls, eyes)` with the **unreflected**
 camera and samples. It folds both parts of the ray about the specified
@@ -389,9 +421,14 @@ For a horizontal mirror viewed from above, call `BuildReflection` on a separate
 occlusion buffer with the reflected eye and world-space plane height. Only use
 solid opaque panels. The buffer tests both legs of the ray and preserves gaps
 under raised walls. Its maximum distance limits the search for blockers.
-Objects beyond the last blocker can still appear in reflections. Use an
-additional margin for small distortions. Skip this optimization if strong
-surface distortion can move samples outside the guard band.
+Objects beyond the last blocker can still appear in reflections.
+
+For rippled water, rough reflections or UV offsets, use
+`BuildDistortedReflection(eye, height, walls, eyes, clipOffset: bias)`
+with the real camera and the reflection shader's clipping bias in world
+units. An offset sample can come from a ray whose original receiver
+was hidden. Only the part of each wall above the reflected clip plane
+occludes these samples. An empty path represents a fixed lens.
 
 For a finite horizontal reflector, create a `PlanarReflectionWindow` with its
 height and world X and Z limits. Optional `Through(eye, opening)` limits the
@@ -476,6 +513,7 @@ dotnet run --file Tools/validate_world_render.cs -- Vulkan
 dotnet run --file Tools/validate_world_render.cs -- WebGPU
 dotnet run --file Tools/validate_webgpu_compute.cs
 dotnet run --file Tools/validate_world_rendering.cs
+dotnet run --file Tools/validate_world_occluders.cs
 dotnet run --file Tools/validate_world_import.cs
 dotnet run --file Tools/validate_world_budget.cs
 dotnet run --file Tools/validate_world_streaming.cs

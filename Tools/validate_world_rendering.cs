@@ -21,6 +21,7 @@ CheckValidation();
 CheckFrameLifetime();
 CheckOcclusion();
 CheckSweptOcclusion();
+CheckWallGather();
 CheckReflection();
 CheckReflectionWindow();
 CheckViewEnvelope();
@@ -462,6 +463,28 @@ static void CheckReflection()
         field.BuildDistortedReflection(observer, 2, [raised], [], clipOffset: float.NaN);
         Check(!field.IsOccluded(visible, .1f), "Invalid clipping must retain the candidate.");
     }
+}
+
+static void CheckWallGather()
+{
+    VerticalOccluder[] walls = [
+        new(new(-20, 5), new(20, 5), 0, 1),    // both endpoints outside, segment visible
+        new(new(4, 10), new(6, 10), 0, 1),
+        new(new(8, 10), new(9, 10), 0, 1),      // appears at the top edge when tilted
+        new(new(-1, -10), new(1, -10), 0, 1)
+    ];
+    var scratch = new VerticalOccluder[walls.Length];
+    int count = VirtualGeometryOcclusion.Gather(walls, scratch, default, Float3.UnitZ, .5f, .6f, 0);
+    Check(count == 2 && scratch[0].StartXZ.X == -20, "Rejected a crossing or boundary wall.");
+    var tilted = new Float3(0,.6f,.8f);
+    Check(VirtualGeometryOcclusion.Gather(walls, scratch, default, tilted, .5f, .6f, 0) == 3,
+        "Pitch did not widen the horizontal wedge.");
+    Check(VirtualGeometryOcclusion.Gather(walls, scratch, default, Float3.UnitZ, .5f, .6f, 3) == 3,
+        "Translation was omitted from the wall margin.");
+    Check(VirtualGeometryOcclusion.Gather(walls, scratch, default, Float3.UnitY, .5f, .6f, 0) == 4,
+        "Straight-up view dropped panels.");
+    Check(VirtualGeometryOcclusion.Gather(walls, walls, default, -Float3.UnitZ, .5f, .6f, 0) == 1
+        && walls[0].StartXZ.Y == -10, "In-place reversed selection failed.");
 }
 
 static void CheckSweptOcclusion()

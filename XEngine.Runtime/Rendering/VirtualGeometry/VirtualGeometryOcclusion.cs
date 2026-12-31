@@ -40,6 +40,50 @@ public sealed class VirtualGeometryOcclusion
     private float _margin;
     private bool _valid;
 
+    /// <summary>
+    /// Gather potential blocking panels once for a world-upright view and
+    /// all its horizontal reflections. They share a horizontal wedge even
+    /// when their virtual eyes lie at different heights. Supply the swept
+    /// half-angle tangents and a bound on the camera's translation.
+    /// Returns the number of panels copied into the provided scratch span.
+    /// </summary>
+    public static int Gather(ReadOnlySpan<VerticalOccluder> walls, Span<VerticalOccluder> scratch,
+        in Float3 eye, in Float3 forward, float tanHalfWidth, float tanHalfHeight, float travel)
+    {
+        if (scratch.Length < walls.Length) throw new ArgumentException("Insufficient wall scratch.", nameof(scratch));
+        if (walls.Overlaps(scratch, out int offset) && offset > 0)
+            throw new ArgumentException("Scratch would overwrite unread walls.", nameof(scratch));
+        float horizontal = MathF.Sqrt(forward.X * forward.X + forward.Z * forward.Z);
+        float width = horizontal - MathF.Abs(forward.Y) * tanHalfHeight;
+        if (!(width > 1e-4f && tanHalfWidth > 0 && tanHalfHeight > 0 && travel >= 0) ||
+            !float.IsFinite(width + tanHalfWidth + travel))
+        {
+            walls.CopyTo(scratch);
+            return walls.Length;
+        }
+
+        // The least horizontal depth among the four corner rays occurs
+        // at the top or bottom edge of the image. Bound both signs before
+        // dropping Y. Drop a segment only if both endpoints are behind the
+        // camera or outside the same side plane.
+        float tx = tanHalfWidth / width;
+        float x = forward.X / horizontal, z = forward.Z / horizontal;
+        float lx = x * tx + z, lz = z * tx - x;
+        float rx = x * tx - z, rz = z * tx + x;
+        float limit = -(travel + .01f) * MathF.Sqrt(1f + tx * tx);
+        int count = 0;
+        foreach (ref readonly var wall in walls)
+        {
+            float ax = wall.StartXZ.X - eye.X, az = wall.StartXZ.Y - eye.Z;
+            float bx = wall.EndXZ.X - eye.X, bz = wall.EndXZ.Y - eye.Z;
+            if (ax*x + az*z < -travel-.01f && bx*x + bz*z < -travel-.01f) continue;
+            if (ax*lx + az*lz < limit && bx*lx + bz*lz < limit) continue;
+            if (ax*rx + az*rz < limit && bx*rx + bz*rz < limit) continue;
+            scratch[count++] = wall;
+        }
+        return count;
+    }
+
     private static Float2[] Directions()
     {
         var result = new Float2[Columns];
