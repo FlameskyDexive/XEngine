@@ -379,9 +379,9 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     {
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
                         var texture = objects[ReadU16(stream, ref pos)] as Resources.Texture2D;
-                        if (texture != null)
+                        if (texture?.GetLiveHandle() is { } handle)
                         {
-                            WritableTextures[name] = texture.Handle;
+                            WritableTextures[name] = handle;
                             Rendering.PropertyState.s_globalTextures[name] = texture;
                         }
                         else
@@ -543,9 +543,9 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     {
                         string cubeName = (string)objects[ReadU16(stream, ref pos)]!;
                         var cube = objects[ReadU16(stream, ref pos)] as Resources.Cubemap;
-                        if (cube != null)
+                        if (cube?.GetLiveHandle() is { } handle)
                         {
-                            WritableTextures[cubeName] = cube.Handle;
+                            WritableTextures[cubeName] = handle;
                             Rendering.PropertyState.s_globalTexturesCube[cubeName] = cube;
                         }
                         else
@@ -559,9 +559,9 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     {
                         string tex3DName = (string)objects[ReadU16(stream, ref pos)]!;
                         var tex3D = objects[ReadU16(stream, ref pos)] as Resources.Texture3D;
-                        if (tex3D != null && tex3D.IsValid())
+                        if (tex3D?.GetLiveHandle() is { } handle)
                         {
-                            WritableTextures[tex3DName] = tex3D.Handle;
+                            WritableTextures[tex3DName] = handle;
                             Rendering.PropertyState.s_globalTextures3D[tex3DName] = tex3D;
                         }
                         else
@@ -575,9 +575,9 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     {
                         string arrName = (string)objects[ReadU16(stream, ref pos)]!;
                         var arrTex = objects[ReadU16(stream, ref pos)] as Resources.Texture2DArray;
-                        if (arrTex != null && arrTex.IsValid())
+                        if (arrTex?.GetLiveHandle() is { } handle)
                         {
-                            WritableTextures[arrName] = arrTex.Handle;
+                            WritableTextures[arrName] = handle;
                             Rendering.PropertyState.s_globalTextures2DArray[arrName] = arrTex;
                         }
                         else

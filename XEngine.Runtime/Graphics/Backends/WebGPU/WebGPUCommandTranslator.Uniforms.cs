@@ -434,10 +434,10 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             foreach (KeyValuePair<string, AssetRef<Resources.Texture2D>> entry in properties._textures)
             {
                 Resources.Texture2D? texture = entry.Value.Res;
-                if (!texture.IsValid())
+                if (texture?.GetLiveHandle() is not { } handle)
                     continue;
 
-                WritableTextures[entry.Key] = texture.Handle;
+                WritableTextures[entry.Key] = handle;
                 _objectTextureNames.Add(entry.Key);
             }
         }
@@ -495,8 +495,9 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         {
             if (_materialTextures.TryGetValue(name, out GraphicsTexture materialTexture))
                 _textures[name] = materialTexture;
-            else if (PropertyState.s_globalTextures.TryGetValue(name, out Resources.Texture2D globalTexture) && globalTexture.IsValid())
-                _textures[name] = globalTexture.Handle;
+            else if (PropertyState.s_globalTextures.TryGetValue(name, out Resources.Texture2D globalTexture)
+                && globalTexture.GetLiveHandle() is { } handle)
+                _textures[name] = handle;
             else
                 _textures.Remove(name);
         }
@@ -599,30 +600,30 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         if (name == "_Lightmap" && textures.TryGetValue("_MainTex", out texture) && texture.Handle != 0)
             return true;
         if (PropertyState.s_globalTextures.TryGetValue(name, out Texture2D globalTexture)
-            && globalTexture.IsValid() && globalTexture.Handle.Handle != 0)
+            && globalTexture.GetLiveHandle() is { Handle: not 0 } globalTextureHandle)
         {
-            texture = globalTexture.Handle;
+            texture = globalTextureHandle;
             return true;
         }
 
         if (PropertyState.s_globalTexturesCube.TryGetValue(name, out Cubemap globalCube)
-            && globalCube.IsValid() && globalCube.Handle.Handle != 0)
+            && globalCube.GetLiveHandle() is { Handle: not 0 } globalCubeHandle)
         {
-            texture = globalCube.Handle;
+            texture = globalCubeHandle;
             return true;
         }
 
         if (PropertyState.s_globalTextures3D.TryGetValue(name, out Texture3D globalTex3D)
-            && globalTex3D.IsValid() && globalTex3D.Handle.Handle != 0)
+            && globalTex3D.GetLiveHandle() is { Handle: not 0 } globalTex3DHandle)
         {
-            texture = globalTex3D.Handle;
+            texture = globalTex3DHandle;
             return true;
         }
 
         if (PropertyState.s_globalTextures2DArray.TryGetValue(name, out Texture2DArray globalTexArr)
-            && globalTexArr.IsValid() && globalTexArr.Handle.Handle != 0)
+            && globalTexArr.GetLiveHandle() is { Handle: not 0 } globalTexArrHandle)
         {
-            texture = globalTexArr.Handle;
+            texture = globalTexArrHandle;
             return true;
         }
 
@@ -636,11 +637,12 @@ internal sealed unsafe partial class WebGPUCommandTranslator
 
     private GraphicsTexture GetOrCreateWhiteTextureFallback()
     {
-        if (_whiteTextureFallbackRef != null && !_whiteTextureFallbackRef.IsDisposed)
-            return _whiteTextureFallbackRef.Handle;
+        if (_whiteTextureFallbackRef?.GetLiveHandle() is { } live)
+            return live;
 
         _whiteTextureFallbackRef = Texture2D.LoadDefault(DefaultTexture.White);
-        return _whiteTextureFallbackRef.Handle;
+        return _whiteTextureFallbackRef.GetLiveHandle()
+            ?? throw new InvalidOperationException("The default white texture is unavailable.");
     }
 
     private void ReleaseTransientUniforms()

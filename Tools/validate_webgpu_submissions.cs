@@ -4,6 +4,7 @@
 #:property PublishAot=false
 
 // dotnet run --file Tools/validate_webgpu_submissions.cs
+// On Windows also run with -- --threaded to test pipelined presentation.
 // Requires a real native WebGPU device. Use immediate commands as a reference.
 using XEngine.Runtime;
 using XEngine.Runtime.Backends.WebGPU;
@@ -143,12 +144,99 @@ for (int i = 0; i < groups[0].Bindings.Length; ++i)
     inspected++;
 }
 Check(inspected == sampledLayout.Samplers.Length, "Missing reflected sampler");
+static void CheckThreadedSubmission(WebGPUGraphicsDevice device)
+{
+    Check(Graphics.HasDedicatedRenderThread, "No render worker");
+    Check(!Graphics.SupportsPresentationSurfaces && !Graphics.TryGetPrimaryPresentationSurface(out _),
+        "Wrapping the single-surface backend advertised multi-window support");
+    using var target = new RenderTexture(8, 8, true, [TextureImageFormat.Color4b]);
+    var texture = target.InternalTextures[0];
+    var worker = (RenderThreadGraphicsDevice)Graphics.Device!;
+    byte[] expected = new byte[8 * 8 * 4];
+    for (int i = 0; i < expected.Length; i += 4)
+    {
+        expected[i] = (byte)i;
+        expected[i + 3] = 255;
+    }
+
+    const string binding = "_QueuedPrepass";
+    using (var handle = new RTHandle("Threaded test prepass"))
+    {
+        var prepass = handle.Alloc(8, 8, true, [TextureImageFormat.Color4b]);
+        var input = prepass.InternalTextures[0];
+        using var bind = Graphics.GetCommandBuffer();
+        bind.SetGlobalTexture(binding, input);
+        Graphics.Submit(bind);
+        handle.Release();
+        Check(!input.IsDisposed, "Released an attachment before the retirement point");
+        Graphics.FlushDeferredDisposes();
+        Check(input.IsDisposed && PropertyState.s_globalTextures.TryGetValue(binding, out var bound)
+            && ReferenceEquals(input, bound), "Queued binding was not translated before retirement");
+
+        // Recording a binding does not give the owner an indefinite lease.
+        // If already disposed at playback it must clear the previous binding.
+        using var late = Graphics.GetCommandBuffer();
+        late.SetGlobalTexture(binding, texture);
+        late.SetGlobalTexture(binding, input);
+        Graphics.SubmitAndWait(late);
+        Check(!PropertyState.s_globalTextures.ContainsKey(binding), "Expired global texture was retained");
+        Console.WriteLine("PASS queued prepass retirement and stale binding removal");
+    }
+
+    for (int pass = 0; pass <= 1; ++pass)
+    {
+        Graphics.MaxQueuedFrames = pass;
+        for (int frame = 0; frame < 24; ++frame)
+        {
+            Graphics.BeginFrame();
+            using var cmd = Graphics.GetCommandBuffer("Test threaded WebGPU clear");
+            cmd.SetRenderTarget(target.frameBuffer);
+            cmd.SetViewport(0, 0, 8, 8);
+            cmd.ClearRenderTarget(ClearFlags.Color | ClearFlags.Depth,
+                (frame & 1) == 0 ? new Color(0, 1f, 0, 1) : new Color(0, 0, 1f, 1));
+            Graphics.Submit(cmd);
+            if (frame == 0)
+            {
+                ulong before = device.GetFenceValue();
+                var alias = Graphics.CreateFramebuffer([new() { Texture = texture.Handle }], 8, 8);
+                Check(alias.Handle != 0 && device.PendingCommands == 1, "Out-of-order framebuffer creation");
+                alias.Dispose();
+                bool failed = false;
+                try { Graphics.CreateFramebuffer([], 8, 8); }
+                catch (NotSupportedException) { failed = true; }
+                Check(failed, "Validation error did not return to the calling thread");
+                texture.SetData<byte>(expected.AsMemory(), 0, 0, 8, 8);
+                Check(device.GetFenceValue() == before, "Resource creation drained the GPU queue");
+                Check(device.PendingCommands == 0, "Texture write jumped ahead of a pending pass");
+                Check(expected.AsSpan().SequenceEqual(device.ReadTexture2D(device.Textures[texture.Handle.Handle], 0)),
+                    "Threaded upload or validation recovery failed");
+            }
+            Graphics.EndFrameAndWait();
+            Check(worker.HasQueuedFrame == (pass == 1), "Wrong frame queue depth");
+        }
+        worker.WaitIdle();
+        byte[] pixels = device.ReadTexture2D(device.Textures[texture.Handle.Handle], 0);
+        Check(pixels.Length == expected.Length, "Missing render target data");
+        for (int i = 0; i < pixels.Length; i += 4)
+            Check(pixels[i] == 0 && pixels[i+1] == 0 && pixels[i+2] == 255 && pixels[i+3] == 255,
+                $"Frame order changed at byte {i}: {Convert.ToHexString(pixels.AsSpan(i, 4))}");
+        Console.WriteLine($"PASS threaded WebGPU with {pass} queued frames, validation, texture order and final pixels");
+    }
+}
+
 GraphicsBackendSelection.Preferred = GraphicsBackend.WebGPU;
+Graphics.UseDedicatedRenderThread = args.Contains("--threaded");
 Graphics.Initialize(debug: true);
 try
 {
     var gpu = (WebGPUGraphicsDevice)Graphics.BackendDevice!;
     int version = gpu.ValidationVersion;
+    if (Graphics.UseDedicatedRenderThread)
+    {
+        CheckThreadedSubmission(gpu);
+        Check(version == gpu.ValidationVersion, "Threaded WebGPU validation error");
+        return;
+    }
     using (var a = new Texture2D(2, 2, false, TextureImageFormat.Color4b))
     using (var b = new Texture2D(2, 2, false, TextureImageFormat.Color4b))
     {

@@ -483,7 +483,7 @@ public static class Window
     public static void Start()
     {
         PresentCount = 0;
-        // D3D12, Vulkan and macOS Metal can translate and submit on a render thread so the main
+        // D3D11/12, Vulkan, macOS Metal and Windows WebGPU can submit on a render thread so the main
         // thread only encodes byte-stream command buffers. Must be decided before the window's
         // Load event runs Graphics.Initialize (which creates the device). --render-thread=off
         // restores the historical synchronous path for A/B measurement and bisecting.

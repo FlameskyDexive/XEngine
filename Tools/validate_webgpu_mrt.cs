@@ -3,7 +3,7 @@
 #:property AssemblyName=XEngine.Runtime.Test
 #:property PublishAot=false
 
-// dotnet run --file Tools/validate_webgpu_mrt.cs
+// dotnet run --file Tools/validate_webgpu_mrt.cs [-- --threaded]
 // Requires a native WebGPU device. Exercise mixed render targets and both temporal passes.
 using System.Runtime.InteropServices;
 using XEngine.Runtime;
@@ -25,9 +25,12 @@ Debug.OnLog += (message, _, severity) =>
     }
 };
 GraphicsBackendSelection.Preferred = GraphicsBackend.WebGPU;
+Graphics.UseDedicatedRenderThread = args.Contains("--threaded");
 Graphics.Initialize(debug: true);
 try
 {
+    if (Graphics.UseDedicatedRenderThread != Graphics.HasDedicatedRenderThread)
+        throw new InvalidOperationException("Requested WebGPU submit mode is unavailable.");
     var gpu = (WebGPUGraphicsDevice)Graphics.BackendDevice!;
     VerifyFlatVaryings(gpu);
     VerifyMixedAttachments(gpu);
@@ -58,7 +61,11 @@ finally
 }
 
 static byte[] Read(WebGPUGraphicsDevice gpu, Texture2D texture)
-    => gpu.ReadTexture2D(gpu.Textures[texture.Handle.Handle], 0);
+{
+    // Diagnostics below read the native resource table directly.
+    if (Graphics.Device is RenderThreadGraphicsDevice worker) worker.DrainSubmittedCommands();
+    return gpu.ReadTexture2D(gpu.Textures[texture.Handle.Handle], 0);
+}
 
 static void VerifyFlatVaryings(WebGPUGraphicsDevice gpu)
 {

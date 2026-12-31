@@ -39,7 +39,7 @@ public static unsafe class Graphics
 
     /// <summary>
     /// Opt-in for the backend-neutral render thread (P7 stage A). Enabled by the windowed host
-    /// (<see cref="Window.Start"/>) for D3D12, Vulkan and macOS Metal; left off for tests, headless tools and
+    /// (<see cref="Window.Start"/>) for Windows WebGPU, D3D11/12, Vulkan and macOS Metal; left off for tests, headless tools and
     /// mobile hosts so they keep the historical synchronous submit. Must be set before the first
     /// <see cref="EnsureDevice"/> call — after the device exists it has no effect.
     /// </summary>
@@ -145,7 +145,7 @@ public static unsafe class Graphics
     }
 
     /// <summary>Whether the active backend exposes the opt-in multi-surface lifecycle.</summary>
-    public static bool SupportsPresentationSurfaces => Device is IPresentationSurfaceLifecycle;
+    public static bool SupportsPresentationSurfaces => BackendDevice is IPresentationSurfaceLifecycle;
 
     /// <summary>Gets the surface supplied when the active device was initialized, when it has one.</summary>
     public static bool TryGetPrimaryPresentationSurface(out PresentationSurfaceId surface)
@@ -266,7 +266,18 @@ public static unsafe class Graphics
     }
 
     /// <summary>Enqueue a CB for the render thread to execute. Fire-and-forget.</summary>
-    public static void Submit(CommandBuffer cmd)
+    public static void Submit(CommandBuffer cmd) => SubmitCore(cmd, wait: false);
+
+    /// <summary>Enqueue a command buffer and wait for completion. Use for read-backs,
+    /// shader compilation and other operations requiring a device fence.</summary>
+    public static void SubmitAndWait(CommandBuffer cmd) => SubmitCore(cmd, wait: true);
+
+    // WebGPU validates attachments and copies writeTexture sources on the CPU.
+    // Wait for translation (including errors), without draining the device queue.
+    internal static void SubmitResourceCommand(CommandBuffer cmd) =>
+        SubmitCore(cmd, wait: true, resource: true);
+
+    private static void SubmitCore(CommandBuffer cmd, bool wait, bool resource = false)
     {
         if (cmd == null) return;
         if (cmd._inPool)
@@ -293,52 +304,15 @@ public static unsafe class Graphics
             cmd.CaptureSubmissionState();
         RenderStats.RecordCommandBufferSubmission(cmd.Name);
         CommandBufferPool.ReleaseOwner(cmd);
-        Device!.Execute(cmd, wait: false);
-    }
-
-    /// <summary>Enqueue and block until the render thread has finished the CB.
-    /// Use for read-backs, shader compile error propagation, and FBO completeness
-    /// checks. Render-thread exceptions rethrow on the caller's thread.</summary>
-    public static void SubmitAndWait(CommandBuffer cmd)
-    {
-        if (cmd == null) return;
-        if (cmd._inPool)
-            throw new InvalidOperationException("CommandBuffer has already been submitted (it's in the pool).");
-        cmd._fdScopeKind = FrameDebugger.CurrentSubmitScope;
-        if (FrameDebugger.IsCapturing)
+        if (resource && Device!.Backend == GraphicsBackend.WebGPU)
         {
-            if (!string.IsNullOrEmpty(cmd.Name))
-                cmd.EndSample();
-            cmd.CaptureSubmissionState();
-            FrameDebugger.Ingest(cmd);
-        }
-        else if (!string.IsNullOrEmpty(cmd.Name))
-            cmd.EndSample();
-        // No graphics device: nothing executes, so don't block waiting on a render thread. Any
-        // read-back this would have filled keeps its default (zeroed) contents.
-        if (IsHeadless || IsDeviceLost)
-        {
-            cmd._ownerReleased = true;
-            CommandBufferPool.Return(cmd);
+            if (Device is RenderThreadGraphicsDevice threaded)
+                threaded.ExecuteResourceCommand(cmd);
+            else
+                Device.Execute(cmd, wait: false);
             return;
         }
-        if (!FrameDebugger.IsCapturing)
-            cmd.CaptureSubmissionState();
-        RenderStats.RecordCommandBufferSubmission(cmd.Name);
-        CommandBufferPool.ReleaseOwner(cmd);
-        Device!.Execute(cmd, wait: true);
-    }
-
-    // Resource creation can require synchronous CPU validation without a GPU
-    // fence. The inline WebGPU translator validates attachments immediately,
-    // and writeTexture copies its source into the ordered device queue before
-    // returning. Keep the existing completion point on threaded backends.
-    internal static void SubmitResourceCommand(CommandBuffer cmd)
-    {
-        if (Device is { Backend: GraphicsBackend.WebGPU } and not RenderThreadGraphicsDevice)
-            Submit(cmd);
-        else
-            SubmitAndWait(cmd);
+        Device!.Execute(cmd, wait);
     }
 
     internal static void BeginFrame()
@@ -545,6 +519,10 @@ public static unsafe class Graphics
     {
         if (!UseDedicatedRenderThread)
             return false;
+        // Native WebGPU has a single window. Its acquire, encoder and
+        // presentation are serialized by the same worker as scene submits.
+        if (OperatingSystem.IsWindows() && device.Backend == GraphicsBackend.WebGPU)
+            return true;
         if (device is not IPresentationSurfaceLifecycle)
             return false;
         return device.Backend is GraphicsBackend.Direct3D12 or GraphicsBackend.Direct3D11 or GraphicsBackend.Vulkan
@@ -640,25 +618,28 @@ public static unsafe class Graphics
 
     // Resources replaced mid-frame (e.g. an instance buffer that grows) can't be
     // disposed immediately because earlier encoded CBs still reference the old
-    // handle. DeferDispose queues them FlushDeferredDisposes runs once per frame
-    // after all CBs have executed.
+    // handle. FlushDeferredDisposes runs after the last submit of the frame.
+    // Both lists exchange roles, so lock a stable object even on the finalizer thread.
+    private static readonly object s_disposeGate = new();
+    private static bool s_draining;
     private static System.Collections.Generic.List<System.IDisposable> s_deferredDisposes = new();
     private static System.Collections.Generic.List<System.IDisposable> s_flushingDisposes = new();
 
     public static void DeferDispose(System.IDisposable resource)
     {
         if (resource == null) return;
-        lock (s_deferredDisposes)
+        lock (s_disposeGate)
             s_deferredDisposes.Add(resource);
     }
 
     public static void FlushDeferredDisposes()
     {
         System.Collections.Generic.List<System.IDisposable> batch;
-        lock (s_deferredDisposes)
+        lock (s_disposeGate)
         {
-            if (s_deferredDisposes.Count == 0)
+            if (s_draining || s_deferredDisposes.Count == 0)
                 return;
+            s_draining = true;
             batch = s_deferredDisposes;
             s_deferredDisposes = s_flushingDisposes;
             s_flushingDisposes = batch;
@@ -669,8 +650,17 @@ public static unsafe class Graphics
         // abort the frame or shutdown drain.
         try
         {
+            // A draw can still be translating a global texture binding from
+            // a replaced attachment. FIFO ordering of native deletes alone
+            // cannot prevent a read of an already disposed managed owner.
+            var worker = Device as RenderThreadGraphicsDevice;
             for (int i = 0; i < batch.Count; i++)
             {
+                if (worker != null && batch[i] is Resources.RenderTexture or Resources.Texture)
+                {
+                    worker.DrainSubmittedCommands();
+                    worker = null;
+                }
                 try { batch[i].Dispose(); }
                 catch { /* Best-effort retirement on drain; never abort remaining disposes. */ }
             }
@@ -678,6 +668,8 @@ public static unsafe class Graphics
         finally
         {
             batch.Clear();
+            lock (s_disposeGate)
+                s_draining = false;
         }
     }
 
