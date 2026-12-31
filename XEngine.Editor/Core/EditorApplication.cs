@@ -162,6 +162,7 @@ public partial class EditorApplication : Game
 
     // Play mode state
     private Echo.EchoObject? _savedEditorScene;
+    private EditorSceneManager.MultiSceneMemorySnapshot? _savedEditorMultiScene;
     private Runtime.Resources.SceneLoadOperation? _playLoad;
     private bool _isUnloadingPlayScene;
     private readonly EditorPlayViewState _playViewState = new();
@@ -2514,6 +2515,7 @@ public partial class EditorApplication : Game
 
         // 2. Play-mode leftovers (normally empty outside play mode; cleared defensively).
         _savedEditorScene = null;
+        _savedEditorMultiScene = null;
         _savedEditorTime = null;
         MenuRegistry.Clear();
 
@@ -2717,9 +2719,9 @@ public partial class EditorApplication : Game
         switch (token.Kind)
         {
             case SelKind.GameObject:
-                return Runtime.Resources.Scene.Current?.FindObjectByIdentifier<GameObject>(token.Id);
+                return Undo.FindGO(token.Id);
             case SelKind.Component:
-                return Runtime.Resources.Scene.Current?.FindObjectByIdentifier<GameObject>(token.Id)?.GetComponentByIdentifier(token.CompId);
+                return Undo.FindGO(token.Id)?.GetComponentByIdentifier(token.CompId);
             case SelKind.Asset:
                 return Runtime.AssetDatabase.Get(token.Id);
             case SelKind.Content:
@@ -2776,6 +2778,16 @@ public partial class EditorApplication : Game
     {
         try
         {
+            // Check for multi-scene restart sidecar first (written by SaveSceneForRestart when >1 scene slots are open).
+            string multiScenePath = path + ".multiscene";
+            if (Project.Current != null
+                && TryReadRestartSceneIdentity(path, Project.Current, out _, out _)
+                && File.Exists(multiScenePath))
+            {
+                if (TryRestoreAutoSavedMultiScene(multiScenePath, path))
+                    return;
+            }
+
             string text = System.IO.File.ReadAllText(path);
             var echo = Echo.EchoObject.ReadFromString(text);
             var ctx = Importers.ImportHelper.CreateTrackingContext();
@@ -2823,6 +2835,59 @@ public partial class EditorApplication : Game
         {
             Runtime.Debug.LogError($"Failed to restore auto-saved scene: {ex.Message}");
             EditorSceneManager.EnsureSceneLoaded();
+        }
+    }
+
+    private static bool TryRestoreAutoSavedMultiScene(string multiScenePath, string primaryAutoSavePath)
+    {
+        try
+        {
+            Echo.EchoObject? root = Echo.EchoObject.ReadFromString(File.ReadAllText(multiScenePath));
+            if (root == null || !root.TryGet("entries", out var entriesTag) || entriesTag.TagType != Echo.EchoType.List)
+                return false;
+
+            var snap = new EditorSceneManager.MultiSceneMemorySnapshot
+            {
+                ActiveIndex = root.TryGet("activeIndex", out var ai) ? ai.IntValue : 0,
+            };
+            foreach (var item in entriesTag.List)
+            {
+                if (item.TagType != Echo.EchoType.Compound) continue;
+                string? relPath = item.TryGet("path", out var p) && !string.IsNullOrEmpty(p.StringValue) ? p.StringValue : null;
+                string displayName = item.TryGet("displayName", out var dn) ? dn.StringValue ?? "Untitled Scene" : "Untitled Scene";
+                bool isLoaded = item.TryGet("isLoaded", out var il) && il.BoolValue;
+                bool isDirty = item.TryGet("isDirty", out var idt) && idt.BoolValue;
+                Guid guid = item.TryGet("guid", out var g) && Guid.TryParse(g.StringValue, out var parsed) ? parsed : Guid.Empty;
+                Echo.EchoObject? sceneData = item.TryGet("scene", out var sc) ? sc : null;
+                snap.Entries.Add(new EditorSceneManager.MultiSceneMemorySnapshot.Entry
+                {
+                    SerializedScene = sceneData,
+                    Path = relPath,
+                    DisplayName = displayName,
+                    IsLoaded = isLoaded && sceneData != null,
+                    IsDirty = isDirty,
+                    AssetGuid = guid,
+                });
+            }
+
+            if (!EditorSceneManager.RestoreMemorySnapshot(snap))
+                return false;
+
+            try
+            {
+                File.Delete(multiScenePath);
+                if (File.Exists(primaryAutoSavePath)) File.Delete(primaryAutoSavePath);
+                if (File.Exists(primaryAutoSavePath + ".meta")) File.Delete(primaryAutoSavePath + ".meta");
+            }
+            catch { }
+
+            Runtime.Debug.Log($"Restored auto-saved multi-scene layout ({snap.Entries.Count} scenes).");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Runtime.Debug.LogWarning($"Failed to restore multi-scene autosave: {ex.Message}");
+            return false;
         }
     }
 
@@ -3250,11 +3315,16 @@ public partial class EditorApplication : Game
         // Save active tab (to restore on stop)
         _playViewState.Capture(_workspace, typeof(GameViewPanel));
 
-        // Serialize the current editor scene
+        // Serialize all open editor scenes (including unloaded stubs, dirty flags, and ActiveScene index)
         StopAnimationAuthoringForPlayTransition();
-        _savedEditorScene = Echo.Serializer.Serialize(scene);
+        _savedEditorMultiScene = EditorSceneManager.CaptureMemorySnapshot();
+        int activeSnapIndex = _savedEditorMultiScene.ActiveIndex;
+        _savedEditorScene = activeSnapIndex >= 0 && activeSnapIndex < _savedEditorMultiScene.Entries.Count
+            ? _savedEditorMultiScene.Entries[activeSnapIndex].SerializedScene
+            : Echo.Serializer.Serialize(scene);
         if (_savedEditorScene == null)
         {
+            _savedEditorMultiScene = null;
             _bundleSimulation?.Dispose();
             _bundleSimulation = null;
             Runtime.Debug.LogError("Failed to serialize scene for play mode.");
@@ -3302,6 +3372,10 @@ public partial class EditorApplication : Game
         _playViewState.ApplyForGameViews(_workspace, GameViewPanel.CaptureRequested || _agentPlay);
         EditorAudio.Apply();
 
+        // Instantiate any additional open loaded scenes additively once the primary play scene activates.
+        var multiSnap = _savedEditorMultiScene;
+        int primaryEntryIdx = activeSnapIndex;
+
         var operation = _playLoad = _bundleSimulation != null
             ? Runtime.Resources.Scene.LoadSceneAsync(playSceneGuid)
             : Runtime.Resources.SceneLoadOperation.Start(playSceneGuid, _savedEditorScene);
@@ -3317,6 +3391,26 @@ public partial class EditorApplication : Game
                 Runtime.Debug.LogError($"Failed to load play scene: {result.Error}");
                 ExitPlayMode();
                 return;
+            }
+            if (_bundleSimulation == null && multiSnap != null)
+            {
+                Runtime.Resources.Scene? playActiveScene = Runtime.Resources.Scene.Current;
+                for (int i = 0; i < multiSnap.Entries.Count; i++)
+                {
+                    if (i == primaryEntryIdx) continue;
+                    var entry = multiSnap.Entries[i];
+                    if (!entry.IsLoaded || entry.SerializedScene == null) continue;
+                    var ctx = Importers.ImportHelper.CreateTrackingContext();
+                    var addScene = Echo.Serializer.Deserialize<Runtime.Resources.Scene>(entry.SerializedScene, ctx);
+                    if (addScene == null) continue;
+                    addScene.Name = entry.DisplayName;
+                    if (!string.IsNullOrEmpty(entry.Path)) addScene.Path = entry.Path;
+                    if (entry.AssetGuid != Guid.Empty) addScene.AssetID = entry.AssetGuid;
+                    EditorAssetBackend.Instance?.PrepareSceneAnimationAssets(addScene);
+                    Runtime.SceneManagement.SceneManager.LoadScene(addScene, Runtime.SceneManagement.LoadSceneMode.Additive);
+                }
+                if (playActiveScene != null && !playActiveScene.IsDisposed)
+                    Runtime.SceneManagement.SceneManager.SetActiveScene(playActiveScene);
             }
             ResetFixedTimeAccumulator();
             ResetDeltaClock();
@@ -3360,17 +3454,26 @@ public partial class EditorApplication : Game
         try { EditorRegistries.GetSettings<GraphicsSettings>().Apply(); } catch { }
         try { EditorRegistries.GetSettings<PlayerSettings>().Apply(); } catch { }
 
-        // Restore the editor scene WITHOUT lifecycle callbacks
+        // Restore the full editor scene layout (including additive scenes, unloaded stubs, dirty flags & ActiveScene)
         _bundleSimulation?.Dispose();
         _bundleSimulation = null;
         try { EditorRegistries.GetSettings<GraphicsSettings>().Apply(); } catch { }
-        if (_savedEditorScene != null)
+        if (_savedEditorMultiScene != null)
+        {
+            EditorSceneManager.RestoreMemorySnapshot(_savedEditorMultiScene);
+            Undo.Clear();
+            _savedEditorMultiScene = null;
+            _savedEditorScene = null;
+        }
+        else if (_savedEditorScene != null)
         {
             var ctx = Importers.ImportHelper.CreateTrackingContext();
             var restoredScene = Echo.Serializer.Deserialize<Runtime.Resources.Scene>(_savedEditorScene, ctx);
             if (restoredScene != null)
+            {
                 EditorAssetBackend.Instance?.PrepareSceneAnimationAssets(restoredScene);
                 Runtime.Resources.Scene.Load(restoredScene);
+            }
             Undo.Clear();
             _savedEditorScene = null;
         }
@@ -3633,13 +3736,37 @@ public partial class EditorApplication : Game
         {
             var scene = Runtime.Resources.Scene.Current;
             if (scene == null) return;
-            foreach (var go in scene.AllObjects)
+            GameObject? found = null;
+            int loadedCount = Runtime.SceneManagement.SceneManager.SceneCount;
+            for (int si = 0; si < loadedCount && found == null; si++)
             {
-                if (go.Name != Program.SelectObjectName) continue;
+                var candidateScene = Runtime.SceneManagement.SceneManager.GetSceneAt(si);
+                if (candidateScene.IsDisposed) continue;
+                foreach (var go in candidateScene.AllObjects)
+                {
+                    if (go.Name == Program.SelectObjectName)
+                    {
+                        found = go;
+                        break;
+                    }
+                }
+            }
+            if (found == null)
+            {
+                foreach (var go in scene.AllObjects)
+                {
+                    if (go.Name == Program.SelectObjectName)
+                    {
+                        found = go;
+                        break;
+                    }
+                }
+            }
+            if (found != null)
+            {
                 _startupSelectionApplied = true;
-                Selection.Select(go);
+                Selection.Select(found);
                 InvalidateSurface(EditorSurfaceDirtyReason.Selection);
-                return;
             }
             return;
         }

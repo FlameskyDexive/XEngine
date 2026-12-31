@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using XEngine.Editor.Core;
 using XEngine.Editor.Projects;
 using XEngine.OrigamiUI;
@@ -16,8 +18,20 @@ internal static class SceneFileCommands
 
     internal static void New() => RequestSwitch(EditorSceneManager.NewScene);
 
+    internal static void NewAdditive()
+    {
+        if (!CanSwitch) return;
+        EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Additive);
+    }
+
     internal static void Open(string path)
-        => RequestSwitch(() => EditorSceneManager.OpenScene(path));
+        => RequestSwitch(() => EditorSceneManager.OpenScene(path, OpenSceneMode.Single));
+
+    internal static void OpenAdditive(string path)
+    {
+        if (!CanSwitch) return;
+        EditorSceneManager.OpenScene(path, OpenSceneMode.Additive);
+    }
 
     internal static void ChooseScene()
     {
@@ -39,7 +53,8 @@ internal static class SceneFileCommands
     {
         if (!CanSwitch) return null;
         Undo.CommitNumericEdits();
-        if (!EditorSceneManager.IsDirty || Scene.Current == null)
+        var dirtySlots = EditorSceneManager.GetDirtySceneSlots();
+        if (dirtySlots.Count == 0 || Scene.Current == null)
         {
             switchScene();
             return null;
@@ -51,13 +66,27 @@ internal static class SceneFileCommands
         bool StillCurrent() => CanSwitch && ReferenceEquals(project, Project.Current)
             && ReferenceEquals(scene, Scene.Current) && version == EditorSceneManager.ChangeVersion;
 
-        var message = Loc.Get("dialog.unsaved_scene_body", new { name = scene.Name });
+        string message;
+        if (dirtySlots.Count == 1)
+        {
+            message = Loc.Get("dialog.unsaved_scene_body", new { name = dirtySlots[0].DisplayName });
+        }
+        else
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("The following scenes have unsaved changes:");
+            for (int i = 0; i < dirtySlots.Count; i++)
+                sb.Append("  - ").AppendLine(dirtySlots[i].DisplayName);
+            message = sb.ToString().TrimEnd();
+        }
+
         var dialog = Modal.Custom(Loc.Get("dialog.unsaved_scene"),
-            paper => Origami.Label(paper, "scene_changes", message).Show(), 450);
-        dialog.Button(Loc.Get("menu.file.save_scene"), () =>
+            paper => Origami.Label(paper, "scene_changes", message).Show(), 460);
+        dialog.Button(dirtySlots.Count > 1 ? "Save All" : Loc.Get("menu.file.save_scene"), () =>
         {
             Modal.Remove(dialog);
-            if (StillCurrent()) Save(false, switchScene);
+            if (!StillCurrent()) return;
+            SaveDirtyScenesThen(dirtySlots, switchScene);
         }, OrigamiVariant.Primary);
         dialog.Button(Loc.Get("dialog.discard_scene"), () =>
         {
@@ -68,33 +97,75 @@ internal static class SceneFileCommands
         return dialog;
     }
 
-    internal static void Save(bool saveAs = false, Action? afterSave = null)
+    private static void SaveDirtyScenesThen(List<EditorSceneSlot> dirtySlots, Action afterSave)
     {
-        if (Project.Current is not { } project || Scene.Current is not { } scene || Application.IsPlaying) return;
+        // Save all dirty scenes with paths immediately; prompt Save As for the first untitled one if any.
+        for (int i = 0; i < dirtySlots.Count; i++)
+        {
+            EditorSceneSlot slot = dirtySlots[i];
+            if (slot.Scene == null || slot.Scene.IsDisposed || !slot.IsDirty) continue;
+            if (!string.IsNullOrEmpty(slot.Path))
+            {
+                if (!EditorSceneManager.SaveScene(slot.Scene, slot.Path))
+                    return;
+            }
+            else
+            {
+                SaveScene(slot.Scene, saveAs: true, afterSave: () => SaveDirtyScenesThen(dirtySlots, afterSave));
+                return;
+            }
+        }
+        if (!EditorSceneManager.IsDirty)
+            afterSave();
+    }
+
+    internal static void Save(bool saveAs = false, Action? afterSave = null)
+        => SaveScene(Scene.Current, saveAs, afterSave);
+
+    internal static void SaveAll()
+    {
+        if (Project.Current == null || Application.IsPlaying) return;
+        if (PrefabEditingMode.IsEditing)
+        {
+            PrefabEditingMode.Save();
+            return;
+        }
+        var dirtySlots = EditorSceneManager.GetDirtySceneSlots();
+        if (dirtySlots.Count == 0)
+        {
+            Save();
+            return;
+        }
+        SaveDirtyScenesThen(dirtySlots, static () => { });
+    }
+
+    internal static void SaveScene(Scene? targetScene, bool saveAs = false, Action? afterSave = null)
+    {
+        if (Project.Current is not { } project || targetScene is not { IsDisposed: false } scene || Application.IsPlaying) return;
         if (PrefabEditingMode.IsEditing)
         {
             if (!saveAs) PrefabEditingMode.Save();
             return;
         }
-        bool StillCurrent() => CanSwitch && ReferenceEquals(project, Project.Current) && ReferenceEquals(scene, Scene.Current);
-        void Complete(bool saved)
-        {
-            if (saved && StillCurrent() && !EditorSceneManager.IsDirty) afterSave?.Invoke();
-        }
 
-        if (!saveAs && EditorSceneManager.CurrentScenePath != null)
+        EditorSceneSlot? slot = EditorSceneManager.FindSlot(scene);
+        string? existingPath = slot?.Path ?? (ReferenceEquals(scene, Scene.Current) ? EditorSceneManager.CurrentScenePath : null);
+        bool StillValid() => CanSwitch && ReferenceEquals(project, Project.Current) && !scene.IsDisposed;
+
+        if (!saveAs && !string.IsNullOrEmpty(existingPath))
         {
-            Complete(EditorSceneManager.Save());
+            if (EditorSceneManager.SaveScene(scene, existingPath) && StillValid())
+                afterSave?.Invoke();
             return;
         }
 
         EditorApplication.OpenFileDialog(FileDialogMode.Save, path =>
         {
-            if (!StillCurrent() || !TryScenePath(project, path, out var relative)) return;
+            if (!StillValid() || !TryScenePath(project, path, out var relative)) return;
             if (!relative.EndsWith(".scene", StringComparison.OrdinalIgnoreCase)) relative += ".scene";
-            if (!EditorSceneManager.SaveAs(relative)) return;
+            if (!EditorSceneManager.SaveScene(scene, relative)) return;
             Toasts.Success(Loc.Get("save.saved"), Loc.Get("save.scene", new { name = scene.Name }));
-            Complete(true);
+            afterSave?.Invoke();
         }, project.AssetsPath, ["*.scene"], [Loc.Get("editor.filter_scene")]);
     }
 

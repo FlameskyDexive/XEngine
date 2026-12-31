@@ -38,7 +38,7 @@ public static partial class EditorRuntimeTools
     // ================================================================
 
     [McpServerTool(Name = "runtime_scene_query", UseStructuredContent = true, ReadOnly = true)]
-    [Description("List objects of the open scene in hierarchy order with path, identifier and component types. Filters combine. Includes unsaved changes.")]
+    [Description("List objects of the open scene(s) in hierarchy order with path, identifier and component types. Filters combine. Includes unsaved changes.")]
     public static Task<SceneQueryResult> SceneQuery(
         MainThreadDispatcher dispatcher,
         [Description("Only objects whose name contains this text.")] string? name = null,
@@ -48,12 +48,14 @@ public static partial class EditorRuntimeTools
         [Description("Levels to descend, 0 = only the top level. Omit for all.")] int? depth = null,
         [Description("Skip objects that are disabled or have a disabled parent.")] bool activeOnly = false,
         [Description("Matches to skip, for paging.")] int offset = 0,
-        [Description("Max objects to return, 1-2000.")] int limit = 200)
+        [Description("Max objects to return, 1-2000.")] int limit = 200,
+        [Description("Optional loaded scene name or path to restrict query to. Omit to query all loaded scenes.")] string? scene = null)
         => OnMainThread(dispatcher, () =>
         {
-            Scene scene = SceneLocator.RequireScene();
+            Scene? filterScene = string.IsNullOrWhiteSpace(scene) ? null : SceneLocator.RequireScene(scene);
+            Scene displayScene = filterScene ?? SceneLocator.RequireScene();
             GameObject? root = string.IsNullOrEmpty(parent) ? null : SceneLocator.Find(parent);
-            List<GameObject> matches = [.. SceneLocator.Walk(root)
+            List<GameObject> matches = [.. SceneLocator.Walk(root, 0, filterScene)
                 .Where(item => depth == null || item.Depth <= depth)
                 .Select(item => item.Object)
                 .Where(go => EditorUtils.MatchesSearch(go.Name, name)
@@ -66,7 +68,8 @@ public static partial class EditorRuntimeTools
                 [.. go.GetComponents().Select(c => c.GetType().Name)]))];
             return new SceneQueryResult
             {
-                Scene = scene.Name, ScenePath = EditorSceneManager.CurrentScenePath, IsDirty = EditorSceneManager.IsDirty,
+                Scene = displayScene.Name, ScenePath = EditorSceneManager.FindSlot(displayScene)?.Path ?? EditorSceneManager.CurrentScenePath,
+                IsDirty = EditorSceneManager.IsSceneDirty(displayScene),
                 Total = matches.Count, Truncated = offset + page.Length < matches.Count, Objects = page,
             };
         });
@@ -393,33 +396,45 @@ public static partial class EditorRuntimeTools
     [Description("Save the open scene or switch scenes. open and new refuse to drop unsaved changes unless discard is true. While a prefab is being edited, save writes that prefab.")]
     public static Task<SceneFileResult> SceneFile(
         MainThreadDispatcher dispatcher,
-        [Description("info | save | save_as | open | new")] string action = "info",
-        [Description("Scene path below Assets for open and save_as, for example Scenes/Main.scene.")] string? path = null,
+        [Description("info | list_scenes | save | save_all | save_as | open | open_additive | open_unloaded | unload | remove | set_active | move_object | new | new_additive")] string action = "info",
+        [Description("Scene path below Assets (for open/open_additive/open_unloaded/save_as) or target scene name/path (for unload/remove/set_active/move_object).")] string? path = null,
         [Description("Drop unsaved changes when switching scenes.")] bool discard = false,
-        [Description("Allow save_as to replace another existing scene.")] bool overwrite = false)
+        [Description("Allow save_as to replace another existing scene.")] bool overwrite = false,
+        [Description("Object to move when action=move_object. " + TargetHelp)] string? target = null)
         => OnMainThread(dispatcher, () =>
         {
-            if (action != "info")
+            if (action is not ("info" or "list_scenes"))
             {
                 Project project = Project.Current ?? throw new SceneToolException("No project is open.");
                 if (Application.IsPlaying) throw new SceneToolException("Exit Play Mode first.");
                 if (Undo.IsContinuous) throw new SceneToolException("The user is dragging an object in the Scene view. Try again when the drag ends.");
-                if (action is "open" or "new" or "save_as" && PrefabEditingMode.IsEditing)
+                if (action is "open" or "open_additive" or "open_unloaded" or "new" or "new_additive" or "save_as" && PrefabEditingMode.IsEditing)
                     throw new SceneToolException($"The prefab '{PrefabEditingMode.EditingPrefabPath}' is being edited. Leave prefab editing first.");
                 Undo.CommitNumericEdits();
                 Undo.IncrementGroup();
                 if (action is "open" or "new" && EditorSceneManager.IsDirty && !discard)
                     throw new SceneToolException($"'{SceneLocator.RequireScene().Name}' has unsaved changes. Save it first or pass discard.");
-                RunSceneFileAction(project, action, path, overwrite);
+                RunSceneFileAction(project, action, path, overwrite, target);
             }
             return CurrentFile();
         });
 
-    private static SceneFileResult CurrentFile() => new()
+    private static SceneFileResult CurrentFile()
     {
-        Scene = Scene.Current?.Name, Path = EditorSceneManager.CurrentScenePath, IsDirty = EditorSceneManager.IsDirty,
-        IsPlaying = Application.IsPlaying, EditingPrefab = PrefabEditingMode.EditingPrefabPath,
-    };
+        var openSlots = EditorSceneManager.OpenScenes;
+        var list = new List<OpenSceneInfo>(openSlots.Count);
+        for (int i = 0; i < openSlots.Count; i++)
+        {
+            EditorSceneSlot s = openSlots[i];
+            list.Add(new OpenSceneInfo(s.DisplayName, s.Path, s.IsLoaded, s.IsActive, s.IsDirty));
+        }
+        return new SceneFileResult
+        {
+            Scene = Scene.Current?.Name, Path = EditorSceneManager.CurrentScenePath, IsDirty = EditorSceneManager.IsDirty,
+            IsPlaying = Application.IsPlaying, EditingPrefab = PrefabEditingMode.EditingPrefabPath,
+            OpenScenes = list,
+        };
+    }
 
     /// <summary>Manage an isolated prefab session using the same object and component tools as a scene.</summary>
     [McpServerTool(Name = "runtime_prefab_file", UseStructuredContent = true)]
@@ -477,7 +492,7 @@ public static partial class EditorRuntimeTools
             return CurrentFile();
         });
 
-    private static void RunSceneFileAction(Project project, string action, string? path, bool overwrite)
+    private static void RunSceneFileAction(Project project, string action, string? path, bool overwrite, string? target = null)
     {
         bool done;
         switch (action)
@@ -485,6 +500,9 @@ public static partial class EditorRuntimeTools
             case "new":
                 EditorSceneManager.NewScene();
                 return;
+            case "new_additive":
+                done = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Additive) != null;
+                break;
             case "save" when PrefabEditingMode.IsEditing:
                 if (Application.IsHeadless) AssetFilePath(project, PrefabEditingMode.EditingPrefabPath, ".prefab");
                 int roots = 0;
@@ -499,19 +517,54 @@ public static partial class EditorRuntimeTools
                 if (Application.IsHeadless) AssetFilePath(project, EditorSceneManager.CurrentScenePath, ".scene");
                 done = EditorSceneManager.Save();
                 break;
+            case "save_all":
+                done = EditorSceneManager.SaveOpenScenes();
+                break;
             case "save_as":
-                string target = AssetFilePath(project, path, ".scene");
-                if (!overwrite && target != EditorSceneManager.CurrentScenePath && File.Exists(Path.Combine(project.AssetsPath, target)))
-                    throw new SceneToolException($"'{target}' already exists. Pass overwrite to replace it.");
-                done = EditorSceneManager.SaveAs(target);
+                string saveTarget = AssetFilePath(project, path, ".scene");
+                if (!overwrite && saveTarget != EditorSceneManager.CurrentScenePath && File.Exists(Path.Combine(project.AssetsPath, saveTarget)))
+                    throw new SceneToolException($"'{saveTarget}' already exists. Pass overwrite to replace it.");
+                done = EditorSceneManager.SaveAs(saveTarget);
                 break;
             case "open":
                 string source = AssetFilePath(project, path, ".scene");
                 if (!File.Exists(Path.Combine(project.AssetsPath, source))) throw new SceneToolException($"Scene '{source}' does not exist.");
                 done = EditorSceneManager.OpenScene(source);
                 break;
+            case "open_additive":
+                string addSrc = AssetFilePath(project, path, ".scene");
+                if (!File.Exists(Path.Combine(project.AssetsPath, addSrc))) throw new SceneToolException($"Scene '{addSrc}' does not exist.");
+                done = EditorSceneManager.OpenScene(addSrc, OpenSceneMode.Additive) != null;
+                break;
+            case "open_unloaded":
+                string unloadSrc = AssetFilePath(project, path, ".scene");
+                if (!File.Exists(Path.Combine(project.AssetsPath, unloadSrc))) throw new SceneToolException($"Scene '{unloadSrc}' does not exist.");
+                EditorSceneManager.OpenScene(unloadSrc, OpenSceneMode.AdditiveWithoutLoading);
+                done = true;
+                break;
+            case "unload":
+                Scene unloadTarget = SceneLocator.RequireScene(path);
+                done = EditorSceneManager.CloseScene(unloadTarget, removeScene: false);
+                break;
+            case "remove":
+                if (SceneLocator.ResolveOpenScene(path) is { } loadedRemove)
+                    done = EditorSceneManager.CloseScene(loadedRemove, removeScene: true);
+                else if (EditorSceneManager.FindSlotByPath(path) is { IsLoaded: false } stubSlot)
+                    done = EditorSceneManager.RemoveUnloadedScene(stubSlot);
+                else
+                    throw new SceneToolException($"No open scene matches '{path}'.");
+                break;
+            case "set_active":
+                Scene activeTarget = SceneLocator.RequireScene(path);
+                done = EditorSceneManager.SetActiveScene(activeTarget);
+                break;
+            case "move_object":
+                GameObject goToMove = SceneLocator.Find(target);
+                Scene destScene = SceneLocator.RequireScene(path);
+                done = EditorSceneManager.MoveGameObjectToScene(goToMove, destScene);
+                break;
             default:
-                throw new SceneToolException($"Unknown action '{action}'. Use info, save, save_as, open or new.");
+                throw new SceneToolException($"Unknown action '{action}'.");
         }
         if (!done) throw new SceneToolException($"'{action}' failed. See runtime_logs.");
     }
@@ -678,6 +731,8 @@ public static partial class EditorRuntimeTools
         public IReadOnlyList<string> Redo { get; init; } = [];
     }
 
+    public sealed record OpenSceneInfo(string Name, string? Path, bool IsLoaded, bool IsActive, bool IsDirty);
+
     public sealed record SceneFileResult : SceneToolResult
     {
         public string? Scene { get; init; }
@@ -685,6 +740,7 @@ public static partial class EditorRuntimeTools
         public bool IsDirty { get; init; }
         public bool IsPlaying { get; init; }
         public string? EditingPrefab { get; init; }
+        public IReadOnlyList<OpenSceneInfo> OpenScenes { get; init; } = [];
     }
 
     public sealed record SceneViewResult : SceneToolResult

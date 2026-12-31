@@ -10,6 +10,7 @@ using XEngine.PaperUI.LayoutEngine;
 using XEngine.Runtime;
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.SceneManagement;
 using XEngine.Rosetta;
 using XEngine.Vector;
 
@@ -42,6 +43,8 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
         _lastHierarchyPingGuid = Guid.Empty;
         _dragHoverTarget = null;
         _dragHoverTargetNext = null;
+        _dragHoverSceneTarget = null;
+        _dragHoverSceneTargetNext = null;
         _isolationRootId = Guid.Empty;
         ClearTreeCache();
         _sceneMarkCacheScene = null;
@@ -84,6 +87,22 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
     private HierarchySearchWindow? _searchWindow;
     private readonly List<int> _visibleIndices = new();
     private bool _sceneExpanded = true;
+    private Scene? _dragHoverSceneTarget;
+    private Scene? _dragHoverSceneTargetNext;
+    private string? _dragHoverSceneNodeId;
+    private string? _dragHoverSceneNodeIdNext;
+
+    private sealed class HierarchySceneRowData
+    {
+        public EditorSceneSlot? Slot;
+        public Scene? Scene;
+        public string DisplayName = "";
+        public bool IsLoaded;
+        public bool IsActive;
+        public bool IsDirty;
+        public bool IsDontDestroyOnLoad;
+        public string NodeId = "";
+    }
     // Alphabetical display sort (Unity's optional hierarchy sort); off = transform sibling order.
     private bool _alphaSort;
     // Unity's Hierarchy Isolation mode is scene-local: retain only the selected object and its
@@ -224,9 +243,13 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
             _dragHoverTarget = _dragHoverTargetNext;
             _dragHoverTargetId = _dragHoverTargetIdNext;
             _dragHoverNormalizedY = _dragHoverNormalizedYNext;
+            _dragHoverSceneTarget = _dragHoverSceneTargetNext;
+            _dragHoverSceneNodeId = _dragHoverSceneNodeIdNext;
             _dragHoverTargetNext = null;
             _dragHoverTargetIdNext = null;
             _dragHoverNormalizedYNext = 0f;
+            _dragHoverSceneTargetNext = null;
+            _dragHoverSceneNodeIdNext = null;
         }
 
         var scene = Scene.Current;
@@ -353,54 +376,67 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 return;
             }
 
-            // Scene section header (collapsible, open by default)
-            var sceneMarkState = GetSceneMarkState(scene);
-            using (paper.Row("hier_scene_hdr")
-                .Height(HierarchyTableLayout.RowHeight)
-                .BackgroundColor(EditorHierarchyStyle.SceneRow).Rounded(0f).Margin(0)
-                .Hovered.BackgroundColor(EditorHierarchyStyle.HoverRow).End()
-                .StopEventPropagation()
-                .OnClick(0, (_, _) => _sceneExpanded = !_sceneExpanded)
-                .Enter())
+            IReadOnlyList<EditorSceneSlot> openSlots = EditorSceneManager.OpenScenes;
+            Scene? ddolScene = SceneManager.GetDontDestroyOnLoadScene();
+            bool hasDdol = ddolScene is { IsDisposed: false, IsEmpty: false };
+            bool isManagedCurrent = SceneManager.IsSceneLoaded(scene);
+            bool isMultiScene = !PrefabEditingMode.IsEditing && isManagedCurrent
+                && (openSlots.Count > 1 || (openSlots.Count == 1 && !openSlots[0].IsLoaded) || hasDdol);
+
+            if (!isMultiScene)
             {
-                DrawSceneLeadingColumns(paper, scene, sceneMarkState);
+                // Single-scene section header (collapsible, open by default)
+                var sceneMarkState = GetSceneMarkState(scene);
+                bool singleDirty = EditorSceneManager.IsSceneDirty(scene);
+                string singleLabel = singleDirty ? $"{scene.Name}*" : scene.Name;
+                var boldFont = EditorTheme.FontSemiBold ?? EditorTheme.FontBold ?? font;
+                using (paper.Row("hier_scene_hdr")
+                    .Height(HierarchyTableLayout.RowHeight)
+                    .BackgroundColor(EditorHierarchyStyle.SceneRow).Rounded(0f).Margin(0)
+                    .Hovered.BackgroundColor(EditorHierarchyStyle.HoverRow).End()
+                    .StopEventPropagation()
+                    .OnClick(0, (_, _) => _sceneExpanded = !_sceneExpanded)
+                    .Enter())
+                {
+                    DrawSceneLeadingColumns(paper, scene, sceneMarkState);
 
-                paper.Box("hier_scene_indent")
-                    .Width(HierarchyTableLayout.SceneIndent).Height(HierarchyTableLayout.RowHeight).IsNotInteractable();
+                    paper.Box("hier_scene_indent")
+                        .Width(HierarchyTableLayout.SceneIndent).Height(HierarchyTableLayout.RowHeight).IsNotInteractable();
 
-                paper.Box("hier_scene_caret")
-                    .Width(HierarchyTableLayout.CaretWidth).Height(HierarchyTableLayout.RowHeight).IsNotInteractable()
-                    .Text(_sceneExpanded ? EditorIcons.ChevronDown : EditorIcons.ChevronRight, font)
-                    .TextColor(EditorTheme.Ink300)
-                    .FontSize(9f).Alignment(TextAlignment.MiddleCenter);
+                    paper.Box("hier_scene_caret")
+                        .Width(HierarchyTableLayout.CaretWidth).Height(HierarchyTableLayout.RowHeight).IsNotInteractable()
+                        .Text(_sceneExpanded ? EditorIcons.ChevronDown : EditorIcons.ChevronRight, font)
+                        .TextColor(EditorTheme.Ink300)
+                        .FontSize(9f).Alignment(TextAlignment.MiddleCenter);
 
-                paper.Box("hier_scene_icon")
-                    .Width(HierarchyTableLayout.IconWidth).Height(HierarchyTableLayout.RowHeight).IsNotInteractable()
-                    .Icon(paper, EditorHierarchyIcons.Instance.Scene, Color.White, size: 16f);
+                    paper.Box("hier_scene_icon")
+                        .Width(HierarchyTableLayout.IconWidth).Height(HierarchyTableLayout.RowHeight).IsNotInteractable()
+                        .Icon(paper, EditorHierarchyIcons.Instance.Scene, Color.White, size: 16f);
 
-                paper.Box("hier_scene_name_text")
-                    .Width(UnitValue.StretchOne).Height(HierarchyTableLayout.RowHeight).ChildLeft(HierarchyTableLayout.NameInset)
-                    .Text(scene.Name, font)
-                    .TextColor(EditorTheme.Ink500)
-                    .FontSize(EditorTheme.FontSizeSmall)
-                    .Alignment(TextAlignment.MiddleLeft);
+                    paper.Box("hier_scene_name_text")
+                        .Width(UnitValue.StretchOne).Height(HierarchyTableLayout.RowHeight).ChildLeft(HierarchyTableLayout.NameInset)
+                        .Text(singleLabel, boldFont)
+                        .TextColor(EditorTheme.Ink500)
+                        .FontSize(EditorTheme.FontSizeSmall)
+                        .Alignment(TextAlignment.MiddleLeft);
 
-                // Unity exposes scene-level commands from the scene row itself. Keep this
-                // menu attached to the row so right-clicking the header does not fall through
-                // to the empty-space Create menu.
-                BuildSceneContextMenu(paper, scene, sceneMarkState);
-            }
+                    // Unity exposes scene-level commands from the scene row itself. Keep this
+                    // menu attached to the row so right-clicking the header does not fall through
+                    // to the empty-space Create menu.
+                    BuildSceneContextMenu(paper, scene, sceneMarkState);
+                }
 
-            if (!_sceneExpanded)
-            {
-                // A collapsed scene still occupies a table viewport. Keep the empty-row
-                // paint and release row bindings without rebuilding the scene model.
-                GetTreeBuilder(paper, width, TreeViewportHeight(height))
-                    .Nodes(_collapsedTreeNodes).RowIndex(null).ContentWidth(null)
-                    .Padding(0).TopPadding(0).EmptyMessage(string.Empty)
-                    .StripeColors(EditorHierarchyStyle.FirstObjectRow, EditorHierarchyStyle.NextObjectRow)
-                    .ZebraStripes(fillViewport: true).Show();
-                return;
+                if (!_sceneExpanded)
+                {
+                    // A collapsed scene still occupies a table viewport. Keep the empty-row
+                    // paint and release row bindings without rebuilding the scene model.
+                    GetTreeBuilder(paper, width, TreeViewportHeight(height, hasTopSceneHeader: true))
+                        .Nodes(_collapsedTreeNodes).RowIndex(null).ContentWidth(null)
+                        .Padding(0).TopPadding(0).EmptyMessage(string.Empty)
+                        .StripeColors(EditorHierarchyStyle.FirstObjectRow, EditorHierarchyStyle.NextObjectRow)
+                        .ZebraStripes(fillViewport: true).Show();
+                    return;
+                }
             }
 
             using (paper.Box("hier_bg").Enter())
@@ -415,10 +451,17 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     var mode = DragVisualMode.Rejected;
                     if (DragDrop.Payload is GameObjectDragPayload draggedObjects)
                     {
-                        bool into = _dragHoverNormalizedY >= .25f && _dragHoverNormalizedY <= .75f
-                            || _dragHoverTarget != null && _dragHoverTargetId != null && _dragHoverNormalizedY > .75f
-                            && IsTargetExpanded(_dragHoverTarget, _dragHoverTargetId);
-                        if (EditorDragFeedback.CanHierarchyDrop(draggedObjects, _dragHoverTarget, into)) mode = DragVisualMode.Link;
+                        if (_dragHoverSceneTarget != null && !_dragHoverSceneTarget.IsDisposed && _dragHoverSceneTarget.IsLoaded)
+                        {
+                            mode = DragVisualMode.Link;
+                        }
+                        else
+                        {
+                            bool into = _dragHoverNormalizedY >= .25f && _dragHoverNormalizedY <= .75f
+                                || _dragHoverTarget != null && _dragHoverTargetId != null && _dragHoverNormalizedY > .75f
+                                && IsTargetExpanded(_dragHoverTarget, _dragHoverTargetId);
+                            if (EditorDragFeedback.CanHierarchyDrop(draggedObjects, _dragHoverTarget, into)) mode = DragVisualMode.Link;
+                        }
                     }
                     else if (DragDrop.Payload is AssetDragPayload asset)
                     {
@@ -461,7 +504,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     {
                         Selection.Clear();
                         foreach (var obj in _flatObjects)
-                            Selection.AddToSelection(obj);
+                            if (obj is GameObject goObj) Selection.AddToSelection(goObj);
                     }
                     else if (ShortcutManager.IsPressed("Hierarchy/Rename"))
                     {
@@ -484,7 +527,18 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 {
                     _lastHierarchyPingGuid = Selection.PingedGuid;
                     _pingedGameObjects.Clear();
-                    FindGameObjectsWithGuid(scene, Selection.PingedGuid, _pingedGameObjects);
+                    if (isMultiScene)
+                    {
+                        for (int s = 0; s < openSlots.Count; s++)
+                            if (openSlots[s].IsLoaded && openSlots[s].Scene is { IsDisposed: false } sc)
+                                FindGameObjectsWithGuid(sc, Selection.PingedGuid, _pingedGameObjects);
+                        if (hasDdol && ddolScene != null)
+                            FindGameObjectsWithGuid(ddolScene, Selection.PingedGuid, _pingedGameObjects);
+                    }
+                    else
+                    {
+                        FindGameObjectsWithGuid(scene, Selection.PingedGuid, _pingedGameObjects);
+                    }
 
                     // Collect parent IDs to force-expand so pinged GOs are visible
                     _forceExpandedIds.Clear();
@@ -507,17 +561,15 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 }
 
                 // Reveal-on-selection (Unity parity): when the selection changes, expand the ancestor
-                // chain of every selected GameObject so its row is visible - newly created objects
-                // (e.g. UI templates that end with Selection.Select) would otherwise sit hidden under
-                // collapsed parents. Scroll only when a collapsed ancestor actually had to open, so a
-                // plain click on an already-visible row never recenters the list.
+                // chain of every selected GameObject so its row is visible.
                 bool selectionRevealPending = false;
                 if (Selection.ChangeVersion != _lastSelectionVersion)
                 {
                     _lastSelectionVersion = Selection.ChangeVersion;
                     foreach (var selectedGo in Selection.GetSelected<GameObject>())
                     {
-                        if (!selectedGo.IsValid() || selectedGo.Scene != scene) continue;
+                        if (!selectedGo.IsValid()) continue;
+                        if (!isMultiScene && selectedGo.Scene != scene) continue;
                         var ancestor = selectedGo.Parent;
                         while (ancestor.IsValid())
                         {
@@ -533,26 +585,28 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     }
                 }
 
-                float scrollHeight = TreeViewportHeight(height);
+                float scrollHeight = TreeViewportHeight(height, hasTopSceneHeader: !isMultiScene);
                 var treeNodes = _treeNodes;
                 var flatObjects = _flatObjects;
-                // The whole-list tree reads selection while building rows, so its key must change
-                // with the selection; the indexed tree (and the overflow fallback below, one frame
-                // late) keys on topology only.
                 var treeKey = ComputeTreeKey(_searchText, _sceneExpanded, _alphaSort,
                     selectionDependent: !Program.IncrementalHierarchy || _rowIndexOverflow,
                     assetSource: _assetStyles.Source, assetStyleRevision: _assetStyles.Revision,
                     iconMode: (int)HierarchyGameObjectIconModeState.Current);
                 if (!_hasTreeCache || _treeCacheIndexed != Program.IncrementalHierarchy || !treeKey.Equals(_treeCacheKey))
                 {
-                    var roots = GetDisplayRoots(scene);
                     RecycleTreeNodes();
-                    for (int r = 0; r < roots.Count; r++)
-                        BuildNodeList(roots[r], 0, treeNodes, flatObjects);
+                    if (isMultiScene)
+                    {
+                        BuildMultiSceneNodes(openSlots, hasDdol ? ddolScene : null, treeNodes, flatObjects);
+                    }
+                    else
+                    {
+                        var roots = GetDisplayRoots(scene);
+                        for (int r = 0; r < roots.Count; r++)
+                            BuildNodeList(roots[r], 0, treeNodes, flatObjects);
+                    }
                     if (Program.IncrementalHierarchy)
                     {
-                        // Beyond the index bound, degrade to the whole-list tree rather than throwing
-                        // from OnGUI every frame (which stalls the whole editor render loop).
                         bool fits = treeNodes.Count <= HierarchyRowIndex.MaxNodes;
                         if (!fits && !_rowIndexOverflow)
                             Runtime.Debug.LogWarning($"Hierarchy: {treeNodes.Count:N0} rows exceed the indexed tree limit ({HierarchyRowIndex.MaxNodes:N0}); using the whole-list tree.");
@@ -576,8 +630,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     _horizontalLayout.Update(paper.Canvas, font, EditorTheme.FontSizeSmall, treeNodes,
                         TreeModelBuilds, LeadingColumnWidth, HierarchyTableLayout.NavigationWidth);
 
-                // Scroll-to-ping: when a newly-pinged GO lives in the scene, center its row in the
-                // scroll view so the yellow highlight is actually visible.
+                // Scroll-to-ping
                 if (pingIsNew)
                 {
                     int pingIndex = -1;
@@ -591,7 +644,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     }
                     else for (int i = 0; i < treeNodes.Count; i++)
                     {
-                        if (_pingedGameObjects.Contains((GameObject)treeNodes[i].UserData!)) { pingIndex = i; break; }
+                        if (treeNodes[i].UserData is GameObject go && _pingedGameObjects.Contains(go)) { pingIndex = i; break; }
                     }
                     if (pingIndex >= 0)
                     {
@@ -602,8 +655,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     }
                 }
 
-                // Scroll the active selected row into view when reveal-on-selection just opened its
-                // ancestor chain (same centering math as the ping scroll above).
+                // Scroll active selected row into view on reveal
                 if (selectionRevealPending && Selection.GetActiveAs<GameObject>() is { } revealGo)
                 {
                     int revealIndex = _rowIndex?.GetVisibleRank(revealGo.Identifier.ToString()) ?? -1;
@@ -627,7 +679,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 AttachTreePaintReference(paper);
                 GetTreeBuilder(paper, width, scrollHeight)
                     .RowHeight(HierarchyTableLayout.RowHeight)
-                    .BaseIndent(HierarchyTableLayout.ObjectIndent)
+                    .BaseIndent(isMultiScene ? HierarchyTableLayout.SceneIndent : HierarchyTableLayout.ObjectIndent)
                     .IndentSize(HierarchyTableLayout.IndentSize)
                     .Padding(0).TopPadding(0)
                     .LeadingRowContent(LeadingColumnWidth, DrawLeadingColumns)
@@ -639,29 +691,35 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     .Reorderable()
                     .StripeColors(EditorHierarchyStyle.FirstObjectRow, EditorHierarchyStyle.NextObjectRow)
                     .ZebraStripes(fillViewport: true)
-                    .IsSelected(n => Selection.IsSelected((GameObject)n.UserData!))
+                    .IsSelected(n => n.UserData is GameObject selGo && Selection.IsSelected(selGo))
                     .OnSelectModified((e, ctrl, shift) =>
                     {
                         if (DragDrop.IsDragging || DragDrop.IsDropFrame) return;
-                        var go = (GameObject)e.Node.UserData!;
-                        Selection.HandleListClick(go, (IReadOnlyList<object>)flatObjects, e.Index, ctrl, shift);
+                        if (e.Node.UserData is GameObject go)
+                            Selection.HandleListClick(go, (IReadOnlyList<object>)flatObjects, e.Index, ctrl, shift);
                     })
                     .OnDoubleClick(e =>
                     {
-                        // Focus the scene view camera on the double-clicked object (revealing Scene if tabbed behind Game).
-                        var go = (GameObject)e.Node.UserData!;
-                        Selection.Select(go);
-                        SceneViewPanel.FrameActiveSelection(focusPanel: true);
+                        if (e.Node.UserData is HierarchySceneRowData sceneRow)
+                        {
+                            if (!sceneRow.IsLoaded && !string.IsNullOrEmpty(sceneRow.Slot?.Path))
+                                EditorSceneManager.OpenScene(sceneRow.Slot!.Path!, OpenSceneMode.Additive);
+                            return;
+                        }
+                        if (e.Node.UserData is GameObject go)
+                        {
+                            Selection.Select(go);
+                            SceneViewPanel.FrameActiveSelection(focusPanel: true);
+                        }
                     })
                     .OnRightClick(e =>
                     {
-                        var go = (GameObject)e.Node.UserData!;
-                        if (!Selection.IsSelected(go)) Selection.AddToSelection(go);
+                        if (e.Node.UserData is GameObject go && !Selection.IsSelected(go))
+                            Selection.AddToSelection(go);
                     })
                     .OnDragStart(n =>
                     {
-                        if (DragDrop.IsDragging) return;
-                        var go = (GameObject)n.UserData!;
+                        if (DragDrop.IsDragging || n.UserData is not GameObject go) return;
                         var selected = Selection.GetSelected<GameObject>().ToArray();
                         if (selected.Length > 0 && Selection.IsSelected(go))
                             DragDrop.StartDrag(new GameObjectDragPayload(selected));
@@ -671,14 +729,30 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     .OnHover((n, normY) =>
                     {
                         if (!DragDrop.IsDragging || DragDrop.Payload is not GameObjectDragPayload) return;
-                        var go = (GameObject)n.UserData!;
-                        _dragHoverTargetNext = go;
-                        _dragHoverTargetIdNext = go.Identifier.ToString();
-                        _dragHoverNormalizedYNext = normY;
+                        if (n.UserData is HierarchySceneRowData sceneRow)
+                        {
+                            if (sceneRow.IsLoaded && sceneRow.Scene != null && !sceneRow.Scene.IsDisposed && !sceneRow.IsDontDestroyOnLoad)
+                            {
+                                _dragHoverSceneTargetNext = sceneRow.Scene;
+                                _dragHoverSceneNodeIdNext = n.Id;
+                            }
+                            return;
+                        }
+                        if (n.UserData is GameObject go)
+                        {
+                            _dragHoverTargetNext = go;
+                            _dragHoverTargetIdNext = go.Identifier.ToString();
+                            _dragHoverNormalizedYNext = normY;
+                        }
                     })
                     .CustomRowContent((paper, node, isSel, isExp) =>
                     {
                         if (font == null) return;
+                        if (node.UserData is HierarchySceneRowData sceneRow)
+                        {
+                            DrawMultiSceneRowContent(paper, font, sceneRow, isExp);
+                            return;
+                        }
                         var go = (GameObject)node.UserData!;
                         string goId = node.Id;
                         var iconMode = HierarchyGameObjectIconModeState.Current;
@@ -730,7 +804,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     })
                     .TrailingRowContent(HierarchyTableLayout.NavigationWidth, (paper, node, _, _, _) =>
                     {
-                        var go = (GameObject)node.UserData!;
+                        if (node.UserData is not GameObject go) return;
                         var prefabStyle = EditorHierarchyIcons.Instance.PrefabStyle(go);
                         // Prefab instance roots get Unity's right-edge ">" arrow into prefab mode.
                         if (!prefabStyle.ShowNavigation) return;
@@ -744,7 +818,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                             .StopEventPropagation()
                             .OnClick(go, (g, _) => PrefabEditingMode.Enter(g.PrefabAssetId));
                     })
-                    .IsPinged(n => _pingedGameObjects.Contains((GameObject)n.UserData!) && Selection.PingedGuid != Guid.Empty)
+                    .IsPinged(n => n.UserData is GameObject pingGo && _pingedGameObjects.Contains(pingGo) && Selection.PingedGuid != Guid.Empty)
                     .PingAlpha(() => Selection.GetPingAlpha())
                     .ExpandStateStore(_expandStore)
                     .ExpandStateSink(_expandState)
@@ -756,12 +830,15 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
 
                 // --- All drop handling uses hier_bg (the stable outer background) ---
 
-                // Asset drops show visual indicator and spawn at root (or attach Material/Script to hovered row)
+                // Asset drops show visual indicator and spawn at root (or open .scene additively)
                 if (DragDrop.IsDraggingType<AssetDragPayload>() && bgHovered
                     && EditorDragFeedback.HierarchyRowAssetMode((AssetDragPayload)DragDrop.Payload!, _dragHoverTarget) != DragVisualMode.Rejected)
                 {
                     _assetDropTarget = true;
-                    EditorGUI.DropBanner(paper, "hier_drop_zone", Loc.Get("hierarchy.drop_to_spawn"));
+                    string dropText = ((AssetDragPayload)DragDrop.Payload!).AssetType == typeof(Runtime.Resources.Scene)
+                        ? "Drop to Open Scene Additively"
+                        : Loc.Get("hierarchy.drop_to_spawn");
+                    EditorGUI.DropBanner(paper, "hier_drop_zone", dropText);
                 }
                 else if (DragDrop.IsDraggingType<AssetDragPayload>())
                 {
@@ -774,7 +851,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     {
                         var entry = EditorAssetBackend.Instance?.GetEntry(assetDrop.AssetGuid);
                         if (entry != null)
-                            SceneFileCommands.Open(entry.Path);
+                            SceneFileCommands.OpenAdditive(entry.Path);
                     }
                     else if (_dragHoverTarget != null && _dragHoverTarget.IsValid() && assetDrop.AssetType == typeof(Material)
                         && Runtime.AssetDatabase.Get(assetDrop.AssetGuid) is Material droppedMat)
@@ -795,12 +872,17 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 }
 
                 // GO drop process using hover target tracked by OnHover callback
-                // Only process drops that land inside the hierarchy panel
                 if (DragDrop.IsDropFrameFor(paper) && bgHovered && DragDrop.Payload is GameObjectDragPayload goDrop)
                 {
-                    if (_dragHoverTarget != null && _dragHoverTargetId != null)
+                    if (_dragHoverSceneTarget != null && !_dragHoverSceneTarget.IsDisposed && _dragHoverSceneTarget.IsLoaded)
                     {
-                        // Dropped on a GO row use normalized Y to determine Above/Into/Below
+                        // Dropped onto a loaded scene header row -> move dragged objects into that scene!
+                        foreach (var dragged in ExcludeNestedSelections(goDrop.GameObjects))
+                            EditorSceneManager.MoveGameObjectToScene(dragged, _dragHoverSceneTarget);
+                        DragDrop.EndDrag();
+                    }
+                    else if (_dragHoverTarget != null && _dragHoverTargetId != null)
+                    {
                         DropPosition dropPos;
                         if (_dragHoverNormalizedY < 0.25f)
                             dropPos = DropPosition.Above;
@@ -809,8 +891,6 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                         else
                             dropPos = DropPosition.Into;
 
-                        // The gap under an expanded node is visually its first-child slot, so drop
-                        // there as child index 0 instead of as a sibling after the node.
                         if (dropPos == DropPosition.Below && IsTargetExpanded(_dragHoverTarget, _dragHoverTargetId))
                             ProcessGODrop(goDrop, _dragHoverTarget, _dragHoverTargetId, DropPosition.Into, 0);
                         else
@@ -826,18 +906,21 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                                 var oldParentId = dragged.Parent.Identifier;
                                 var oldSibIdx = dragged.GetSiblingIndex() ?? -1;
                                 var dId = dragged.Identifier;
+                                Scene? ownerScene = dragged.Scene;
                                 Undo.RegisterAction("Unparent",
-                                    undo: () => { var s = Scene.Current; if (s == null) return; var d = FindGOById(s, dId); var p = FindGOById(s, oldParentId); if (d != null && p != null) { d.SetParent(p); if (oldSibIdx >= 0) d.SetSiblingIndex(oldSibIdx); } },
-                                    redo: () => { var s = Scene.Current; if (s == null) return; var d = FindGOById(s, dId); if (d != null) d.SetParent(default); });
+                                    undo: () => { var d = Undo.FindGO(dId); var p = Undo.FindGO(oldParentId); if (d != null && p != null) { d.SetParent(p); if (oldSibIdx >= 0) d.SetSiblingIndex(oldSibIdx); } },
+                                    redo: () => { var d = Undo.FindGO(dId); if (d != null) d.SetParent(default); });
                                 dragged.SetParent(default);
+                                EditorSceneManager.MarkSceneDirty(ownerScene);
                             }
                         }
-                        EditorSceneManager.MarkDirty();
                         DragDrop.EndDrag();
                     }
 
                     _dragHoverTarget = null;
                     _dragHoverTargetId = null;
+                    _dragHoverSceneTarget = null;
+                    _dragHoverSceneNodeId = null;
                 }
             }
         }
@@ -871,7 +954,8 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
             int next = HierarchyKeyboard.StepVisible(vis, down ? 1 : -1, _visibleIndices.Count);
             if (next < 0) return;
             int flatIndex = _visibleIndices[next];
-            Selection.HandleListClick(flat[flatIndex], flat, flatIndex, ctrl: false, shift);
+            if (flat[flatIndex] is GameObject nextGo)
+                Selection.HandleListClick(nextGo, flat, flatIndex, ctrl: false, shift);
             return;
         }
 
@@ -892,12 +976,14 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 _rowIndex?.SetExpanded(node.Id, true);
                 break;
             case HierarchyFoldAction.SelectParent:
-                Selection.HandleListClick(flat[_visibleIndices[parentVis]], flat, _visibleIndices[parentVis], false, false);
+                if (flat[_visibleIndices[parentVis]] is GameObject parentGo)
+                    Selection.HandleListClick(parentGo, flat, _visibleIndices[parentVis], false, false);
                 break;
             case HierarchyFoldAction.SelectFirstChild:
                 int childVis = vis + 1;
-                if (childVis < _visibleIndices.Count && nodes[_visibleIndices[childVis]].Depth > node.Depth)
-                    Selection.HandleListClick(flat[_visibleIndices[childVis]], flat, _visibleIndices[childVis], false, false);
+                if (childVis < _visibleIndices.Count && nodes[_visibleIndices[childVis]].Depth > node.Depth
+                    && flat[_visibleIndices[childVis]] is GameObject childGo)
+                    Selection.HandleListClick(childGo, flat, _visibleIndices[childVis], false, false);
                 break;
         }
     }
@@ -912,7 +998,8 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
             int next = HierarchyKeyboard.StepVisible(rank, down ? 1 : -1, index.Count);
             if (next < 0) return;
             int slot = index.GetNodeIndex(next);
-            Selection.HandleListClick(flat[slot], flat, slot, ctrl: false, shift);
+            if (flat[slot] is GameObject nextGo)
+                Selection.HandleListClick(nextGo, flat, slot, ctrl: false, shift);
             return;
         }
         if (rank < 0) return;
@@ -927,23 +1014,142 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 _expandStore[node.Id] = expanded; index.SetExpanded(node.Id, expanded);
                 break;
             case HierarchyFoldAction.SelectParent:
-                Selection.HandleListClick(flat[parent], flat, parent, false, false);
+                if (flat[parent] is GameObject parentGo)
+                    Selection.HandleListClick(parentGo, flat, parent, false, false);
                 break;
             case HierarchyFoldAction.SelectFirstChild:
                 if (rank + 1 >= index.Count) break;
                 int child = index.GetNodeIndex(rank + 1);
-                if (nodes[child].Depth > node.Depth)
-                    Selection.HandleListClick(flat[child], flat, child, false, false);
+                if (nodes[child].Depth > node.Depth && flat[child] is GameObject childGo)
+                    Selection.HandleListClick(childGo, flat, child, false, false);
                 break;
         }
     }
 
-    private static float TreeViewportHeight(float height)
+    private static float TreeViewportHeight(float height, bool hasTopSceneHeader = true)
     {
         float usedHeight = ToolbarHeight + HierarchyTableLayout.HeaderHeight
-            + HierarchyTableLayout.HeaderDividerHeight + HierarchyTableLayout.RowHeight;
+            + HierarchyTableLayout.HeaderDividerHeight
+            + (hasTopSceneHeader ? HierarchyTableLayout.RowHeight : 0f);
         if (PrefabEditingMode.IsEditing) usedHeight += 28;
         return MathF.Max(0, height - usedHeight);
+    }
+
+    private void BuildMultiSceneNodes(IReadOnlyList<EditorSceneSlot> slots, Scene? ddolScene,
+        List<TreeNode> nodes, List<object> flatObjects)
+    {
+        for (int s = 0; s < slots.Count; s++)
+        {
+            EditorSceneSlot slot = slots[s];
+            string nodeId = $"__scene_{s}_{(string.IsNullOrEmpty(slot.Path) ? slot.DisplayName : slot.Path)}";
+            _expandStore.TryAdd(nodeId, true);
+
+            Scene? loadedScene = slot.IsLoaded && slot.Scene is { IsDisposed: false } sc ? sc : null;
+            List<GameObject>? roots = loadedScene != null ? GetDisplayRoots(loadedScene) : null;
+
+            var rowData = new HierarchySceneRowData
+            {
+                Slot = slot,
+                Scene = loadedScene,
+                DisplayName = slot.DisplayName,
+                IsLoaded = loadedScene != null,
+                IsActive = slot.IsActive,
+                IsDirty = slot.IsDirty,
+                IsDontDestroyOnLoad = false,
+                NodeId = nodeId,
+            };
+
+            var sceneNode = RentTreeNode();
+            sceneNode.Id = nodeId;
+            sceneNode.Label = rowData.IsLoaded
+                ? (rowData.IsDirty ? $"{rowData.DisplayName}*" : rowData.DisplayName)
+                : $"{rowData.DisplayName} (not loaded)";
+            sceneNode.Icon = EditorIcons.Shapes;
+            sceneNode.IconColor = rowData.IsLoaded ? null : EditorTheme.Ink300;
+            sceneNode.LabelColor = rowData.IsLoaded ? EditorTheme.Ink500 : EditorTheme.Ink300;
+            sceneNode.CaretOpacity = rowData.IsLoaded ? 1f : 0.35f;
+            sceneNode.HasChildren = roots != null && roots.Count > 0;
+            sceneNode.Depth = 0;
+            sceneNode.UserData = rowData;
+            sceneNode.DropIndicator = _dragHoverSceneNodeId == nodeId ? TreeDropPosition.Into : null;
+            sceneNode.OverrideExpanded = !_searchQuery.IsEmpty && roots != null && roots.Count > 0 ? true : null;
+
+            nodes.Add(sceneNode);
+            flatObjects.Add(rowData);
+
+            if (roots != null)
+            {
+                for (int r = 0; r < roots.Count; r++)
+                    BuildNodeList(roots[r], 1, nodes, flatObjects);
+            }
+        }
+
+        if (ddolScene != null && !ddolScene.IsDisposed)
+        {
+            string ddolId = "__scene_dontdestroyonload";
+            _expandStore.TryAdd(ddolId, true);
+            List<GameObject> ddolRoots = GetDisplayRoots(ddolScene);
+            if (ddolRoots.Count > 0)
+            {
+                var ddolRow = new HierarchySceneRowData
+                {
+                    Slot = null,
+                    Scene = ddolScene,
+                    DisplayName = "DontDestroyOnLoad",
+                    IsLoaded = true,
+                    IsActive = false,
+                    IsDirty = false,
+                    IsDontDestroyOnLoad = true,
+                    NodeId = ddolId,
+                };
+                var ddolNode = RentTreeNode();
+                ddolNode.Id = ddolId;
+                ddolNode.Label = "DontDestroyOnLoad";
+                ddolNode.Icon = EditorIcons.Shapes;
+                ddolNode.IconColor = EditorTheme.Ink400;
+                ddolNode.LabelColor = EditorTheme.Ink400;
+                ddolNode.CaretOpacity = 1f;
+                ddolNode.HasChildren = true;
+                ddolNode.Depth = 0;
+                ddolNode.UserData = ddolRow;
+                ddolNode.DropIndicator = null;
+                ddolNode.OverrideExpanded = !_searchQuery.IsEmpty ? true : null;
+
+                nodes.Add(ddolNode);
+                flatObjects.Add(ddolRow);
+
+                for (int r = 0; r < ddolRoots.Count; r++)
+                    BuildNodeList(ddolRoots[r], 1, nodes, flatObjects);
+            }
+        }
+    }
+
+    private void DrawMultiSceneRowContent(Paper paper, Scribe.FontFile font, HierarchySceneRowData row, bool expanded)
+    {
+        Color iconTint = row.IsLoaded ? Color.White : Color.FromArgb(115, Color.White);
+        paper.Box(UiId.Cat("hier_ms_ico_", row.NodeId))
+            .Width(HierarchyTableLayout.IconWidth).Height(HierarchyTableLayout.RowHeight).IsNotInteractable()
+            .Icon(paper, EditorHierarchyIcons.Instance.Scene, iconTint, size: 16f);
+
+        string label = row.IsLoaded
+            ? (row.IsDirty ? $"{row.DisplayName}*" : row.DisplayName)
+            : $"{row.DisplayName} (not loaded)";
+
+        var textFont = row.IsActive
+            ? (EditorTheme.FontBold ?? EditorTheme.FontSemiBold ?? font)
+            : (row.IsDontDestroyOnLoad ? (EditorTheme.FontSemiBold ?? font) : font);
+        Color textColor = !row.IsLoaded
+            ? EditorTheme.Ink300
+            : (row.IsDontDestroyOnLoad ? EditorTheme.Ink400 : EditorTheme.Ink500);
+
+        paper.Box(UiId.Cat("hier_ms_name_", row.NodeId))
+            .Width(UnitValue.StretchOne).Height(HierarchyTableLayout.RowHeight).ChildLeft(HierarchyTableLayout.NameInset)
+            .Text(label, textFont)
+            .TextColor(textColor)
+            .FontSize(EditorTheme.FontSizeSmall)
+            .Alignment(TextAlignment.MiddleLeft);
+
+        BuildMultiSceneContextMenu(paper, row, expanded);
     }
 
     private void DrawSceneLeadingColumns(Paper paper, Scene scene, HierarchySceneMarkState state)
@@ -1083,7 +1289,13 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
 
     private void DrawLeadingColumns(Paper paper, TreeNode node, bool selected, bool expanded, bool hovered)
     {
-        var go = (GameObject)node.UserData!;
+        if (node.UserData is HierarchySceneRowData sceneRow)
+        {
+            if (sceneRow.IsLoaded && sceneRow.Scene is { IsDisposed: false } rowScene)
+                DrawSceneLeadingColumnsForRow(paper, rowScene, GetSceneMarkState(rowScene), sceneRow.NodeId);
+            return;
+        }
+        if (node.UserData is not GameObject go) return;
         var font = EditorTheme.DefaultFont;
         if (font == null) return;
         bool hidden = SceneVisibilityManager.IsHidden(go);
@@ -1116,6 +1328,47 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 .StopEventPropagation().OnClick(go, static (g, _) => ToggleScenePicking(g, Input.IsAltPressed));
             picking.Icon(paper, EditorHierarchyIcons.Instance.Picking(pickable,
                 paper.IsElementHovered(picking._handle.Data.ID)), !pickable || show ? Color.White : Color.Transparent, size: 16);
+        }
+    }
+
+    private void DrawSceneLeadingColumnsForRow(Paper paper, Scene scene, HierarchySceneMarkState state, string idSuffix)
+    {
+        if (_visibilityColumnVisible)
+        {
+            bool allVisible = state.Visibility == HierarchySceneMarkValue.AllEnabled;
+            bool allHidden = state.Visibility == HierarchySceneMarkValue.AllDisabled;
+            bool visibilityMixed = state.Visibility == HierarchySceneMarkValue.Mixed;
+            Color visibilityColor = allHidden || visibilityMixed ? EditorTheme.Ink300 : Color.Transparent;
+            var visibility = paper.Box(UiId.Cat("hier_ms_vis_", idSuffix))
+                .Size(HierarchyTableLayout.ColumnWidth, HierarchyTableLayout.RowHeight)
+                .TextColor(visibilityColor).Hovered.TextColor(EditorTheme.Ink500).End()
+                .FontSize(9f).Alignment(TextAlignment.MiddleCenter)
+                .Tooltip(Loc.Get(allVisible ? "hierarchy.hide_in_scene" : "hierarchy.show_in_scene"))
+                .StopEventPropagation()
+                .OnClick((Scene: scene, State: state.Visibility), static (value, _) =>
+                    ToggleSceneVisibility(value.Scene, value.State));
+            visibility.Icon(paper, EditorHierarchyIcons.Instance.Visibility(allHidden,
+                paper.IsElementHovered(visibility._handle.Data.ID)),
+                visibilityMixed ? Color.FromArgb(160, 255, 255, 255) : Color.White, size: 16);
+        }
+
+        if (_pickingColumnVisible)
+        {
+            bool allPickable = state.Picking == HierarchySceneMarkValue.AllEnabled;
+            bool allUnpickable = state.Picking == HierarchySceneMarkValue.AllDisabled;
+            bool pickingMixed = state.Picking == HierarchySceneMarkValue.Mixed;
+            Color pickingColor = allUnpickable || pickingMixed ? EditorTheme.Ink300 : Color.Transparent;
+            var picking = paper.Box(UiId.Cat("hier_ms_pick_", idSuffix))
+                .Size(HierarchyTableLayout.ColumnWidth, HierarchyTableLayout.RowHeight)
+                .TextColor(pickingColor).Hovered.TextColor(EditorTheme.Ink500).End()
+                .FontSize(9f).Alignment(TextAlignment.MiddleCenter)
+                .Tooltip(Loc.Get(allPickable ? "hierarchy.disable_picking" : "hierarchy.enable_picking"))
+                .StopEventPropagation()
+                .OnClick((Scene: scene, State: state.Picking), static (value, _) =>
+                    ToggleScenePicking(value.Scene, value.State));
+            picking.Icon(paper, EditorHierarchyIcons.Instance.Picking(!allUnpickable,
+                paper.IsElementHovered(picking._handle.Data.ID)),
+                pickingMixed ? Color.FromArgb(160, 255, 255, 255) : Color.White, size: 16);
         }
     }
 
@@ -1611,6 +1864,12 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
             if (dragged == target || IsDescendantOf(target, dragged))
                 continue;
 
+            // Cross-scene drag onto a GameObject in another scene: move first, then reparent/reorder.
+            if (target.Scene != null && dragged.Scene != null && !ReferenceEquals(dragged.Scene, target.Scene))
+            {
+                EditorSceneManager.MoveGameObjectToScene(dragged, target.Scene);
+            }
+
             // Block moving a prefab child out of its parent
             if (dragged.Parent != null && dragged.Parent.IsPrefabInstance && dragged.Parent.PrefabChildCount >= 0)
             {
@@ -1790,12 +2049,16 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
         {
             builder.Title(scene.Name, iconDraw: EditorHierarchyIcons.Instance.Scene);
 
-            bool current = ReferenceEquals(scene, Scene.Current);
-            builder.Item(Loc.Get("menu.file.save_scene"), () => SceneFileCommands.Save(),
-                enabled: current && !Application.IsPlaying, icon: EditorIcons.FloppyDisk);
-            builder.Item(Loc.Get("menu.file.save_scene_as"), () => SceneFileCommands.Save(saveAs: true),
-                enabled: current && SceneFileCommands.CanSwitch, icon: EditorIcons.FloppyDisk);
+            bool editable = !Application.IsPlaying;
+            builder.Item(Loc.Get("menu.file.save_scene"), () => SceneFileCommands.SaveScene(scene),
+                enabled: editable, icon: EditorIcons.FloppyDisk);
+            builder.Item(Loc.Get("menu.file.save_scene_as"), () => SceneFileCommands.SaveScene(scene, saveAs: true),
+                enabled: SceneFileCommands.CanSwitch, icon: EditorIcons.FloppyDisk);
+            builder.Item("Save All", SceneFileCommands.SaveAll,
+                enabled: editable, icon: EditorIcons.FloppyDisk);
             builder.Item(Loc.Get("menu.file.new_scene"), SceneFileCommands.New,
+                enabled: SceneFileCommands.CanSwitch, icon: EditorIcons.Plus);
+            builder.Item("Add New Scene", SceneFileCommands.NewAdditive,
                 enabled: SceneFileCommands.CanSwitch, icon: EditorIcons.Plus);
 
             builder.Separator();
@@ -1826,6 +2089,104 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
             builder.Item(Loc.Get(_sceneExpanded ? "hierarchy.collapse_scene" : "hierarchy.expand_scene"),
                 () => _sceneExpanded = !_sceneExpanded,
                 icon: _sceneExpanded ? EditorIcons.ChevronDown : EditorIcons.ChevronRight);
+        });
+    }
+
+    private void BuildMultiSceneContextMenu(Paper paper, HierarchySceneRowData row, bool expanded)
+    {
+        Origami.RightClickMenu(paper, UiId.Cat("hier_ms_ctx_", row.NodeId), builder =>
+        {
+            builder.Title(row.DisplayName, iconDraw: EditorHierarchyIcons.Instance.Scene);
+
+            if (row.IsDontDestroyOnLoad)
+            {
+                if (row.Scene != null)
+                {
+                    builder.Item(Loc.Get("hierarchy.select_all"), () =>
+                    {
+                        var allObjects = new List<GameObject>();
+                        foreach (var root in row.Scene.RootObjects)
+                            CollectHierarchyObjects(root, allObjects);
+                        Selection.Clear();
+                        foreach (var go in allObjects)
+                            if (go.IsValid()) Selection.AddToSelection(go);
+                    }, enabled: SceneHasObjects(row.Scene), icon: EditorIcons.ObjectGroup);
+                }
+                return;
+            }
+
+            bool editMode = !Application.IsPlaying && !PrefabEditingMode.IsEditing;
+            if (!row.IsLoaded)
+            {
+                string? stubPath = row.Slot?.Path;
+                builder.Item("Load Scene", () =>
+                {
+                    if (!string.IsNullOrEmpty(stubPath))
+                        EditorSceneManager.OpenScene(stubPath, OpenSceneMode.Additive);
+                }, enabled: editMode && !string.IsNullOrEmpty(stubPath), icon: EditorIcons.FolderOpen);
+
+                builder.Item("Remove Scene", () =>
+                {
+                    if (row.Slot != null) EditorSceneManager.RemoveUnloadedScene(row.Slot);
+                }, enabled: editMode && row.Slot != null, icon: EditorIcons.Trash);
+                return;
+            }
+
+            Scene sc = row.Scene!;
+            var state = GetSceneMarkState(sc);
+            bool canClose = editMode && EditorSceneManager.LoadedSceneCount > 1;
+            bool hasPath = !string.IsNullOrEmpty(row.Slot?.Path);
+
+            builder.Item("Set Active Scene", () => EditorSceneManager.SetActiveScene(sc),
+                enabled: !row.IsActive, icon: EditorIcons.Check);
+            builder.Separator();
+
+            builder.Item(Loc.Get("menu.file.save_scene"), () => SceneFileCommands.SaveScene(sc),
+                enabled: !Application.IsPlaying, icon: EditorIcons.FloppyDisk);
+            builder.Item(Loc.Get("menu.file.save_scene_as"), () => SceneFileCommands.SaveScene(sc, saveAs: true),
+                enabled: editMode, icon: EditorIcons.FloppyDisk);
+            builder.Item("Save All", SceneFileCommands.SaveAll,
+                enabled: !Application.IsPlaying, icon: EditorIcons.FloppyDisk);
+
+            builder.Separator();
+            builder.Item("Unload Scene", () => EditorSceneManager.CloseScene(sc, removeScene: false),
+                enabled: canClose && hasPath, icon: EditorIcons.EyeSlash);
+            builder.Item("Remove Scene", () => EditorSceneManager.CloseScene(sc, removeScene: true),
+                enabled: canClose, icon: EditorIcons.Trash);
+            builder.Item("Discard Changes", () => EditorSceneManager.DiscardSceneChanges(sc),
+                enabled: editMode && row.IsDirty && hasPath, icon: EditorIcons.ArrowsRotate);
+
+            builder.Separator();
+            builder.Item("Add New Scene", SceneFileCommands.NewAdditive,
+                enabled: editMode, icon: EditorIcons.Plus);
+            builder.Item(Loc.Get("hierarchy.select_all"), () =>
+            {
+                var allObjects = new List<GameObject>();
+                foreach (var root in sc.RootObjects)
+                    CollectHierarchyObjects(root, allObjects);
+                Selection.Clear();
+                foreach (var go in allObjects)
+                    if (go.IsValid()) Selection.AddToSelection(go);
+            }, enabled: SceneHasObjects(sc), icon: EditorIcons.ObjectGroup);
+
+            bool allVisible = state.Visibility == HierarchySceneMarkValue.AllEnabled;
+            builder.Item(Loc.Get(allVisible ? "hierarchy.hide_all" : "hierarchy.show_all"),
+                () => ToggleSceneVisibility(sc, state.Visibility),
+                enabled: SceneHasObjects(sc),
+                icon: allVisible ? EditorIcons.EyeSlash : EditorIcons.Eye);
+
+            bool allPickable = state.Picking == HierarchySceneMarkValue.AllEnabled;
+            builder.Item(Loc.Get(allPickable ? "hierarchy.disable_picking" : "hierarchy.enable_picking"),
+                () => ToggleScenePicking(sc, state.Picking),
+                enabled: SceneHasObjects(sc),
+                icon: allPickable ? EditorIcons.Ban : EditorIcons.Hand);
+
+            builder.Separator();
+            builder.Item(Loc.Get(expanded ? "hierarchy.collapse_scene" : "hierarchy.expand_scene"), () =>
+            {
+                _expandStore[row.NodeId] = !expanded;
+                _rowIndex?.SetExpanded(row.NodeId, !expanded);
+            }, icon: expanded ? EditorIcons.ChevronDown : EditorIcons.ChevronRight);
         });
     }
 
@@ -1968,9 +2329,37 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 }, icon: pickable ? EditorIcons.Ban : EditorIcons.Hand);
             }
 
-            // XEngine currently owns one active Scene at a time. Keep Unity's command discoverable
-            // without implying that a cross-scene move is implemented or silently dropping objects.
-            builder.Item("Move To Scene…", static () => { }, enabled: false, icon: EditorIcons.FolderTree);
+            // Multi-scene "Move To Scene…" submenu (enabled whenever >1 loaded scenes exist).
+            var moveTargets = new List<Scene>();
+            for (int s = 0; s < SceneManager.SceneCount; s++)
+            {
+                Scene candidate = SceneManager.GetSceneAt(s);
+                if (candidate.IsDisposed || !candidate.IsLoaded || candidate.IsDontDestroyOnLoadScene) continue;
+                bool allAlreadyInCandidate = true;
+                for (int k = 0; k < selectedGOs.Count; k++)
+                    if (!ReferenceEquals(selectedGOs[k].Scene, candidate)) { allAlreadyInCandidate = false; break; }
+                if (!allAlreadyInCandidate)
+                    moveTargets.Add(candidate);
+            }
+            if (moveTargets.Count > 0)
+            {
+                builder.Submenu("Move To Scene…", sub =>
+                {
+                    for (int m = 0; m < moveTargets.Count; m++)
+                    {
+                        Scene dest = moveTargets[m];
+                        sub.Item(dest.Name, () =>
+                        {
+                            foreach (var g in ExcludeNestedSelections(selectedGOs))
+                                EditorSceneManager.MoveGameObjectToScene(g, dest);
+                        }, icon: EditorIcons.Shapes);
+                    }
+                }, EditorIcons.FolderTree);
+            }
+            else
+            {
+                builder.Item("Move To Scene…", static () => { }, enabled: false, icon: EditorIcons.FolderTree);
+            }
 
             builder.Separator();
 
@@ -2180,7 +2569,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
     /// so they don't steal selection / rename focus from the object the user actually asked for.</param>
     public static GameObject CreateGameObject(string name, GameObject? parent, bool select = true, bool beginRename = true, bool registerUndo = true)
     {
-        var scene = Scene.Current;
+        var scene = parent?.Scene ?? Scene.Current;
         if (scene == null) return new GameObject(name);
 
         var go = new GameObject(name);
@@ -2195,10 +2584,8 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
         if (registerUndo)
             Undo.RegisterCreatedObject(go, "Create GameObject");
 
-        // Creating an object dirties the scene (Unity semantics). Undo.RegisterCreatedObject only
-        // marks dirty inside its undo/redo lambdas, so without this the hierarchy's stamp cache
-        // never saw the new object until something else dirtied the scene.
-        EditorSceneManager.MarkDirty();
+        // Creating an object dirties the owning scene (Unity semantics).
+        EditorSceneManager.MarkSceneDirty(scene);
 
         if (beginRename)
         {
@@ -2240,7 +2627,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
     /// entry points enforce the same rules instead of the viewport bypassing them.</summary>
     internal static void DeleteGameObject(GameObject go)
     {
-        var scene = Scene.Current;
+        var scene = go.Scene ?? Scene.Current;
         if (scene == null) return;
 
         // Inherited child inside a prefab instance: record as a PrefabRemovedGameObjects structural
@@ -2292,8 +2679,8 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
         scene.Remove(go);
         go.Dispose();
 
-        // Deleting an object dirties the scene (Unity semantics); see CreateGameObject.
-        EditorSceneManager.MarkDirty();
+        // Deleting an object dirties the owning scene (Unity semantics); see CreateGameObject.
+        EditorSceneManager.MarkSceneDirty(scene);
     }
 
     // ================================================================
@@ -2376,7 +2763,20 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
         int iconMode = (int)HierarchyGameObjectIconMode.ComponentsAndGizmos, Guid isolationRoot = default)
     {
         var scene = Scene.Current;
-        return new HierarchyTreeKey(scene, scene?.StructureVersion ?? 0, EditorSceneManager.ChangeVersion,
+        long structureVersion = scene?.StructureVersion ?? 0;
+        if (!PrefabEditingMode.IsEditing)
+        {
+            for (int i = 0; i < SceneManager.SceneCount; i++)
+            {
+                Scene loaded = SceneManager.GetSceneAt(i);
+                if (!loaded.IsDisposed && loaded.IsLoaded)
+                    structureVersion = (structureVersion * 31L) ^ loaded.StructureVersion;
+            }
+            if (SceneManager.GetDontDestroyOnLoadScene() is { IsDisposed: false } ddol)
+                structureVersion = (structureVersion * 31L) ^ (ddol.StructureVersion + 17L);
+            structureVersion = (structureVersion * 31L) ^ ((long)EditorSceneManager.SceneCount << 8 | (uint)EditorSceneManager.LoadedSceneCount);
+        }
+        return new HierarchyTreeKey(scene, structureVersion, EditorSceneManager.ChangeVersion,
             selectionDependent ? Selection.ChangeVersion : 0, searchText, PrefabEditingMode.IsEditing, SceneVisibilityManager.Version,
             Selection.PingedGuid, sceneExpanded, alphaSort, GameObjectClipboard.CutVersion, assetSource, assetStyleRevision, iconMode,
             isolationRoot);

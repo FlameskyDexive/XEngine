@@ -63,8 +63,7 @@ public static class PrefabEditingMode
         }
     }
 
-    private static EchoObject? _savedSceneState;
-    private static string? _savedScenePath;
+    private static EditorSceneManager.MultiSceneMemorySnapshot? _savedSceneSnapshot;
     private static float _autoSaveTimer;
     private const float AutoSaveDebounceSeconds = 0.4f;
 
@@ -78,8 +77,7 @@ public static class PrefabEditingMode
         for (int i = 0; i < s_stageStack.Count; i++)
             s_stageStack[i].EditingRoot = null;
         s_stageStack.Clear();
-        _savedSceneState = null;
-        _savedScenePath = null;
+        _savedSceneSnapshot = null;
         OriginalSceneName = null;
         _autoSaveTimer = 0f;
     }
@@ -169,13 +167,12 @@ public static class PrefabEditingMode
             return;
         }
 
-        // First stage level: capture original scene state.
+        // First stage level: capture original single- or multi-scene layout (including unloaded stubs & dirty flags).
         var currentScene = Scene.Current;
         if (currentScene != null)
         {
             OriginalSceneName = currentScene.Name;
-            _savedSceneState = Serializer.Serialize(currentScene);
-            _savedScenePath = EditorSceneManager.CurrentScenePath;
+            _savedSceneSnapshot = EditorSceneManager.CaptureMemorySnapshot();
         }
 
         PushStageInternal(prefabGuid, prefab);
@@ -388,24 +385,13 @@ public static class PrefabEditingMode
 
     private static void RestoreScene()
     {
-        if (_savedSceneState != null)
+        if (_savedSceneSnapshot != null && EditorSceneManager.RestoreMemorySnapshot(_savedSceneSnapshot))
         {
-            var restoredScene = Serializer.Deserialize<Scene>(_savedSceneState);
-            if (restoredScene != null)
-            {
-                Scene.Load(restoredScene);
-                Undo.Clear();
-                EditorSceneManager.CurrentScenePath = _savedScenePath;
-                EditorSceneManager.IsDirty = false;
-            }
-            else
-            {
-                Debug.LogWarning("[Prefab] Failed to restore scene. Creating default.");
-                SceneViewPanel.CreateAndLoadDefaultScene();
-            }
+            Undo.Clear();
         }
         else
         {
+            Debug.LogWarning("[Prefab] Failed to restore scene layout. Creating default.");
             SceneViewPanel.CreateAndLoadDefaultScene();
         }
     }
@@ -414,8 +400,7 @@ public static class PrefabEditingMode
     {
         s_stageStack.Clear();
         OriginalSceneName = null;
-        _savedSceneState = null;
-        _savedScenePath = null;
+        _savedSceneSnapshot = null;
         _autoSaveTimer = 0f;
     }
 }

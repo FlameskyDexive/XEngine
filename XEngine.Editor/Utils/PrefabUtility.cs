@@ -520,77 +520,89 @@ public static partial class PrefabUtility
     /// </summary>
     public static void RefreshAllInstances(Guid prefabGuid)
     {
-        var scene = Scene.Current;
-        if (scene == null) return;
-
         HashSet<Guid> affectedGuids = CollectAffectedPrefabGuids(prefabGuid);
         foreach (Guid guid in affectedGuids)
             _sourceCache.Remove(guid);
 
-        var roots = new List<GameObject>();
-        foreach (GameObject go in scene.AllObjects)
+        var scenesToRefresh = new List<Scene>();
+        for (int s = 0; s < Runtime.SceneManagement.SceneManager.SceneCount; s++)
         {
-            if (affectedGuids.Contains(go.PrefabAssetId) && IsInstanceRoot(go))
-                roots.Add(go);
+            Scene loaded = Runtime.SceneManagement.SceneManager.GetSceneAt(s);
+            if (!loaded.IsDisposed && loaded.IsLoaded)
+                scenesToRefresh.Add(loaded);
         }
-        if (roots.Count == 0) return;
+        if (Scene.Current is { IsDisposed: false } current && !scenesToRefresh.Contains(current))
+            scenesToRefresh.Add(current);
+        if (scenesToRefresh.Count == 0) return;
 
         var selectedGO = Selection.GetSelected<GameObject>().FirstOrDefault();
         GameObject? newSelection = null;
 
-        for (int i = 0; i < roots.Count; i++)
+        for (int s = 0; s < scenesToRefresh.Count; s++)
         {
-            GameObject root = roots[i];
-            if (AssetDatabase.Get(root.PrefabAssetId) is not PrefabAsset prefab)
-                continue;
-
-            var savedOverrides = root.PrefabOverrides.ToList();
-            var savedRemovedComps = root.HasPrefabRemovedComponents ? root.PrefabRemovedComponents.ToList() : new List<RemovedComponentOverride>();
-            var savedRemovedGos = root.HasPrefabRemovedGameObjects ? root.PrefabRemovedGameObjects.ToList() : new List<Guid>();
-            List<AddedComponentOverride> savedAddedComps = CaptureAddedComponentOverrides(root);
-            List<AddedGameObjectOverride> savedAddedGos = CaptureAddedGameObjectOverrides(root);
-
-            var savedName = root.Name;
-            var pos = root.Transform.Position;
-            var rot = root.Transform.Rotation;
-            var scale = root.Transform.LocalScale;
-            var parent = root.Parent;
-            var siblingIdx = root.GetSiblingIndex() ?? -1;
-            var rootIdx = parent == null ? scene.GetRootIndex(root) : -1;
-
-            var fresh = prefab.Instantiate();
-            if (fresh == null) continue;
-
-            // Preserve identifiers from the old instance so undo records & overrides stay valid.
-            CopyIdentifiers(root, fresh);
-
-            // Re-apply structural overrides onto the freshly instantiated tree before property overrides.
-            ApplyStructuralOverridesToInstance(fresh, savedRemovedGos, savedRemovedComps, savedAddedGos, savedAddedComps);
-
-            fresh.PrefabOverrides = savedOverrides;
-            if (savedRemovedComps.Count > 0) fresh.PrefabRemovedComponents = savedRemovedComps;
-            if (savedRemovedGos.Count > 0) fresh.PrefabRemovedGameObjects = savedRemovedGos;
-            fresh.Name = savedName;
-            ApplyPropertyOverridesToInstance(fresh, savedOverrides);
-            fresh.Transform.Position = pos;
-            fresh.Transform.Rotation = rot;
-            fresh.Transform.LocalScale = scale;
-
-            scene.Remove(root);
-            root.Dispose();
-            scene.Add(fresh);
-            if (parent != null)
+            Scene scene = scenesToRefresh[s];
+            var roots = new List<GameObject>();
+            foreach (GameObject go in scene.AllObjects)
             {
-                fresh.SetParent(parent);
-                if (siblingIdx >= 0) fresh.SetSiblingIndex(siblingIdx);
+                if (affectedGuids.Contains(go.PrefabAssetId) && IsInstanceRoot(go))
+                    roots.Add(go);
             }
-            else if (rootIdx >= 0)
-            {
-                scene.SetRootIndex(fresh, rootIdx);
-            }
+            if (roots.Count == 0) continue;
 
-            if (selectedGO == root)
-                newSelection = fresh;
+            for (int i = 0; i < roots.Count; i++)
+            {
+                GameObject root = roots[i];
+                if (AssetDatabase.Get(root.PrefabAssetId) is not PrefabAsset prefab)
+                    continue;
+
+                var savedOverrides = root.PrefabOverrides.ToList();
+                var savedRemovedComps = root.HasPrefabRemovedComponents ? root.PrefabRemovedComponents.ToList() : new List<RemovedComponentOverride>();
+                var savedRemovedGos = root.HasPrefabRemovedGameObjects ? root.PrefabRemovedGameObjects.ToList() : new List<Guid>();
+                List<AddedComponentOverride> savedAddedComps = CaptureAddedComponentOverrides(root);
+                List<AddedGameObjectOverride> savedAddedGos = CaptureAddedGameObjectOverrides(root);
+
+                var savedName = root.Name;
+                var pos = root.Transform.Position;
+                var rot = root.Transform.Rotation;
+                var scale = root.Transform.LocalScale;
+                var parent = root.Parent;
+                var siblingIdx = root.GetSiblingIndex() ?? -1;
+                var rootIdx = parent == null ? scene.GetRootIndex(root) : -1;
+
+                var fresh = prefab.Instantiate();
+                if (fresh == null) continue;
+
+                // Preserve identifiers from the old instance so undo records & overrides stay valid.
+                CopyIdentifiers(root, fresh);
+
+                // Re-apply structural overrides onto the freshly instantiated tree before property overrides.
+                ApplyStructuralOverridesToInstance(fresh, savedRemovedGos, savedRemovedComps, savedAddedGos, savedAddedComps);
+
+                fresh.PrefabOverrides = savedOverrides;
+                if (savedRemovedComps.Count > 0) fresh.PrefabRemovedComponents = savedRemovedComps;
+                if (savedRemovedGos.Count > 0) fresh.PrefabRemovedGameObjects = savedRemovedGos;
+                fresh.Name = savedName;
+                ApplyPropertyOverridesToInstance(fresh, savedOverrides);
+                fresh.Transform.Position = pos;
+                fresh.Transform.Rotation = rot;
+                fresh.Transform.LocalScale = scale;
+
+                scene.Remove(root);
+                root.Dispose();
+                scene.Add(fresh);
+                if (parent != null)
+                {
+                    fresh.SetParent(parent);
+                    if (siblingIdx >= 0) fresh.SetSiblingIndex(siblingIdx);
+                }
+                else if (rootIdx >= 0)
+                {
+                    scene.SetRootIndex(fresh, rootIdx);
+                }
+
+                if (selectedGO == root)
+                    newSelection = fresh;
+            }
         }
 
         if (newSelection != null)

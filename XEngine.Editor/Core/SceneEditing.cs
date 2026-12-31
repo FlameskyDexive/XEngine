@@ -14,6 +14,7 @@ using XEngine.Editor.Utils;
 using XEngine.Runtime;
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.SceneManagement;
 using XEngine.Vector;
 
 namespace XEngine.Editor.Core;
@@ -24,8 +25,32 @@ internal static class SceneLocator
     /// <summary>Identifiers produced by the steps of the running batch; <c>$0</c> is the first step.</summary>
     internal static List<Guid>? BatchResults;
 
-    public static Scene RequireScene()
-        => Scene.Current is { IsDisposed: false } scene ? scene : throw new SceneToolException("No scene is open.");
+    public static Scene RequireScene(string? sceneNameOrPath = null)
+    {
+        if (!string.IsNullOrWhiteSpace(sceneNameOrPath))
+        {
+            Scene? found = ResolveOpenScene(sceneNameOrPath);
+            if (found != null && !found.IsDisposed) return found;
+            throw new SceneToolException($"No loaded scene matches '{sceneNameOrPath}'.");
+        }
+        return Scene.Current is { IsDisposed: false } scene ? scene : throw new SceneToolException("No scene is open.");
+    }
+
+    public static Scene? ResolveOpenScene(string? sceneNameOrPath)
+    {
+        if (string.IsNullOrWhiteSpace(sceneNameOrPath)) return Scene.Current;
+        string trimmed = sceneNameOrPath.Trim();
+        if (string.Equals(trimmed, "DontDestroyOnLoad", StringComparison.OrdinalIgnoreCase))
+            return SceneManager.GetDontDestroyOnLoadScene();
+        Scene? byPath = SceneManager.GetSceneByPath(trimmed);
+        if (byPath != null && !byPath.IsDisposed) return byPath;
+        Scene? byName = SceneManager.GetSceneByName(trimmed);
+        if (byName != null && !byName.IsDisposed) return byName;
+        var slot = EditorSceneManager.FindSlotByPath(trimmed);
+        if (slot is { IsLoaded: true, Scene: { IsDisposed: false } slotScene })
+            return slotScene;
+        return null;
+    }
 
     public static string PathOf(GameObject go)
     {
@@ -37,13 +62,61 @@ internal static class SceneLocator
         => go.HideFlags.HasFlag(HideFlags.Hide) || go.HideFlags.HasFlag(HideFlags.HideAndDontSave);
 
     /// <summary>Scene objects in hierarchy order with their depth. Editor-only hidden objects are skipped.</summary>
-    public static IEnumerable<(GameObject Object, int Depth)> Walk(GameObject? parent = null, int depth = 0)
+    public static IEnumerable<(GameObject Object, int Depth)> Walk(GameObject? parent = null, int depth = 0, Scene? scene = null)
     {
-        foreach (GameObject go in parent != null ? parent.Children : RequireScene().RootObjects)
+        if (parent != null)
+        {
+            foreach (GameObject go in parent.Children)
+            {
+                if (IsHidden(go)) continue;
+                yield return (go, depth);
+                foreach (var child in Walk(go, depth + 1, scene)) yield return child;
+            }
+            yield break;
+        }
+
+        if (scene != null)
+        {
+            foreach (GameObject go in scene.RootObjects)
+            {
+                if (IsHidden(go)) continue;
+                yield return (go, depth);
+                foreach (var child in Walk(go, depth + 1, scene)) yield return child;
+            }
+            yield break;
+        }
+
+        // Default: walk all loaded managed scenes (including DontDestroyOnLoad) so multi-scene objects are found.
+        if (SceneManager.SceneCount > 1 || SceneManager.GetDontDestroyOnLoadScene() != null)
+        {
+            for (int s = 0; s < SceneManager.SceneCount; s++)
+            {
+                Scene loaded = SceneManager.GetSceneAt(s);
+                if (loaded.IsDisposed || !loaded.IsLoaded) continue;
+                foreach (GameObject go in loaded.RootObjects)
+                {
+                    if (IsHidden(go)) continue;
+                    yield return (go, depth);
+                    foreach (var child in Walk(go, depth + 1, loaded)) yield return child;
+                }
+            }
+            if (SceneManager.GetDontDestroyOnLoadScene() is { IsDisposed: false } ddol)
+            {
+                foreach (GameObject go in ddol.RootObjects)
+                {
+                    if (IsHidden(go)) continue;
+                    yield return (go, depth);
+                    foreach (var child in Walk(go, depth + 1, ddol)) yield return child;
+                }
+            }
+            yield break;
+        }
+
+        foreach (GameObject go in RequireScene().RootObjects)
         {
             if (IsHidden(go)) continue;
             yield return (go, depth);
-            foreach (var child in Walk(go, depth + 1)) yield return child;
+            foreach (var child in Walk(go, depth + 1, null)) yield return child;
         }
     }
 

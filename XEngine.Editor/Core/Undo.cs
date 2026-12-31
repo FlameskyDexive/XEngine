@@ -9,6 +9,7 @@ using XEngine.Editor.GUI.SceneView;
 using XEngine.PaperUI;
 using XEngine.Runtime;
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.SceneManagement;
 using XEngine.Vector;
 
 namespace XEngine.Editor.Core;
@@ -543,14 +544,15 @@ public static partial class Undo
         var goId = go.Identifier;
         var parentId = go.Parent?.Identifier ?? Guid.Empty;
         var siblingIndex = go.Parent != null ? go.Parent.Children.IndexOf(go) : go.Scene?.GetRootIndex(go) ?? -1;
+        Scene? ownerScene = go.Scene;
 
         return new ActionRecord(
             undo: () =>
             {
-                var scene = Scene.Current;
-                if (scene == null) return;
-                var target = FindGameObjectByIdentifier(scene, goId);
+                var target = FindGO(goId);
                 if (target == null) return;
+                var scene = target.Scene ?? ResolveScene(ownerScene);
+                if (scene == null) return;
 
                 if (Selection.IsSelected(target))
                     Selection.Clear();
@@ -559,16 +561,17 @@ public static partial class Undo
                     scene.Remove(child);
                 scene.Remove(target);
                 target.Dispose();
+                EditorSceneManager.MarkSceneDirty(scene);
             },
             redo: () =>
             {
-                var scene = Scene.Current;
+                var scene = ResolveScene(ownerScene);
                 if (scene == null) return;
 
                 if (Recreate(scene, serialized, parentId, siblingIndex) is not { } restored) return;
 
                 Selection.Select(restored);
-                EditorSceneManager.MarkDirty();
+                EditorSceneManager.MarkSceneDirty(scene);
             });
     }
 
@@ -609,24 +612,25 @@ public static partial class Undo
         var parentId = go.Parent?.Identifier ?? Guid.Empty;
         var siblingIndex = go.Parent != null ? go.Parent.Children.IndexOf(go) : go.Scene?.GetRootIndex(go) ?? -1;
         var goId = go.Identifier;
+        Scene? ownerScene = go.Scene;
 
         RegisterAction(description,
             undo: () =>
             {
-                var scene = Scene.Current;
+                var scene = ResolveScene(ownerScene);
                 if (scene == null) return;
 
                 if (Recreate(scene, serialized, parentId, siblingIndex) is not { } restored) return;
 
                 Selection.Select(restored);
-                EditorSceneManager.MarkDirty();
+                EditorSceneManager.MarkSceneDirty(scene);
             },
             redo: () =>
             {
-                var scene = Scene.Current;
-                if (scene == null) return;
-                var target = FindGameObjectByIdentifier(scene, goId);
+                var target = FindGO(goId);
                 if (target == null) return;
+                var scene = target.Scene ?? ResolveScene(ownerScene);
+                if (scene == null) return;
 
                 if (Selection.IsSelected(target))
                     Selection.Clear();
@@ -635,7 +639,7 @@ public static partial class Undo
                     scene.Remove(child);
                 scene.Remove(target);
                 target.Dispose();
-                EditorSceneManager.MarkDirty();
+                EditorSceneManager.MarkSceneDirty(scene);
             });
     }
 
@@ -959,7 +963,7 @@ public static partial class Undo
         // provenance-bearing delta is raised via OnPropertyChanged for the journal (A2) / MCP (B3).
         var propertyRecords = new List<PropertyRecord>();
         var changeEvents = _onPropertyChangedHasSubscribers ? new List<PropertyChangedEventArgs>() : null;
-        bool sceneChanged = false;
+        HashSet<Scene>? dirtyScenes = null;
 
         try
         {
@@ -977,8 +981,11 @@ public static partial class Undo
                     {
                         propertyRecords.Add(new PropertyRecord(target, before, after));
                         var targetScene = target is MonoBehaviour component ? component.Scene
-                            : target is GameObject gameObject ? gameObject.Scene : null;
-                        if (targetScene != null && ReferenceEquals(targetScene, Scene.Current)) sceneChanged = true;
+                            : target is GameObject gameObject ? gameObject.Scene
+                            : target is Scene directScene ? directScene : null;
+                        if (targetScene != null && !targetScene.IsDisposed
+                            && (SceneManager.IsSceneLoaded(targetScene) || ReferenceEquals(targetScene, Scene.Current)))
+                            (dirtyScenes ??= new HashSet<Scene>()).Add(targetScene);
 
                         // Only build the structured delta + provenance when someone is listening, so the
                         // editor pays zero cost when the journal / MCP server aren't attached.
@@ -1007,9 +1014,10 @@ public static partial class Undo
             _pendingSnapshots.Clear();
         }
 
-        // PropertyGrid setters mutate components directly. Creating an Undo step alone does not
-        // dirty the scene; also notify on coalesced changes while it is already dirty.
-        if (sceneChanged) EditorSceneManager.MarkDirty();
+        // PropertyGrid setters mutate components directly. Mark each mutated scene dirty specifically.
+        if (dirtyScenes != null)
+            foreach (Scene dirtyScene in dirtyScenes)
+                EditorSceneManager.MarkSceneDirty(dirtyScene);
 
         // Raise change events (outside the snapshot loop so handlers can't observe mid-iteration state).
         if (changeEvents is not null)
@@ -1244,14 +1252,37 @@ public static partial class Undo
     //  Identifier-Based Resolution (for undo lambdas)
     // ================================================================
 
+    private static Scene? ResolveScene(Scene? preferred)
+        => preferred is { IsDisposed: false, IsLoaded: true } ? preferred : Scene.Current;
+
     /// <summary>
-    /// Find a GameObject by identifier in the current scene. Returns null if not found.
-    /// Use this in undo/redo lambdas instead of capturing GO references directly.
+    /// Find a GameObject by identifier across all currently loaded scenes (including DontDestroyOnLoad).
+    /// Returns null if not found. Use this in undo/redo lambdas instead of capturing GO references directly.
     /// </summary>
     public static GameObject? FindGO(Guid identifier)
     {
-        var scene = Scene.Current;
-        if (scene == null) return null;
+        for (int i = 0; i < SceneManager.SceneCount; i++)
+        {
+            Scene s = SceneManager.GetSceneAt(i);
+            if (s.IsDisposed || !s.IsLoaded) continue;
+            GameObject? found = FindGOInScene(s, identifier);
+            if (found != null) return found;
+        }
+
+        if (SceneManager.GetDontDestroyOnLoadScene() is { IsDisposed: false } ddol)
+        {
+            GameObject? found = FindGOInScene(ddol, identifier);
+            if (found != null) return found;
+        }
+
+        if (Scene.Current is { IsDisposed: false } current && !SceneManager.IsSceneLoaded(current))
+            return FindGOInScene(current, identifier);
+
+        return null;
+    }
+
+    private static GameObject? FindGOInScene(Scene scene, Guid identifier)
+    {
         foreach (var root in scene.RootObjects)
         {
             var found = root.FindChildByIdentifier(identifier);
@@ -1261,12 +1292,32 @@ public static partial class Undo
     }
 
     /// <summary>
-    /// Find a MonoBehaviour component by identifier across all GOs in the current scene.
+    /// Find a MonoBehaviour component by identifier across all GOs in all currently loaded scenes.
     /// </summary>
     public static MonoBehaviour? FindComponent(Guid identifier)
     {
-        var scene = Scene.Current;
-        if (scene == null) return null;
+        for (int i = 0; i < SceneManager.SceneCount; i++)
+        {
+            Scene s = SceneManager.GetSceneAt(i);
+            if (s.IsDisposed || !s.IsLoaded) continue;
+            MonoBehaviour? comp = FindComponentInScene(s, identifier);
+            if (comp != null) return comp;
+        }
+
+        if (SceneManager.GetDontDestroyOnLoadScene() is { IsDisposed: false } ddol)
+        {
+            MonoBehaviour? comp = FindComponentInScene(ddol, identifier);
+            if (comp != null) return comp;
+        }
+
+        if (Scene.Current is { IsDisposed: false } current && !SceneManager.IsSceneLoaded(current))
+            return FindComponentInScene(current, identifier);
+
+        return null;
+    }
+
+    private static MonoBehaviour? FindComponentInScene(Scene scene, Guid identifier)
+    {
         foreach (var go in scene.AllObjects)
         {
             var comp = go.GetComponentByIdentifier(identifier);
@@ -1278,5 +1329,5 @@ public static partial class Undo
     // Private alias used by PropertyRecord
     private static MonoBehaviour? FindComponentByIdentifier(Guid identifier) => FindComponent(identifier);
 
-    private static GameObject? FindGameObjectByIdentifier(Scene scene, Guid identifier) => FindGO(identifier);
+    private static GameObject? FindGameObjectByIdentifier(Scene scene, Guid identifier) => FindGOInScene(scene, identifier) ?? FindGO(identifier);
 }

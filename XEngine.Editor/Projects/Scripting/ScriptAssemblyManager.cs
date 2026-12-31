@@ -957,6 +957,35 @@ public static class ScriptAssemblyManager
                 string sidecar = (originalPath ?? "") + "\n" + savedId.ToString();
                 File.WriteAllText(project.AutoSaveScenePath + ".meta", sidecar);
 
+                // Persist full multi-scene layout when >1 scenes (or unloaded stubs) are open.
+                var multiSnap = EditorSceneManager.CaptureMemorySnapshot();
+                string multiPath = project.AutoSaveScenePath + ".multiscene";
+                if (multiSnap.Entries.Count > 1)
+                {
+                    var root = EchoObject.NewCompound();
+                    root["activeIndex"] = new EchoObject(multiSnap.ActiveIndex);
+                    var list = EchoObject.NewList();
+                    for (int i = 0; i < multiSnap.Entries.Count; i++)
+                    {
+                        var e = multiSnap.Entries[i];
+                        var item = EchoObject.NewCompound();
+                        item["path"] = new EchoObject(e.Path ?? "");
+                        item["displayName"] = new EchoObject(e.DisplayName);
+                        item["isLoaded"] = new EchoObject(e.IsLoaded);
+                        item["isDirty"] = new EchoObject(e.IsDirty);
+                        item["guid"] = new EchoObject(e.AssetGuid.ToString());
+                        if (e.SerializedScene != null)
+                            item["scene"] = e.SerializedScene;
+                        list.ListAdd(item);
+                    }
+                    root["entries"] = list;
+                    File.WriteAllText(multiPath, root.WriteToString());
+                }
+                else if (File.Exists(multiPath))
+                {
+                    File.Delete(multiPath);
+                }
+
                 Runtime.Debug.Log("[ScriptAssemblyManager] Scene auto-saved for restart.");
             }
         }

@@ -186,7 +186,9 @@ public class EnvironmentPanel : DockPanel, IScriptReloadCleanup
             .BackgroundColor(chrome.ToolbarBackground).Enter())
         {
             paper.Box("env_toolbar_title").Height(ToolbarHeight - 10).Margin(2, 0, 0, 0)
-                .Text($"{EditorIcons.Sun}  Lighting", font).TextColor(chrome.Text)
+                .Text(EditorSceneManager.LoadedSceneCount > 1 && Scene.Current != null
+                    ? $"{EditorIcons.Sun}  Lighting  (Active Scene: {Scene.Current.Name})"
+                    : $"{EditorIcons.Sun}  Lighting", font).TextColor(chrome.Text)
                 .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft)
                 .IsNotInteractable();
             if (compact)

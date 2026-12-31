@@ -226,7 +226,21 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
             HandleSceneDrop(paper, list);
             HeaderStrip(paper, "bp_scenes_h", Loc.Get("build.scenes_header"), font, () =>
             {
-                EditorGUI.Chip(paper, "bp_scenes_add", Loc.Get("build.add_open"), () => AddScene(EditorSceneManager.CurrentScenePath));
+                EditorGUI.Chip(paper, "bp_scenes_add", Loc.Get("build.add_open"), () =>
+                {
+                    var openScenes = EditorSceneManager.OpenScenes;
+                    bool addedAny = false;
+                    for (int idx = 0; idx < openScenes.Count; idx++)
+                    {
+                        if (!string.IsNullOrEmpty(openScenes[idx].Path))
+                        {
+                            AddScene(openScenes[idx].Path);
+                            addedAny = true;
+                        }
+                    }
+                    if (!addedAny)
+                        AddScene(EditorSceneManager.CurrentScenePath);
+                });
                 EditorGUI.Chip(paper, "bp_scenes_pick", $"{EditorIcons.Plus}  {Loc.Get("build.add_scene")}", () =>
                 {
                     Guid profileGuid = _buildSettings.ActiveProfileGuid;

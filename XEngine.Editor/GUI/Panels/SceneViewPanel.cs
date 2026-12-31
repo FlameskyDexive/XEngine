@@ -165,7 +165,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
     internal static void ToggleColliderEditor(MonoBehaviour component)
     {
-        if (!ColliderSceneEditor.CanEdit(component) || component.Scene != Scene.Current ||
+        if (!ColliderSceneEditor.CanEdit(component) || !IsInOpenScene(component.Scene) ||
             Selection.Count != 1 || !Selection.IsSelected(component.GameObject) ||
             component.GameObject.GetComponentByIdentifier(component.Identifier) != component) return;
         bool editing = ActiveSceneViewEditor is ColliderSceneEditor current && current.Target == component;
@@ -187,7 +187,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     {
         var selectedGO = Selection.GetSelected<GameObject>().FirstOrDefault();
         if (ActiveSceneViewEditor is ColliderSceneEditor edit &&
-            (Selection.Count != 1 || edit.Target.IsDisposed || edit.Target.Scene != Scene.Current ||
+            (Selection.Count != 1 || edit.Target.IsDisposed || !IsInOpenScene(edit.Target.Scene) ||
              selectedGO?.GetComponentByIdentifier(edit.Target.Identifier) != edit.Target))
             DeactivateSceneViewEditor();
         if (selectedGO == null || selectedGO == ActiveSceneViewTarget)
@@ -613,7 +613,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         var sceneEditor = ActiveSceneViewEditor;
         bool suppressDefault = sceneEditor != null && sceneEditor.DrawToolbar(paper, "sv_sce", font);
         var selected = Selection.Count == 1 ? Selection.Selected[0] as GameObject : null;
-        bool showCollider = selected is { IsDisposed: false } && selected.Scene == Scene.Current && HasEditableCollider(selected);
+        bool showCollider = selected is { IsDisposed: false } && IsInOpenScene(selected.Scene) && HasEditableCollider(selected);
         bool editing = sceneEditor is ColliderSceneEditor;
         if (!suppressDefault)
             DrawDefaultToolbar(paper, horizontal, showCollider, editing);
@@ -773,7 +773,33 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         return _previewCamera;
     }
 
-    internal static List<Camera> CollectSceneCameras() => CollectSceneCameras(Scene.Current);
+    private static bool IsInOpenScene(Scene? scene)
+        => scene != null && !scene.IsDisposed
+           && (ReferenceEquals(scene, Scene.Current)
+               || Runtime.SceneManagement.SceneManager.IsSceneLoaded(scene)
+               || scene.IsDontDestroyOnLoadScene);
+
+    internal static List<Camera> CollectSceneCameras()
+    {
+        if (PrefabEditingMode.IsEditing || Runtime.SceneManagement.SceneManager.SceneCount <= 1)
+            return CollectSceneCameras(Scene.Current);
+
+        var list = new List<Camera>();
+        for (int s = 0; s < Runtime.SceneManagement.SceneManager.SceneCount; s++)
+        {
+            Scene loaded = Runtime.SceneManagement.SceneManager.GetSceneAt(s);
+            if (!loaded.IsDisposed && loaded.IsLoaded)
+                loaded.CollectEnabledCameras(list);
+        }
+        if (Runtime.SceneManagement.SceneManager.GetDontDestroyOnLoadScene() is { IsDisposed: false } ddol)
+            ddol.CollectEnabledCameras(list);
+        for (int i = list.Count - 1; i >= 0; i--)
+        {
+            GameObject? go = list[i].GameObject;
+            if (go == null || go.HideFlags.HasFlag(HideFlags.HideAndDontSave)) list.RemoveAt(i);
+        }
+        return list;
+    }
 
     /// <summary>Enabled scene cameras for the camera preview overlay. Runs every frame the overlay is
     /// open, so it reads the scene's camera registry instead of walking all objects (~4 ms at 100k
@@ -981,7 +1007,17 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             bool continuous = !pauseContinuousForGameView && (Runtime.Application.IsPlaying
                 || !EditorSettings.Instance.OnDemandRendering
                 || IsAlwaysRefreshActive(windowFocused));
-            long sceneVersion = EditorSceneManager.ChangeVersion ^ ((long)scene.StructureVersion << 24);
+            long combinedStructVer = scene.StructureVersion;
+            if (!PrefabEditingMode.IsEditing && Runtime.SceneManagement.SceneManager.SceneCount > 1)
+            {
+                for (int s = 0; s < Runtime.SceneManagement.SceneManager.SceneCount; s++)
+                {
+                    Scene loaded = Runtime.SceneManagement.SceneManager.GetSceneAt(s);
+                    if (!loaded.IsDisposed && loaded.IsLoaded)
+                        combinedStructVer = (combinedStructVer * 31L) ^ loaded.StructureVersion;
+                }
+            }
+            long sceneVersion = EditorSceneManager.ChangeVersion ^ (combinedStructVer << 24);
             bool scheduled = _renderSchedule.ShouldRender(
                 continuous,
                 scene,
@@ -1469,15 +1505,19 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         GameObject? bestHit = null;
         float bestDist = float.MaxValue;
 
-        foreach (var go in scene.ActiveObjects)
+        var scenes = CollectPickableScenes(scene);
+        for (int s = 0; s < scenes.Count; s++)
         {
-            if (go.HideFlags.HasFlag(HideFlags.Hide)) continue;
-            if (!SceneVisibilityManager.IsPickingEnabledInHierarchy(go)) continue;
-
-            if (HitRenderable(go, ray, out float dist) && dist < bestDist)
+            foreach (var go in scenes[s].ActiveObjects)
             {
-                bestDist = dist;
-                bestHit = go;
+                if (go.HideFlags.HasFlag(HideFlags.Hide)) continue;
+                if (!SceneVisibilityManager.IsPickingEnabledInHierarchy(go)) continue;
+
+                if (HitRenderable(go, ray, out float dist) && dist < bestDist)
+                {
+                    bestDist = dist;
+                    bestHit = go;
+                }
             }
         }
 
@@ -1489,9 +1529,12 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         GameCanvas.EditorWorldSpaceOverride = true;
         try
         {
-            GameObject? uiHit = UIPicker.Pick(scene, ray);
-            if (uiHit != null && SceneVisibilityManager.IsPickingEnabledInHierarchy(uiHit))
-                return uiHit;
+            for (int s = 0; s < scenes.Count; s++)
+            {
+                GameObject? uiHit = UIPicker.Pick(scenes[s], ray);
+                if (uiHit != null && SceneVisibilityManager.IsPickingEnabledInHierarchy(uiHit))
+                    return uiHit;
+            }
         }
         finally
         {
@@ -1499,6 +1542,24 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         }
 
         return bestHit;
+    }
+
+    private static List<Scene> CollectPickableScenes(Scene primary)
+    {
+        var scenes = new List<Scene>(4);
+        if (!PrefabEditingMode.IsEditing && Runtime.SceneManagement.SceneManager.SceneCount > 1)
+        {
+            for (int s = 0; s < Runtime.SceneManagement.SceneManager.SceneCount; s++)
+            {
+                Scene loaded = Runtime.SceneManagement.SceneManager.GetSceneAt(s);
+                if (!loaded.IsDisposed && loaded.IsLoaded) scenes.Add(loaded);
+            }
+            if (Runtime.SceneManagement.SceneManager.GetDontDestroyOnLoadScene() is { IsDisposed: false } ddol)
+                scenes.Add(ddol);
+        }
+        if (scenes.Count == 0 && !primary.IsDisposed)
+            scenes.Add(primary);
+        return scenes;
     }
 
     private void PickObject(Scene scene, Float2 screenPos, Float2 panelSize)
@@ -1548,14 +1609,18 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         List<(GameObject go, float dist)> hits)
     {
         var ray = camera.ScreenPointToRay(screenPos, panelSize);
+        var scenes = CollectPickableScenes(scene);
 
-        foreach (var go in scene.ActiveObjects)
+        for (int s = 0; s < scenes.Count; s++)
         {
-            if (go.HideFlags.HasFlag(HideFlags.Hide)) continue;
-            if (!SceneVisibilityManager.IsPickingEnabledInHierarchy(go)) continue;
+            foreach (var go in scenes[s].ActiveObjects)
+            {
+                if (go.HideFlags.HasFlag(HideFlags.Hide)) continue;
+                if (!SceneVisibilityManager.IsPickingEnabledInHierarchy(go)) continue;
 
-            if (HitRenderable(go, ray, out float dist))
-                hits.Add((go, dist));
+                if (HitRenderable(go, ray, out float dist))
+                    hits.Add((go, dist));
+            }
         }
         hits.Sort(static (a, b) => a.dist.CompareTo(b.dist));
 
@@ -1564,9 +1629,15 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         GameCanvas.EditorWorldSpaceOverride = true;
         try
         {
-            GameObject? uiHit = UIPicker.Pick(scene, ray);
-            if (uiHit != null && SceneVisibilityManager.IsPickingEnabledInHierarchy(uiHit))
-                hits.Insert(0, (uiHit, 0f));
+            for (int s = 0; s < scenes.Count; s++)
+            {
+                GameObject? uiHit = UIPicker.Pick(scenes[s], ray);
+                if (uiHit != null && SceneVisibilityManager.IsPickingEnabledInHierarchy(uiHit))
+                {
+                    hits.Insert(0, (uiHit, 0f));
+                    break;
+                }
+            }
         }
         finally
         {

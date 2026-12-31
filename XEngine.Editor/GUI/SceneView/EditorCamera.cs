@@ -323,6 +323,7 @@ public class EditorCamera : IDisposable
             DisplayGrid = ShowGrid,
             EditorGrid = EditorGrid,
             IsSceneView = true,
+            RenderAllManagedScenes = !PrefabEditingMode.IsEditing,
             PublishTargetColorEncoding = true,
             DebugView = DebugView,
             SkipUI = !drawUI,
