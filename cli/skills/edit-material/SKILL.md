@@ -32,6 +32,11 @@ xengine-cli material-patch --project <root> --material Assets/Materials/Player.m
 - Int: `_properties/_ints/<Name>`.
 - Vector: `_properties/_vectors2|3|4/<Name>/X|Y|Z|W`.
 - Texture binding: `_properties/_textures/<Name>/AssetID` → texture GUID.
+- Whole value: `_properties/_colors/<Name>` → `"r,g,b,a"`, `_properties/_vectors2|3|4/<Name>` →
+  `"x,y[,z[,w]]"`, `_properties/_textures/<Name>` → texture GUID.
+- The `_properties/` prefix is optional. Buckets are Echo dictionaries; `material-patch` reads and keeps
+  whichever form the file uses (the editor saves an `entries` list, the built-in defaults are plain) and
+  repairs the unreadable `Key`/`Value` casing an earlier `asset_create`/Unity migration wrote.
 
 ## Drift protection + idempotency
 - `--expected-before-hash`: if the material changed since you read it, you get `stale_state` (re-read

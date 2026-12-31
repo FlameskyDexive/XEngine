@@ -452,7 +452,7 @@ internal static class EchoFacade
     /// so an integer literal like "5" lands as 5F — a Long would be silently deserialized as 0 by
     /// float-typed fields (e.g. Float3 transform channels).
     /// </param>
-    private static EchoObject ParseLiteral(string s, EchoObject? existing = null)
+    internal static EchoObject ParseLiteral(string s, EchoObject? existing = null)
     {
         bool floatTarget = existing != null
             && (existing.TagType == EchoType.Float || existing.TagType == EchoType.Double);
@@ -556,22 +556,22 @@ internal static class EchoFacade
             shaderGuid = sid.StringValue;
         }
 
-        // Properties: each bucket is a compound of {name: value}. Surface every entry with its bucket
-        // as the category so the AI knows how to address it in a patch path.
+        // Properties: each bucket is an Echo dictionary (entries list or plain {name: value}). Surface
+        // every entry with its bucket as the category so the AI knows how to address it in a patch path.
         var props = new List<MaterialProperty>();
         if (mat.TryGet("_properties", out EchoObject? properties) && properties!.TagType == EchoType.Compound)
         {
             // Bucket short-name → friendly category. The on-disk keys are _colors, _floats, etc.
             foreach (string bucketKey in properties.GetNames())
             {
-                if (!properties.TryGet(bucketKey, out EchoObject? bucket) || bucket!.TagType != EchoType.Compound)
+                if (bucketKey.StartsWith('$')
+                    || !properties.TryGet(bucketKey, out EchoObject? bucket) || bucket!.TagType != EchoType.Compound)
                 {
                     continue;
                 }
                 string category = bucketKey.TrimStart('_');
-                foreach (string propName in bucket.GetNames())
+                foreach ((string propName, EchoObject? val) in MaterialEchoBuckets.Enumerate(bucket))
                 {
-                    EchoObject? val = bucket.TryGet(propName, out EchoObject? v) ? v : null;
                     props.Add(new MaterialProperty(propName, category, DescribeMaterialValue(val)));
                 }
             }

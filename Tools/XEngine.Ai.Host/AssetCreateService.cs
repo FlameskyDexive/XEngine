@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -67,7 +66,7 @@ public sealed class AssetCreateService
         if (properties is { Count: > 0 })
         {
             foreach (SceneFieldPatch patch in properties)
-                ApplyMaterialPatch(mat, patch);
+                MaterialEchoBuckets.Apply(mat, patch.Path, patch.Value);
         }
 
         string afterHash = ProvenancedDelta.ContentHash(mat);
@@ -130,59 +129,13 @@ public sealed class AssetCreateService
         shaderRef["AssetID"] = new EchoObject(shaderGuid.ToString());
         root["_shader"] = shaderRef;
 
+        // Every PropertyState bucket, empty, in the form the engine writes them (see MaterialEchoBuckets).
         EchoObject props = EchoObject.NewCompound();
         props["$id"] = new EchoObject(2);
-        props["_colors"] = MakeEntriesCompound(3);
-        props["_vectors2"] = MakeEntriesCompound(4);
-        props["_vectors3"] = MakeEntriesCompound(5);
-        props["_vectors4"] = MakeEntriesCompound(6);
-        props["_floats"] = MakeEntriesCompound(7);
-        props["_ints"] = MakeEntriesCompound(8);
-        props["_matrices"] = MakeEntriesCompound(9);
-        props["_matrixArr"] = MakeEntriesCompound(10);
-        props["_textures"] = MakeEntriesCompound(11);
+        for (int i = 0; i < MaterialEchoBuckets.All.Length; i++)
+            props[MaterialEchoBuckets.All[i]] = MaterialEchoBuckets.NewBucket(3 + i);
         root["_properties"] = props;
         return root;
-    }
-
-    internal static void ApplyMaterialPatch(EchoObject materialRoot, SceneFieldPatch patch)
-    {
-        string path = patch.Path.Trim().TrimStart('/');
-        EchoObject props = materialRoot.Get("_properties")!;
-
-        // Support ergonomic property paths like "_textures/_MainTex" or "_colors/_MainColor" or
-        // "_floats/_AlphaCutoff" or "_ints/_Cull" or "_vectors2/_Tiling" or "_vectors4/_FaceX".
-        string[] segs = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        if (segs.Length >= 2 && segs[0] is "_textures" or "_colors" or "_floats" or "_ints" or "_vectors2" or "_vectors3" or "_vectors4")
-        {
-            string bucket = segs[0];
-            string key = segs[1];
-            EchoObject? bucketCompound = props.Get(bucket);
-            if (bucketCompound is null) return;
-            EchoObject entries = bucketCompound.Get("entries")!;
-            EchoObject? existing = FindEntry(entries, key);
-            if (existing is null)
-            {
-                existing = EchoObject.NewCompound();
-                existing["Key"] = new EchoObject(key);
-                entries.ListAdd(existing);
-            }
-
-            existing["Value"] = bucket switch
-            {
-                "_textures" => MakeAssetRefValue(patch.Value),
-                "_colors" => ParseColorValue(patch.Value),
-                "_floats" => new EchoObject(ParseFloat(patch.Value)),
-                "_ints" => new EchoObject(ParseInt(patch.Value)),
-                "_vectors2" => ParseVectorValue(patch.Value, 2),
-                "_vectors3" => ParseVectorValue(patch.Value, 3),
-                "_vectors4" => ParseVectorValue(patch.Value, 4),
-                _ => new EchoObject(patch.Value),
-            };
-            return;
-        }
-
-        EchoFacade.SetPathValue(materialRoot, path, patch.Value);
     }
 
     internal static EchoObject BuildSceneEcho(string template)
@@ -345,72 +298,4 @@ public sealed class AssetCreateService
             clean += requiredExt;
         return clean.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase) ? clean : "Assets/" + clean;
     }
-
-    private static EchoObject MakeEntriesCompound(int id)
-    {
-        EchoObject c = EchoObject.NewCompound();
-        c["$id"] = new EchoObject(id);
-        c["entries"] = EchoObject.NewList();
-        return c;
-    }
-
-    private static EchoObject? FindEntry(EchoObject entries, string key)
-    {
-        foreach (EchoObject item in entries.List)
-        {
-            if (item.TryGet("Key", out EchoObject? k) && k!.TagType == EchoType.String
-                && string.Equals(k.StringValue, key, StringComparison.Ordinal))
-                return item;
-        }
-        return null;
-    }
-
-    private static EchoObject MakeAssetRefValue(string guid)
-    {
-        EchoObject c = EchoObject.NewCompound();
-        c["AssetID"] = new EchoObject(guid.Trim());
-        return c;
-    }
-
-    private static EchoObject ParseColorValue(string raw)
-    {
-        float[] comps = ParseFloatList(raw, 4, defaultLast: 1f);
-        EchoObject c = EchoObject.NewCompound();
-        c["R"] = new EchoObject(comps[0]);
-        c["G"] = new EchoObject(comps[1]);
-        c["B"] = new EchoObject(comps[2]);
-        c["A"] = new EchoObject(comps[3]);
-        return c;
-    }
-
-    private static EchoObject ParseVectorValue(string raw, int dim)
-    {
-        float[] comps = ParseFloatList(raw, dim, defaultLast: 0f);
-        EchoObject c = EchoObject.NewCompound();
-        c["X"] = new EchoObject(comps[0]);
-        c["Y"] = new EchoObject(comps[1]);
-        if (dim >= 3) c["Z"] = new EchoObject(comps[2]);
-        if (dim >= 4) c["W"] = new EchoObject(comps[3]);
-        return c;
-    }
-
-    private static float[] ParseFloatList(string raw, int dim, float defaultLast)
-    {
-        string trimmed = raw.Trim().Trim('[', ']', '(', ')');
-        string[] parts = trimmed.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries);
-        var result = new float[dim];
-        for (int i = 0; i < dim; i++)
-        {
-            result[i] = i < parts.Length
-                ? ParseFloat(parts[i])
-                : (i == dim - 1 ? defaultLast : 0f);
-        }
-        return result;
-    }
-
-    private static float ParseFloat(string raw) =>
-        float.TryParse(raw.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float v) ? v : 0f;
-
-    private static int ParseInt(string raw) =>
-        int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : 0;
 }

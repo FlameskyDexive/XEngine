@@ -279,11 +279,11 @@ internal static class UnityMaterialConverter
             if (string.IsNullOrEmpty(unityTexGuid) || !writtenTextures.Add(dstProp)) return;
             if (guidMap.TryGetValue(unityTexGuid, out UnityGuidMapEntry? mapped))
             {
-                AssetCreateService.ApplyMaterialPatch(echoMat, new SceneFieldPatch($"_textures/{dstProp}", mapped.XEngineGuid));
+                MaterialEchoBuckets.Apply(echoMat, $"_textures/{dstProp}", mapped.XEngineGuid);
                 if (writeSt)
                 {
-                    AssetCreateService.ApplyMaterialPatch(echoMat, new SceneFieldPatch("_vectors2/_Tiling", FormattableString.Invariant($"{sx},{sy}")));
-                    AssetCreateService.ApplyMaterialPatch(echoMat, new SceneFieldPatch("_vectors2/_Offset", FormattableString.Invariant($"{ox},{oy}")));
+                    MaterialEchoBuckets.Apply(echoMat, "_vectors2/_Tiling", FormattableString.Invariant($"{sx},{sy}"));
+                    MaterialEchoBuckets.Apply(echoMat, "_vectors2/_Offset", FormattableString.Invariant($"{ox},{oy}"));
                 }
             }
             else
@@ -298,17 +298,15 @@ internal static class UnityMaterialConverter
             float r = toLinear ? SrgbToLinear(col.R) : col.R;
             float g = toLinear ? SrgbToLinear(col.G) : col.G;
             float b = toLinear ? SrgbToLinear(col.B) : col.B;
-            AssetCreateService.ApplyMaterialPatch(
+            MaterialEchoBuckets.Apply(
                 echoMat,
-                new SceneFieldPatch($"_colors/{dstProp}", FormattableString.Invariant($"{r},{g},{b},{col.A}")));
+                $"_colors/{dstProp}", FormattableString.Invariant($"{r},{g},{b},{col.A}"));
         }
 
         void SetFloat(string dstProp, float val)
         {
             if (!writtenFloats.Add(dstProp)) return;
-            AssetCreateService.ApplyMaterialPatch(
-                echoMat,
-                new SceneFieldPatch($"_floats/{dstProp}", val.ToString(CultureInfo.InvariantCulture)));
+            MaterialEchoBuckets.Apply(echoMat, $"_floats/{dstProp}", val.ToString(CultureInfo.InvariantCulture));
         }
 
         // 1. Custom rule mappings first (highest priority).
@@ -332,17 +330,18 @@ internal static class UnityMaterialConverter
             foreach (KeyValuePair<string, string> kv in rule.Ints)
             {
                 if (srcInts.TryGetValue(kv.Key, out int iv))
-                    AssetCreateService.ApplyMaterialPatch(echoMat, new SceneFieldPatch($"_ints/{kv.Value}", iv.ToString(CultureInfo.InvariantCulture)));
+                    MaterialEchoBuckets.Apply(echoMat, $"_ints/{kv.Value}", iv.ToString(CultureInfo.InvariantCulture));
                 else if (srcFloats.TryGetValue(kv.Key, out float fv))
-                    AssetCreateService.ApplyMaterialPatch(echoMat, new SceneFieldPatch($"_ints/{kv.Value}", ((int)MathF.Round(fv)).ToString(CultureInfo.InvariantCulture)));
+                    MaterialEchoBuckets.Apply(echoMat, $"_ints/{kv.Value}", ((int)MathF.Round(fv)).ToString(CultureInfo.InvariantCulture));
             }
             foreach (KeyValuePair<string, string> kv in rule.Vectors)
             {
                 if (srcColors.TryGetValue(kv.Key, out var v4))
-                    AssetCreateService.ApplyMaterialPatch(echoMat, new SceneFieldPatch($"_vectors4/{kv.Value}", FormattableString.Invariant($"{v4.R},{v4.G},{v4.B},{v4.A}")));
+                    MaterialEchoBuckets.Apply(
+                        echoMat, $"_vectors4/{kv.Value}", FormattableString.Invariant($"{v4.R},{v4.G},{v4.B},{v4.A}"));
             }
             foreach (KeyValuePair<string, string> kv in rule.Defaults)
-                AssetCreateService.ApplyMaterialPatch(echoMat, new SceneFieldPatch(kv.Key, kv.Value));
+                MaterialEchoBuckets.Apply(echoMat, kv.Key, kv.Value);
         }
 
         // 2. Built-in / standard fallback property mapping for remaining unmapped slots.
@@ -419,8 +418,12 @@ internal static class UnityMaterialConverter
             if (intensity > 0.001f)
                 SetFloat("_EmissionIntensity", intensity);
         }
-        if (srcFloats.TryGetValue("_Parallax", out float parallax))
-            SetFloat("_Parallax", parallax);
+        // Unity's Standard shader stores _Parallax (0.02 by default) whether or not a height map is
+        // assigned. XEngine's parallax occlusion mapping keys off _Parallax alone and samples the
+        // shader's default height texture when _ParallaxMap is unset, which flattens the shading: carry
+        // the scale only together with a bound height map.
+        SetFloat("_Parallax", writtenTextures.Contains("_ParallaxMap")
+            && srcFloats.TryGetValue("_Parallax", out float parallax) ? parallax : 0f);
     }
 
     private static bool TryResolveBuiltInShader(
