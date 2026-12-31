@@ -98,8 +98,8 @@ public static class Application
     }
 
     /// <summary>
-    /// True when running without a window or graphics device (e.g. a dedicated server, or a build
-    /// launched with --headless). Gameplay, physics and scripts still run; rendering does not.
+    /// True when running without a window. The editor can create an offscreen device on demand.
+    /// Use Graphics.IsHeadless to check whether GPU work is available.
     /// </summary>
     public static bool IsHeadless { get; set; }
 

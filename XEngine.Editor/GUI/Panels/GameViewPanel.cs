@@ -334,7 +334,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
 
             // Collected every frame (not just render frames) so the "No cameras rendering" notice
             // appears the moment the last camera for this display goes away.
-            List<Camera> cameras = CollectGameViewCameras(scene);
+            List<Camera> cameras = _cameras.Collect(scene, _displayIndex);
             bool hasCameras = cameras.Count > 0;
             if (hasCameras != _hadCameras)
             {
@@ -368,50 +368,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
             {
                 using var profilerScope = EditorProfiler.BeginCpuScope("GameView");
 
-                RenderStats.BeginFrame();
-                FrameDebugger.BeginTargetScope(FrameDebuggerScopeKind.GameView);
-                try
-                {
-                    Camera? currentBaseCamera = null;
-                    for (int i = 0; i < cameras.Count; i++)
-                    {
-                        Camera cam = cameras[i];
-                        if (cam.RenderType == CameraRenderType.Base)
-                            currentBaseCamera = cam;
-                        RenderTexture? originalTarget = cam.Target;
-                        try
-                        {
-                            cam.Target = _rt;
-                            cam.UpdateRenderData();
-
-                            // Stacked overlays draw onto the Base camera's color target, so only the
-                            // last camera of a stack blits to this view's render texture.
-                            bool shareColor = cam.RenderType == CameraRenderType.Overlay && currentBaseCamera != null;
-                            var renderData = new RenderingData
-                            {
-                                DisplayGizmos = _showGizmos,
-                                PublishTargetColorEncoding = true,
-                                StackShareColor = shareColor,
-                                StackBaseCamera = shareColor ? currentBaseCamera : null,
-                                StackSkipFinalBlit = i + 1 < cameras.Count
-                                    && cameras[i + 1].RenderType == CameraRenderType.Overlay,
-                            };
-
-                            var pipeline = cam.Pipeline ?? StandardRenderPipeline.Default;
-                            using var inputScope = new GameViewInputHandler.RenderScope();
-                            pipeline.Render(cam, renderData);
-                        }
-                        finally
-                        {
-                            cam.Target = originalTarget;
-                        }
-                    }
-                }
-                finally
-                {
-                    FrameDebugger.EndTargetScope();
-                    RenderStats.EndFrame();
-                }
+                GameViewCameras.Render(cameras, _rt!, _showGizmos);
                 _gameStats = RenderStats.Last; // snapshot for stats overlay (persists when paused/stepped)
                 _targetContainsFrame = true;
             }
@@ -723,39 +680,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
             _gamePaper.SetResolution(w, h);
     }
 
-    /// <summary>
-    /// Collect scene cameras for Game View without LINQ. Reads the scene's enabled-camera registry
-    /// (<see cref="Scene.CollectEnabledCameras"/>) instead of walking every active GameObject with
-    /// GetComponent: this runs every frame and the walk cost ~4 ms at 100k objects.
-    /// </summary>
-    private readonly List<Camera> _enabledCameras = new();
-    private readonly List<Camera> _gameViewCameras = new();
-
-    private readonly List<Camera> _cameraBases = new();
-    private readonly List<Camera> _orderedCameras = new();
-    private readonly HashSet<Camera> _usedOverlays = new();
-
-    private List<Camera> CollectGameViewCameras(Scene scene)
-    {
-        _gameViewCameras.Clear();
-        _enabledCameras.Clear();
-        scene.CollectEnabledCameras(_enabledCameras);
-        for (int i = 0; i < _enabledCameras.Count; i++)
-        {
-            Camera cam = _enabledCameras[i];
-            GameObject? go = cam.GameObject;
-            if (go == null || go.HideFlags.HasFlag(HideFlags.HideAndDontSave))
-                continue;
-
-            // Only cameras aimed at the display this view is showing. Overlays stay in the list —
-            // BuildRenderOrder places each one right after the Base camera that stacks it.
-            if (cam.TargetDisplay == _displayIndex && cam.Target == null)
-                _gameViewCameras.Add(cam);
-        }
-
-        Camera.BuildRenderOrder(_gameViewCameras, _cameraBases, _orderedCameras, _usedOverlays);
-        return _orderedCameras;
-    }
+    private readonly GameViewCameras _cameras = new();
 
     /// <summary>Render-target size for Game mode: panel-sized when free, else the picked aspect/resolution.</summary>
     internal (int width, int height) ResolveGameRenderSize(float panelWidth, float panelHeight, float backingScale = 1f)

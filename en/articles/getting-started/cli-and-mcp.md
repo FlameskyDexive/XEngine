@@ -16,9 +16,41 @@ The examples use `xengine` and `xengine-cli` as shorthand. If the command isn't 
 | **Attach** | `xengine serve --editor-mode attach` | Connect to an existing editor without starting one |
 | **Offline Host** | `xengine-cli serve` | No engine needed: read/write `.scene`/`.meta`/log/code files directly |
 | **In-process server** | `XEngine.Editor --serve` | Drive a **running** editor: runtime state, logs, Play mode, live scene |
+| **Headless editor** | `xengine serve --headless --project ./MoonDemo` | Edit and play without a window. Capture frames with Metal or Vulkan on macOS |
 
 Offline tools edit assets and scenes. A connected editor also provides runtime tools such as
 `runtime_state`, `runtime_logs`, `runtime_playmode` and `runtime_live_scene`.
+
+## Headless editor
+
+Save your work and close any graphical editor using the project. Run these commands from the parent directory of an existing project. For a new project, start with `xengine create MoonDemo --open --headless`.
+
+```bash
+xengine open ./MoonDemo --headless
+cd MoonDemo
+xengine status
+xengine scene new
+xengine object create Lamp
+xengine component add Lamp DirectionalLight Intensity=2.5
+xengine prefab create Lamp Prefabs/Lamp.prefab
+xengine scene save-as Scenes/Lights.scene
+xengine play
+xengine screenshot
+xengine stop
+xengine close
+```
+
+Check for `isHeadless: true` in `xengine status`. The editor compiles scripts, imports assets and restores the last scene. Commands reuse the same process, which sleeps between requests in Edit mode. Run `xengine close` to release the project lock. Unsaved changes prevent closing.
+
+Creating a prefab links the source object as an instance, so save the scene afterwards. To edit an existing prefab, save the scene and run `xengine prefab open Prefabs/Lamp.prefab`. After editing, run `xengine prefab save`, `xengine prefab close` and `xengine scene save` in order.
+
+Run `xengine editor refresh` after external asset changes. For script changes, use `xengine restart` to restart in headless mode. The editor opens no window or audio device. Panel tools still need the graphical editor. Use `xengine run-headless` for a built player's simulation.
+
+`xengine play` runs the current scene, including unsaved changes. Close any prefab first. `xengine stop` restores the pre-Play scene and its unsaved state. Changes made during Play are temporary.
+
+On macOS, `xengine screenshot` captures the active cameras on Display 1 at 1920×1080 in Edit or Play mode. Play captures include game UI. The command returns a PNG path under `.xengine/screenshots/` in the project. The first capture creates the graphics device and may compile shaders. The session reuses the device until close and renders only on request.
+
+Metal is the macOS default. To use Vulkan through MoltenVK, run `xengine open --headless --graphics vulkan`. For an open project, save changes and run `xengine restart --headless --graphics vulkan`. A plain `xengine restart` keeps the selected backend. Check `captureBackend` in `xengine status` and, after a capture, `graphicsDevice` in `xengine command runtime_state`.
 
 ## Editions
 

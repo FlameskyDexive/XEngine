@@ -137,6 +137,21 @@ public static partial class EditorRuntimeTools
         [Description("'enter' or 'exit'.")] string action)
         => dispatcher.InvokeOnMainThreadAsync(() =>
         {
+            if (Application.IsHeadless)
+            {
+                try
+                {
+                    if (action == "enter") HeadlessEditor.Session.Play();
+                    else if (action == "exit") HeadlessEditor.Session.Stop();
+                    else return new PlaymodeResult(false, Application.IsPlaying, "Use 'enter' or 'exit'.");
+                    return new PlaymodeResult(true, Application.IsPlaying, null);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogError("Headless Play transition failed: " + ex);
+                    return new PlaymodeResult(false, Application.IsPlaying, ex.Message);
+                }
+            }
             var app = EditorApplication.Instance;
             if (app is null) return new PlaymodeResult(false, Application.IsPlaying, "EditorApplication instance not available.");
             if (action == "enter") { if (!Application.IsPlaying) app.EnterAgentPlayMode(); }
@@ -586,9 +601,25 @@ public static partial class EditorRuntimeTools
     }
 
     [McpServerTool(Name = "runtime_screenshot", UseStructuredContent = true)]
-    [Description("Capture the next complete live GameView frame as a PNG after camera rendering, game UI composition, and final-target restoration. Returns the file path + dimensions. Requires a running editor (--serve) with a visible GameView panel.")]
+    [Description("Capture the game cameras and UI as a PNG. Uses a Game View panel or an on-demand offscreen frame in a headless Metal or Vulkan session. Returns the path and dimensions.")]
     public static async Task<ScreenshotResult> Screenshot(MainThreadDispatcher dispatcher)
     {
+        if (Application.IsHeadless)
+        {
+            try
+            {
+                var frame = await dispatcher.InvokeOnMainThreadAsync(() =>
+                    (pixels: HeadlessEditor.Session.Capture.Render(), root: Project.Current?.RootPath,
+                     flip: GUI.RenderTargetPreview.RequiresYFlip));
+                return SaveScreenshot(frame.pixels, frame.root, frame.flip);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError("Headless capture failed: " + ex);
+                return new ScreenshotResult(null, 0, 0, ex.Message);
+            }
+        }
+
         XEngine.Editor.GUI.Panels.GameViewPanel? panel = null;
         GameViewCaptureRequest<(byte[] rgba, int width, int height)?>? captureRequest = null;
         bool flip = false;
@@ -630,7 +661,13 @@ public static partial class EditorRuntimeTools
             return new ScreenshotResult(null, 0, 0, "GameView has no active camera or render target for a completed frame.");
 
         await XTask.SwitchToThreadPool();
-        (byte[] rgba, int width, int height) = capture.Value;
+        return SaveScreenshot(capture.Value, projectRoot, flip);
+    }
+
+    private static ScreenshotResult SaveScreenshot((byte[] rgba, int width, int height) capture,
+        string? projectRoot, bool flip)
+    {
+        (byte[] rgba, int width, int height) = capture;
         GameViewScreenshotColorSpace.PreserveDisplayReferredRgbAndMakeOpaqueInPlace(rgba);
         string path = EditorScreenshotPaths.ResolveOutputPath(
             $"gameview-{System.DateTimeOffset.UtcNow:yyyyMMdd-HHmmssfff}.png", projectRoot);
@@ -1269,7 +1306,14 @@ public static partial class EditorRuntimeTools
     public sealed record RuntimeState(
         string SceneName, string? ScenePath, bool IsPlaying, int ObjectCount,
         bool IsOpeningProject, bool IsCompiling, bool IsImporting,
-        IReadOnlyList<RuntimeTaskView> RunningTasks);
+        IReadOnlyList<RuntimeTaskView> RunningTasks)
+    {
+        /// <summary>True for a windowless session, including offscreen capture.</summary>
+        public bool IsHeadless { get; } = Application.IsHeadless;
+        public long FrameCount { get; } = Time.FrameCount;
+        public bool HasWindow { get; } = Window.InternalWindow != null;
+        public string? GraphicsDevice { get; } = Graphics.Device?.Backend.ToString();
+    }
     public sealed record PlaymodeResult(bool Succeeded, bool IsPlayingNow, string? Error);
     public sealed record RuntimeInputResult(bool Succeeded, string Action, string? Error);
     public sealed record RuntimeWaitResult(bool Succeeded, int Frames, double Seconds, string? Error);

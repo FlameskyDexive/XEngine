@@ -8,20 +8,22 @@ internal static class EditorCli
 {
     internal static readonly string[] Help =
     [
-        "xengine create PATH [--open] | open [PATH] [--focus] | info | status | close | restart",
+        "xengine create PATH [--open [--headless]] | open [PATH] [--headless | --focus] | info | status | close | restart",
+        "xengine open --headless [--graphics metal|vulkan] supports editing, play and stop without a window. On macOS, screenshot renders a 1920x1080 PNG on demand (default Metal).",
         "Editor launches stay in the background by default. Use --focus to bring the editor forward.",
         "xengine play | stop | logs | screenshot",
         "xengine command [NAME [JSON]] | list",
         "Uses the nearest enclosing .xengine project. Override with -p, --project or --project-path.",
         "project create PATH [--dry-run] [--idempotency-key KEY --intent TEXT] [--open]",
-        "project open [PATH] [--graphics metal] [--wait started|ready] [--timeout SECONDS] [--focus]",
+        "project open [PATH] [--headless] [--graphics metal|vulkan] [--wait started|ready] [--timeout SECONDS] [--focus]",
         "project info [PATH] | project list DIR",
         "project close | editor restart [--if-dirty fail|save]",
         "editor status | editor attach | editor wait --state ready | editor refresh | editor logs | editor screenshot",
         "tool list | tool describe NAME | tool call NAME [--args JSON | --args-file PATH|-]",
-        "play enter|exit | serve --editor-mode auto|attach|off",
+        "play enter|exit | serve [--headless] [--editor-mode auto|attach|off]",
         "scene tree [PARENT] [--name TEXT] [--component TYPE] [--tag TAG] [--depth N] [--active] | scene info",
         "scene save | save-as PATH [--overwrite] | open PATH [--discard] | new [--discard]",
+        "prefab create TARGET PATH | open PATH | info | save | close [--discard]",
         "object get TARGET [--component TYPE] | object duplicate TARGET [--name NAME] | object delete TARGET",
         "object create [NAME] [--shape cube|sphere|cylinder|plane] [--prefab ASSET] [--parent P] [--position x,y,z] [--components A,B]",
         "object move|rotate|scale TARGET x,y,z [--by] [--world]",
@@ -75,7 +77,10 @@ internal static class EditorCli
             case ("project", "close"): return await EditorConnection.CloseAsync(options, ct);
             case ("editor", "restart"):
                 options.ResolveEditor();
-                await EditorConnection.CloseAsync(options, ct);
+                // The requested mode applies to the replacement, including a GUI to headless switch.
+                var previous = await EditorConnection.CloseInstanceAsync(options with { Headless = false }, ct);
+                if (previous.IsHeadless && !options.Focus && !args.Contains("--graphics"))
+                    options = options with { Headless = true, Graphics = previous.CaptureBackend };
                 return await EditorConnection.WaitAsync(options, true, ct);
             case ("editor", "wait"): return await EditorConnection.WaitAsync(options, false, ct);
             case ("editor", "status"):

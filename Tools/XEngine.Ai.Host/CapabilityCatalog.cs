@@ -141,7 +141,7 @@ internal sealed class CapabilityCatalog
         "runtime_input", "runtime_wait", "runtime_assert", "runtime_capture",
         "runtime_screenshot", "runtime_stats", "runtime_render_debug", "runtime_frame_debug", "runtime_panel_screenshot",
         "runtime_selection", "runtime_menu", "runtime_eval",
-        "runtime_scene_query", "runtime_scene_file", "runtime_scene_view", "runtime_undo", "runtime_batch",
+        "runtime_scene_query", "runtime_scene_file", "runtime_prefab_file", "runtime_scene_view", "runtime_undo", "runtime_batch",
         "runtime_object_get", "runtime_object_create", "runtime_object_modify", "runtime_object_transform",
         "runtime_object_duplicate", "runtime_object_delete",
         "runtime_component_types", "runtime_component_add", "runtime_component_set", "runtime_component_remove",

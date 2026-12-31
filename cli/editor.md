@@ -44,7 +44,43 @@ xengine stop
 xengine close
 ```
 
-从工程外可以直接传目录或工程文件。macOS 默认使用 Metal。使用非标准安装位置时传 `--engine-root DIR` 或 `--editor EXE`。
+### 无头编辑
+
+在工程目录运行以下命令。首次打开会编译脚本并导入资源，不创建窗口、图形设备或音频设备。
+
+```sh
+xengine open --headless
+xengine status
+xengine scene new
+xengine object create Lamp
+xengine component add Lamp DirectionalLight Intensity=2.5
+xengine prefab create Lamp Prefabs/Lamp.prefab
+xengine scene save-as Scenes/Lights.scene
+xengine prefab open Prefabs/Lamp.prefab
+xengine object create Bulb --parent Lamp
+xengine prefab save
+xengine prefab close
+xengine scene save
+xengine play
+xengine screenshot
+xengine stop
+xengine close
+```
+
+`xengine status` 中的 `isHeadless` 应为 `true`。同一工程后续命令会连接已有进程。
+脚本修改后用 `xengine restart` 重启，仍保持无头模式。退出终端后进程仍驻留，用 `xengine close` 关闭。未保存的修改会阻止关闭。
+如需切换到图形编辑器，先保存并关闭，再执行 `xengine open`。面板截图仍需图形编辑器。
+新工程可用 `xengine create MoonDemo --open --headless`。MCP 客户端可用 `xengine serve --headless`。
+
+`xengine play` 运行当前场景，包含尚未保存的修改。进入 Play 前请先关闭 Prefab。`xengine stop` 会恢复运行前的场景和未保存状态，运行期间的改动不会写入场景文件。
+
+macOS 上可在编辑或 Play 时执行 `xengine screenshot`，截取显示器 1 的游戏相机画面。Play 时还会合成游戏 UI。命令返回 1920×1080 的 PNG 路径，文件保存在工程的 `.xengine/screenshots/`。首次截图时才创建图形设备，可能需要编译着色器。设备会复用到工程关闭，仅请求截图时渲染。
+
+macOS 默认使用 Metal。如需通过 MoltenVK 使用 Vulkan，执行 `xengine open --headless --graphics vulkan`。工程已打开时，先保存改动，再运行 `xengine restart --headless --graphics vulkan`。直接执行 `xengine restart` 会保留所选后端。`xengine status` 的 `captureBackend` 显示当前选择，截图后用 `xengine command runtime_state` 的 `graphicsDevice` 核对实际设备。
+
+### 指定工程和编辑器
+
+从工程外可以直接传目录或工程文件。macOS 图形模式默认使用 Metal。使用非标准安装位置时传 `--engine-root DIR` 或 `--editor EXE`。
 
 ```sh
 P="$PWD/MoonDemo"

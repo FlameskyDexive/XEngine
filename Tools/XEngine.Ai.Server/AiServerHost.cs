@@ -36,6 +36,9 @@ public sealed class AiServerHost : IDisposable
     /// <summary>The dispatcher tools use to hop onto the main loop. The editor drains this each frame.</summary>
     public MainThreadDispatcher Dispatcher { get; } = new();
 
+    /// <summary>Optional host capability filter applied to tool names after edition checks.</summary>
+    public Func<string, bool>? ToolFilter { get; init; }
+
     private readonly object _lifecycleLock = new();
     private IHost? _host;
     private Task? _hostTask;
@@ -66,7 +69,7 @@ public sealed class AiServerHost : IDisposable
 
             _host = Microsoft.Extensions.Hosting.Host
                 .CreateApplicationBuilder(Environment.GetCommandLineArgs())
-                .Host_BuildServer(Dispatcher, _edition, _extraToolAssemblies);
+                .Host_BuildServer(Dispatcher, _edition, _extraToolAssemblies, ToolFilter);
 
             _hostTask = _host.RunAsync(_cts.Token);
             return Task.CompletedTask;
@@ -136,7 +139,8 @@ internal static class AiServerHostBuilderExtensions
     // Separated so the build step is readable: clear stdout logging (stdio is the transport), register
     // the dispatcher as a singleton so tools can inject it, and reflect tools from this assembly + any
     // extra assemblies (e.g. the Editor) passed by the host — filtered by edition.
-    public static IHost Host_BuildServer(this HostApplicationBuilder builder, MainThreadDispatcher dispatcher, AiEdition edition, System.Reflection.Assembly[] extraToolAssemblies)
+    public static IHost Host_BuildServer(this HostApplicationBuilder builder, MainThreadDispatcher dispatcher, AiEdition edition,
+        System.Reflection.Assembly[] extraToolAssemblies, Func<string, bool>? toolFilter = null)
     {
         builder.Logging.ClearProviders();
         builder.Logging.AddConsole(c => c.LogToStandardErrorThreshold = LogLevel.Trace);
@@ -150,9 +154,9 @@ internal static class AiServerHostBuilderExtensions
         builder.Services.Replace(ServiceDescriptor.Singleton<ITransport>(static services =>
             new StreamServerTransport(RestartableStdinStream.StandardInput, new BufferedStream(Console.OpenStandardOutput()),
                 loggerFactory: services.GetRequiredService<ILoggerFactory>())));
-        mcp.WithEditionTools(typeof(AiServerHost).Assembly, edition);
+        mcp.WithEditionTools(typeof(AiServerHost).Assembly, edition, toolFilter);
         foreach (var asm in extraToolAssemblies)
-            mcp.WithEditionTools(asm, edition);
+            mcp.WithEditionTools(asm, edition, toolFilter);
 
         return builder.Build();
     }

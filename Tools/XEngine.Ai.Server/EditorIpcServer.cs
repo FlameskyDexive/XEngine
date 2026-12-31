@@ -38,7 +38,7 @@ public sealed class EditorIpcServer : IDisposable
         CancellationTokenSource Lifetime);
 
     public EditorIpcServer(string root, string graphics, string logPath, AiEdition edition,
-        bool allowEval, Func<string, string?> control)
+        bool allowEval, Func<string, string?> control, string? captureBackend = null)
     {
         _control = control;
         _edition = edition;
@@ -52,7 +52,7 @@ public sealed class EditorIpcServer : IDisposable
         using var process = Process.GetCurrentProcess();
         _state = new(id, process.Id, process.StartTime.ToUniversalTime().Ticks, root,
             EditorInstance.ProjectKey(root, version), EditorInstance.Address(id),
-            ProtocolConstants.CurrentVersion, graphics, logPath);
+            ProtocolConstants.CurrentVersion, graphics, logPath) { CaptureBackend = captureBackend };
         if (!OperatingSystem.IsWindows())
             Directory.CreateDirectory(Path.GetDirectoryName(_state.Endpoint)!, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var first = Listen();
@@ -81,11 +81,15 @@ public sealed class EditorIpcServer : IDisposable
     }
 
     public void Mount(Assembly[] assemblies)
+        => Mount(assemblies, null);
+
+    /// <summary>Register only tools supported by the current editor host.</summary>
+    public void Mount(Assembly[] assemblies, Func<string, bool>? toolFilter)
     {
         var services = new ServiceCollection();
         services.AddSingleton(Dispatcher);
-        var builder = services.AddMcpServer().WithEditionTools(typeof(AiServerHost).Assembly, _edition);
-        foreach (var assembly in assemblies) builder.WithEditionTools(assembly, _edition);
+        var builder = services.AddMcpServer().WithEditionTools(typeof(AiServerHost).Assembly, _edition, toolFilter);
+        foreach (var assembly in assemblies) builder.WithEditionTools(assembly, _edition, toolFilter);
         var provider = services.BuildServiceProvider();
         var tools = new Dictionary<string, McpServerTool>(StringComparer.Ordinal);
         try
