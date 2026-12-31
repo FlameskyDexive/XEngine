@@ -527,18 +527,20 @@ public abstract class Game
         }
         if (options.StopOnError) Debug.OnLog += StopOnError;
 
-        float targetFrameTime = options.TargetFps > 0 ? 1.0f / options.TargetFps : 0.0f;
-        var runClock = options.FixedDeltaSeconds > 0f ? null : System.Diagnostics.Stopwatch.StartNew();
+        // Fixed-step replays run as fast as possible, but still respect an explicit wall-clock limit.
+        double targetFrameTime = options.TargetFps > 0 && options.FixedDeltaSeconds <= 0f
+            ? 1.0 / options.TargetFps : 0;
+        var runClock = options.MaxSeconds > 0 ? System.Diagnostics.Stopwatch.StartNew() : null;
         var frameTimes = options.TelemetryPath is null ? null : new List<double>();
         long frame = 0;
 
         try
         {
-            while (!_headlessQuitRequested)
+            while (!_headlessQuitRequested && (runClock == null || runClock.Elapsed.TotalSeconds < options.MaxSeconds))
             {
-                // Fixed-step simulation never derives its delta from this timestamp. When telemetry
-                // is requested we still sample CPU work independently of simulation time.
-                long frameStartTicks = frameTimes is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
+                // Pacing also needs the frame start when no telemetry file was requested.
+                long frameStartTicks = frameTimes != null || targetFrameTime > 0
+                    ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 
                 if (options.FixedDeltaSeconds > 0f)
                     time.Update(options.FixedDeltaSeconds);
@@ -561,15 +563,14 @@ public abstract class Game
 
                 frame++;
                 if (options.MaxFrames > 0 && frame >= options.MaxFrames) break;
-                if (options.MaxSeconds > 0 && runClock is not null && runClock.Elapsed.TotalSeconds >= options.MaxSeconds) break;
 
                 // Throttle to the target tick rate so a server doesn't spin a core at 100%.
-                if (targetFrameTime > 0.0f)
+                if (targetFrameTime > 0)
                 {
-                    if (options.FixedDeltaSeconds > 0f)
-                        continue;
-                    float elapsed = (float)((System.Diagnostics.Stopwatch.GetTimestamp() - frameStartTicks) / (double)System.Diagnostics.Stopwatch.Frequency);
-                    int sleepMs = (int)((targetFrameTime - elapsed) * 1000.0f);
+                    double remaining = targetFrameTime - System.Diagnostics.Stopwatch.GetElapsedTime(frameStartTicks).TotalSeconds;
+                    if (runClock != null)
+                        remaining = Math.Min(remaining, options.MaxSeconds - runClock.Elapsed.TotalSeconds);
+                    int sleepMs = (int)Math.Ceiling(remaining * 1000);
                     if (sleepMs > 0) System.Threading.Thread.Sleep(sleepMs);
                 }
             }
