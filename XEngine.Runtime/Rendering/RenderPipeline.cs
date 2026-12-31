@@ -11,6 +11,7 @@ using XEngine.Runtime.RHI.Shaders;
 using XEngine.Runtime.Rendering.Shaders;
 using XEngine.Runtime.Rendering.VirtualGeometry;
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.SceneManagement;
 using XEngine.Vector;
 
 namespace XEngine.Runtime.Rendering;
@@ -52,6 +53,12 @@ public struct RenderingData
 
     /// <summary>Whether the render is happening from the Scene View.</summary>
     public bool IsSceneView;
+
+    /// <summary>
+    /// When true (e.g. Editor Scene View with multiple open scenes), collects renderables, lights,
+    /// and UI across all loaded managed scenes even when <see cref="Camera.RenderSceneOverride"/> is set.
+    /// </summary>
+    public bool RenderAllManagedScenes;
 
     // Viewport consumers opt in to the completed camera output's actual encoding. Legacy
     // preview/thumbnail callers retain their explicit display policy until migrated separately.
@@ -336,7 +343,7 @@ public abstract class RenderPipeline : EngineObject
 
     public struct CameraSnapshot(Camera camera, Plane[]? frustumPlanes = null)
     {
-        public Scene Scene = camera.RenderScene;
+        public Scene Scene = RenderPipeline.ResolveEnvironmentScene(camera);
 
         public Float3 CameraPosition = camera.Transform.Position;
         public Float3 CameraRight = camera.Transform.Right;
@@ -463,6 +470,42 @@ public abstract class RenderPipeline : EngineObject
     /// </summary>
     public static event Action<Scene, Camera, List<IRenderable>>? OnCollectAdditionalRenderables;
 
+    private static readonly List<Scene> s_multiSceneCollectScratch = new(8);
+
+    [OnAssemblyUnload]
+    internal static void ClearRenderPipelineStaticCaches()
+    {
+        OnCollectAdditionalRenderables = null;
+        s_multiSceneCollectScratch.Clear();
+    }
+
+    /// <summary>
+    /// Resolves which scene supplies global environment settings (Skybox, Fog, HeightFog, Ambient,
+    /// GI, SubtractiveShadowColor) for <paramref name="camera"/>. Managed game cameras always read
+    /// global environment from <see cref="SceneManager.GetActiveScene"/>; override/preview cameras
+    /// read from their target scene.
+    /// </summary>
+    internal static Scene ResolveEnvironmentScene(Camera camera, Scene? fallbackScene = null)
+    {
+        Scene? baseScene = fallbackScene ?? camera.RenderScene;
+        if (camera.RenderSceneOverride == null && baseScene is { IsManagedBySceneManager: true })
+            return SceneManager.GetActiveScene() ?? baseScene;
+        return baseScene!;
+    }
+
+    /// <summary>
+    /// True when <paramref name="camera"/> should gather renderables, lights, and UI across all
+    /// loaded active managed scenes (including DontDestroyOnLoad) rather than a single scene.
+    /// </summary>
+    internal static bool ShouldCollectMultiScene(Camera camera, Scene? scene, in RenderingData data)
+    {
+        if (data.RenderAllManagedScenes && SceneManager.HasAnyManagedScenes())
+            return true;
+        return camera.RenderSceneOverride == null
+            && scene is { IsManagedBySceneManager: true }
+            && SceneManager.HasAnyManagedScenes();
+    }
+
     /// <summary>
     /// Collects renderables and lights from the scene for the given camera.
     /// Components receive camera info for LOD/culling decisions.
@@ -471,8 +514,8 @@ public abstract class RenderPipeline : EngineObject
     {
         var renderables = new List<IRenderable>();
         var lights = new List<IRenderableLight>();
-        scene.CollectRenderables(camera, renderables, lights);
-        OnCollectAdditionalRenderables?.Invoke(scene, camera, renderables);
+        var defaultData = default(RenderingData);
+        CollectRenderables(scene, camera, renderables, lights, in defaultData);
         return (renderables, lights);
     }
 
@@ -482,8 +525,34 @@ public abstract class RenderPipeline : EngineObject
         List<IRenderable> renderables,
         List<IRenderableLight> lights)
     {
+        var defaultData = default(RenderingData);
+        CollectRenderables(scene, camera, renderables, lights, in defaultData);
+    }
+
+    protected static void CollectRenderables(
+        Scene scene,
+        Camera camera,
+        List<IRenderable> renderables,
+        List<IRenderableLight> lights,
+        in RenderingData data)
+    {
         renderables.Clear();
         lights.Clear();
+
+        if (ShouldCollectMultiScene(camera, scene, in data))
+        {
+            SceneManager.CopyTickableScenes(s_multiSceneCollectScratch);
+            for (int i = 0; i < s_multiSceneCollectScratch.Count; i++)
+            {
+                Scene s = s_multiSceneCollectScratch[i];
+                if (s.IsDisposed) continue;
+                s.CollectRenderables(camera, renderables, lights);
+                OnCollectAdditionalRenderables?.Invoke(s, camera, renderables);
+            }
+            s_multiSceneCollectScratch.Clear();
+            return;
+        }
+
         scene.CollectRenderables(camera, renderables, lights);
         OnCollectAdditionalRenderables?.Invoke(scene, camera, renderables);
     }

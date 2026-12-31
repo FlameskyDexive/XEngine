@@ -5,6 +5,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
+using XEngine.PaperUI;
+using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Resources;
 
 namespace XEngine.Runtime.SceneManagement;
@@ -18,7 +20,18 @@ public static class SceneManager
 {
     private static readonly List<Scene> s_loadedScenes = new(4);
     private static readonly List<Scene> s_dispatchScratch = new(8);
+    private static readonly List<Scene> s_updateScratch = new(8);
+    private static readonly List<Scene> s_guiScratch = new(8);
+    private static readonly List<Scene> s_renderScenesScratch = new(8);
+    private static readonly List<Camera> s_collectedCameras = new(8);
+    private static readonly List<Camera> s_baseCameras = new(8);
+    private static readonly List<Camera> s_orderedCameras = new(8);
+    private static readonly HashSet<Camera> s_usedOverlays = new();
     private static bool s_dispatchScratchInUse;
+    private static bool s_updateScratchInUse;
+    private static bool s_guiScratchInUse;
+    private static RenderTexture? s_captureTarget;
+    private static bool s_captured;
 
     private static Scene? s_activeScene;
     private static Scene? s_dontDestroyOnLoadScene;
@@ -67,7 +80,18 @@ public static class SceneManager
         ActiveSceneChanged = null;
         s_defaultPhysicsSettings = null;
         s_dispatchScratch.Clear();
+        s_updateScratch.Clear();
+        s_guiScratch.Clear();
+        s_renderScenesScratch.Clear();
+        s_collectedCameras.Clear();
+        s_baseCameras.Clear();
+        s_orderedCameras.Clear();
+        s_usedOverlays.Clear();
         s_dispatchScratchInUse = false;
+        s_updateScratchInUse = false;
+        s_guiScratchInUse = false;
+        s_captureTarget = null;
+        s_captured = false;
     }
 
     // ---- Queries ----
@@ -695,6 +719,9 @@ public static class SceneManager
 
     // ---- Tick & Lifecycle Dispatch Helpers (Zero-Allocation Hot Paths) ----
 
+    internal static bool HasAnyManagedScenes()
+        => s_loadedScenes.Count > 0 || (s_dontDestroyOnLoadScene is { IsDisposed: false });
+
     /// <summary>
     /// Copies all currently loaded, active, non-disposed scenes (including the persistent
     /// DontDestroyOnLoad scene and any legacy raw active scene) into <paramref name="destination"/>
@@ -722,6 +749,254 @@ public static class SceneManager
 
         if (s_dontDestroyOnLoadScene is { IsDisposed: false, IsActive: true } ddol)
             destination.Add(ddol);
+    }
+
+    /// <summary>
+    /// Runs the Unity-aligned multi-scene frame update order: all Start callbacks across all loaded
+    /// active scenes, then all Update callbacks, then all LateUpdate callbacks, optional DrawGizmos,
+    /// and Flush. Zero heap allocations in steady state.
+    /// </summary>
+    [HotPath]
+    internal static void UpdateAll(bool drawGizmos)
+    {
+        List<Scene> scenes = AcquireUpdateScratch(out bool pooled);
+        try
+        {
+            CopyTickableScenes(scenes);
+            int count = scenes.Count;
+            if (count == 0) return;
+
+            for (int i = 0; i < count; i++)
+            {
+                Scene s = scenes[i];
+                if (!s.IsDisposed) s.RunStartCallbacks();
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                Scene s = scenes[i];
+                if (!s.IsDisposed) s.RunUpdateCallbacks();
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                Scene s = scenes[i];
+                if (!s.IsDisposed) s.RunLateUpdateCallbacks();
+            }
+
+            if (drawGizmos)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    Scene s = scenes[i];
+                    if (!s.IsDisposed) s.DrawGizmos();
+                }
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                Scene s = scenes[i];
+                if (!s.IsDisposed) s.Flush();
+            }
+        }
+        finally
+        {
+            ReleaseUpdateScratch(scenes, pooled);
+        }
+    }
+
+    /// <summary>Invokes OnGui across all loaded active scenes (including DontDestroyOnLoad).</summary>
+    internal static void OnGuiAll(Paper paper)
+    {
+        List<Scene> scenes = AcquireGuiScratch(out bool pooled);
+        try
+        {
+            CopyTickableScenes(scenes);
+            for (int i = 0; i < scenes.Count; i++)
+            {
+                Scene s = scenes[i];
+                if (!s.IsDisposed && s.IsActive)
+                    s.OnGui(paper);
+            }
+        }
+        finally
+        {
+            ReleaseGuiScratch(scenes, pooled);
+        }
+    }
+
+    /// <summary>
+    /// Renders enabled cameras across all loaded active scenes (including DontDestroyOnLoad),
+    /// ordered by <see cref="Camera.Depth"/> with full cross-scene Base + Overlay camera stacking.
+    /// </summary>
+    public static bool RenderAll(RenderTexture? target = null)
+    {
+        if (target is null && s_captureTarget is { } capture)
+        {
+            if (!s_captured)
+                s_captured = RenderAllCameras(capture, publishTargetColorEncoding: true);
+            return s_captured;
+        }
+        return RenderAllCameras(target, publishTargetColorEncoding: false);
+    }
+
+    internal static bool RenderCapture(RenderTexture target, Action<Scene?> render)
+    {
+        if (s_captureTarget is not null)
+            throw new InvalidOperationException("Nested camera capture is not supported.");
+        try
+        {
+            s_captureTarget = target;
+            s_captured = false;
+            render(s_activeScene);
+            return s_captured || RenderAll();
+        }
+        finally
+        {
+            s_captureTarget = null;
+            s_captured = false;
+        }
+    }
+
+    internal static bool RenderAllCameras(RenderTexture? target, bool publishTargetColorEncoding)
+    {
+        CopyTickableScenes(s_renderScenesScratch);
+        s_collectedCameras.Clear();
+        for (int i = 0; i < s_renderScenesScratch.Count; i++)
+        {
+            Scene s = s_renderScenesScratch[i];
+            if (!s.IsDisposed)
+                s.CollectEnabledCameras(s_collectedCameras);
+        }
+        s_renderScenesScratch.Clear();
+
+        Camera.BuildRenderOrder(s_collectedCameras, s_baseCameras, s_orderedCameras, s_usedOverlays);
+        if (s_orderedCameras.Count == 0)
+            return false;
+
+        if (target == null && s_activeScene is { IsDisposed: false } active && !active.PrepareOverlayIfNeeded())
+            return false;
+
+        bool ownsRenderStatsFrame = !RenderStats.IsFrameActive;
+        if (ownsRenderStatsFrame)
+            RenderStats.BeginFrame();
+
+        try
+        {
+            Camera? currentBaseCamera = null;
+            for (int i = 0; i < s_orderedCameras.Count; i++)
+            {
+                Camera cam = s_orderedCameras[i];
+                if (cam.IsDisposed || cam.GameObject.IsNotValid()) continue;
+                bool shareColor = cam.RenderType == CameraRenderType.Overlay;
+                if (!shareColor)
+                    currentBaseCamera = cam;
+                bool skipBlit = i + 1 < s_orderedCameras.Count
+                    && s_orderedCameras[i + 1].RenderType == CameraRenderType.Overlay;
+
+                try
+                {
+                    RenderPipeline pipeline = cam.Pipeline ?? StandardRenderPipeline.Default;
+                    var data = new RenderingData
+                    {
+                        StackShareColor = shareColor,
+                        StackBaseCamera = shareColor ? currentBaseCamera : null,
+                        StackSkipFinalBlit = skipBlit,
+                    };
+
+                    RenderTexture? inheritedTarget = null;
+                    if (cam.Target.IsNotValid())
+                    {
+                        if (shareColor && currentBaseCamera != null && currentBaseCamera.Target.IsValid())
+                            inheritedTarget = currentBaseCamera.Target;
+                        else if (target.IsValid())
+                            inheritedTarget = target;
+                    }
+
+                    if (inheritedTarget != null)
+                    {
+                        data.PublishTargetColorEncoding = publishTargetColorEncoding && ReferenceEquals(inheritedTarget, target);
+                        try { cam.Target = inheritedTarget; pipeline.Render(cam, data); }
+                        finally { cam.Target = null; }
+                    }
+                    else
+                    {
+                        pipeline.Render(cam, data);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogError($"[Render] Camera '{cam.GameObject?.Name}' render threw and was skipped: {ex.Message}\n{ex.StackTrace}");
+                }
+            }
+        }
+        finally
+        {
+            if (ownsRenderStatsFrame)
+                RenderStats.EndFrame();
+        }
+
+        return true;
+    }
+
+    internal static void CollectOrderedCamerasAll(List<Camera> orderedOutput)
+    {
+        orderedOutput.Clear();
+        CopyTickableScenes(s_renderScenesScratch);
+        s_collectedCameras.Clear();
+        for (int i = 0; i < s_renderScenesScratch.Count; i++)
+        {
+            Scene s = s_renderScenesScratch[i];
+            if (!s.IsDisposed)
+                s.CollectEnabledCameras(s_collectedCameras);
+        }
+        s_renderScenesScratch.Clear();
+        Camera.BuildRenderOrder(s_collectedCameras, s_baseCameras, orderedOutput, s_usedOverlays);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static List<Scene> AllocateFallbackScratch() => new(s_loadedScenes.Count + 1);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static List<Scene> AcquireUpdateScratch(out bool pooled)
+    {
+        if (!s_updateScratchInUse)
+        {
+            s_updateScratchInUse = true;
+            pooled = true;
+            return s_updateScratch;
+        }
+        pooled = false;
+        return AllocateFallbackScratch();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ReleaseUpdateScratch(List<Scene> list, bool pooled)
+    {
+        list.Clear();
+        if (pooled)
+            s_updateScratchInUse = false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static List<Scene> AcquireGuiScratch(out bool pooled)
+    {
+        if (!s_guiScratchInUse)
+        {
+            s_guiScratchInUse = true;
+            pooled = true;
+            return s_guiScratch;
+        }
+        pooled = false;
+        return AllocateFallbackScratch();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ReleaseGuiScratch(List<Scene> list, bool pooled)
+    {
+        list.Clear();
+        if (pooled)
+            s_guiScratchInUse = false;
     }
 
     internal static void DispatchApplicationPause(bool pauseStatus)

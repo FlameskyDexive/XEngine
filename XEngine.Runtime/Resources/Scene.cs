@@ -1478,6 +1478,9 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     // Explicit off-screen renders and transitions with a previous scene are never deferred.
     internal void PrepareInitialRender() => _startupOverlay = StartupOverlay.Layout;
 
+    internal bool PrepareOverlayIfNeeded()
+        => _startupOverlay == StartupOverlay.None || PrepareOverlay();
+
     private bool PrepareOverlay()
     {
         bool BudgetSpent() => Game.SimulationStartTicks != 0 &&
@@ -1534,6 +1537,8 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     // the last frame's view-projection with the current one before readback.
     internal bool RenderCapture(RenderTexture target, Action<Scene?> render)
     {
+        if (IsManagedBySceneManager)
+            return SceneManager.RenderCapture(target, render);
         if (_captureTarget is not null)
             throw new InvalidOperationException("Nested camera capture is not supported.");
         try

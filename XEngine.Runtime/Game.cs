@@ -19,6 +19,7 @@ using XEngine.Runtime.GUI;
 using XEngine.Runtime.Profiling;
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.SceneManagement;
 using XEngine.Runtime.UI;
 using XEngine.Vector;
 
@@ -784,7 +785,47 @@ public abstract class Game
     private static readonly Profiling.ProfilerMarker s_renderSceneMarker = new("Scene rendering");
     private static readonly Profiling.ProfilerMarker s_guiMarker = new("GUI and frame cleanup");
 
+    private readonly List<Scene> _sceneTickScratch = new(8);
+
     internal static long SimulationStartTicks { get; private set; }
+
+    [HotPath]
+    private void StepMultiSceneFixedUpdate()
+    {
+        SceneManager.CopyTickableScenes(_sceneTickScratch);
+        int sceneCount = _sceneTickScratch.Count;
+        if (sceneCount == 0) return;
+
+        // 1. Run Start() across all scenes before physics / first FixedUpdate.
+        for (int i = 0; i < sceneCount; i++)
+        {
+            Scene s = _sceneTickScratch[i];
+            if (!s.IsDisposed) s.RunStartCallbacks();
+        }
+
+        // 2. Step shared default physics worlds ONCE across all managed scenes, then any local worlds.
+        SceneManager.StepSharedPhysics();
+        for (int i = 0; i < sceneCount; i++)
+        {
+            Scene s = _sceneTickScratch[i];
+            if (!s.IsDisposed) s.StepLocalPhysicsOnly();
+        }
+
+        // 3. Run FixedUpdate() and Flush() across all scenes.
+        for (int i = 0; i < sceneCount; i++)
+        {
+            Scene s = _sceneTickScratch[i];
+            if (!s.IsDisposed) s.RunFixedUpdateCallbacks();
+        }
+
+        for (int i = 0; i < sceneCount; i++)
+        {
+            Scene s = _sceneTickScratch[i];
+            if (!s.IsDisposed) s.Flush();
+        }
+
+        _sceneTickScratch.Clear();
+    }
 
     [HotPath]
     internal void SimulationStep(float delta)
@@ -793,8 +834,6 @@ public abstract class Game
         SimulationStartTicks = simulationStart;
         // Frame boundary for the marker collector: publish last frame's scopes, start recording this one.
         Profiling.ProfilerFrames.BeginFrame();
-
-        Scene? currentScene = Scene.Current;
 
         // Gizmos describe the current simulation state, not the number of updates since the last
         // presentation. Retained editor surfaces may skip rendering for many updates, so clearing
@@ -810,10 +849,7 @@ public abstract class Game
             int count = 0;
             while (fixedTimeAccumulator >= Time.FixedDeltaTime && count++ < Time.MaxFixedIterations)
             {
-                // A fixed-step callback can load a scene (death respawn, UI gate), disposing the
-                // scene captured at frame start; don't re-enter it on the next iteration.
-                if (currentScene is { IsDisposed: false })
-                    currentScene.FixedUpdate();
+                StepMultiSceneFixedUpdate();
                 EcsLoopHooks.OnFixedUpdate?.Invoke(Time.FixedDeltaTime);
                 XTaskLoopHelper.Tick(FrameTiming.FixedUpdate);
                 fixedTimeAccumulator -= Time.FixedDeltaTime;
@@ -904,6 +940,11 @@ public abstract class Game
     /// <summary>Called during update. Override to control scene update/gizmo behavior.</summary>
     public virtual void OnUpdate(Scene? scene)
     {
+        if (SceneManager.HasAnyManagedScenes())
+        {
+            SceneManager.UpdateAll(DrawGizmos);
+            return;
+        }
         scene?.Update();
         if (DrawGizmos)
             scene?.DrawGizmos();
@@ -912,6 +953,11 @@ public abstract class Game
     /// <summary>Called during render. Override to control scene rendering.</summary>
     public virtual void OnRender(Scene? scene)
     {
+        if (SceneManager.HasAnyManagedScenes())
+        {
+            SceneManager.RenderAll();
+            return;
+        }
         scene?.Render();
     }
 
@@ -953,7 +999,10 @@ public abstract class Game
 
     public virtual void OnGui(Scene? scene, Paper paper)
     {
-        scene?.OnGui(paper);
+        if (SceneManager.HasAnyManagedScenes())
+            SceneManager.OnGuiAll(paper);
+        else
+            scene?.OnGui(paper);
         if (ShowFpsOverlay) DrawFpsOverlay(paper);
     }
 

@@ -1512,7 +1512,8 @@ internal sealed class StandardRenderPipeline : RenderPipeline
 
         VolumeManager.Instance.Update(camera.Transform.Position);
         Asset?.ApplyQuality();
-        Scene.AmbientLightParams ambient = camera.RenderScene.Ambient;
+        Scene envScene = ResolveEnvironmentScene(camera);
+        Scene.AmbientLightParams ambient = envScene.Ambient;
         ReflectionProbeManager.Instance.PrepareAndUpload(
             camera.Transform.Position,
             new Float3(ambient.SkyColor.X, ambient.SkyColor.Y, ambient.SkyColor.Z),
@@ -1521,12 +1522,12 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         GatherImageEffects(camera, in data);
         // Realtime GI probe volume state must be settled before CollectRenderables so per-object
         // GI mode binding (LightmapBinding) observes it for this camera frame.
-        GiProbeVolume.PrepareFrame(camera.RenderScene, camera, _realtimeGiActive);
+        GiProbeVolume.PrepareFrame(envScene, camera, _realtimeGiActive);
         // Surface Cache owns per-camera patch history. Keep it separate from the legacy probe
         // volume even before its GPU tracing pass is enabled on this backend.
         // When GI is gated off (e.g. Scene View FX or Lighting toggle off), skip preparation
         // without resetting so toggling back on reuses the warm patch cache.
-        if (!data.DisableGlobalIllumination && !SurfaceCacheGiRuntime.TryPrepare(camera, camera.RenderScene, out _))
+        if (!data.DisableGlobalIllumination && !SurfaceCacheGiRuntime.TryPrepare(camera, envScene, out _))
             SurfaceCacheGiRuntime.Reset(camera);
         camera.UpdateImageEffectLifecycle(_allEffects);
         ctx.RequiredFeatures = _requiredFeatures | MapPassInputs(_renderer.RequestedInputs);
@@ -1573,16 +1574,16 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         }
         SetupGlobalUniforms(css);
 
-        CollectRenderables(camera.RenderScene, camera, _frameRenderables, _frameLights);
+        CollectRenderables(camera.RenderScene, camera, _frameRenderables, _frameLights, in data);
         if (!data.DisableGlobalIllumination
             && SurfaceCacheGiRuntime.TryGetContext(camera, out SurfaceCacheGiContext? surfaceCacheContext)
-            && camera.RenderScene?.Gi.Method == GiMethod.SurfaceCache)
+            && envScene?.Gi.Method == GiMethod.SurfaceCache)
         {
             // Surface Cache tracing is world-space and must retain contributors that are outside
             // the main camera frustum. SyncSceneIfNeeded skips the offscreen collect & sync pass
             // whenever scene topology, LODs, transforms, and materials have not changed.
             SurfaceCacheGeometrySynchronizer.SyncSceneIfNeeded(
-                camera.RenderScene, camera, _surfaceCacheGeometryRenderables, _surfaceCacheGeometryLights);
+                envScene, camera, _surfaceCacheGeometryRenderables, _surfaceCacheGeometryLights);
             surfaceCacheContext.BeginFrame(camera.Transform.Position, camera.Transform.Forward);
         }
 
@@ -3195,7 +3196,10 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         try
         {
             s_uiTmp.Clear();
-            using (s_overlayMarker.Auto()) CanvasRegistry.CollectRenderNodes(css.Scene, surface, s_uiTmp);
+            bool multiScene = _frameContext.Camera != null
+                && ShouldCollectMultiScene(_frameContext.Camera, _frameContext.Camera.RenderScene, in data);
+            using (s_overlayMarker.Auto())
+                CanvasRegistry.CollectRenderNodesMultiScene(css.Scene, surface, s_uiTmp, camera: null, multiScene);
             if (s_uiTmp.Count == 0) return;
 
             // Items arrive in per-canvas hierarchy order; stable-sort by SortKey across canvases.
@@ -3262,11 +3266,13 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         try
         {
             s_uiTmp.Clear();
+            bool multiScene = _frameContext.Camera != null
+                && ShouldCollectMultiScene(_frameContext.Camera, _frameContext.Camera.RenderScene, in data);
             if (data.IsSceneView)
-                CanvasRegistry.CollectSceneViewRenderNodes(css.Scene, _frameContext.Camera, s_uiTmp);
+                CanvasRegistry.CollectSceneViewRenderNodesMultiScene(css.Scene, _frameContext.Camera, s_uiTmp, multiScene);
             else
-                CanvasRegistry.CollectRenderNodes(css.Scene, surface, s_uiTmp,
-                    surface == UISurface.Camera ? _frameContext.Camera : null);
+                CanvasRegistry.CollectRenderNodesMultiScene(css.Scene, surface, s_uiTmp,
+                    surface == UISurface.Camera ? _frameContext.Camera : null, multiScene);
             if (s_uiTmp.Count == 0) return;
 
             s_uiTmp.Sort(static (a, b) => a.SortKey.CompareTo(b.SortKey));

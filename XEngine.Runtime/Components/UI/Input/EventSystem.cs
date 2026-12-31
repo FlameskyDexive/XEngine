@@ -6,6 +6,7 @@ using System.Collections.Generic;
 
 using XEngine.Echo;
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.SceneManagement;
 using XEngine.Vector;
 
 namespace XEngine.Runtime.UI;
@@ -547,7 +548,7 @@ public sealed class EventSystem : MonoBehaviour
 
     private void Tick(float currentTime, EventSystemInputMode mode)
     {
-        Scene? scene = Scene.Current;
+        Scene? scene = Scene.Current ?? SceneManager.GetDontDestroyOnLoadScene();
 
         bool processPointer = (mode & EventSystemInputMode.Pointer) != 0;
         bool processKeyboard = (mode & EventSystemInputMode.Keyboard) != 0;

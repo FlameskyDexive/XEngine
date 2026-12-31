@@ -989,11 +989,11 @@ public class DesktopBuildPipeline : BuildPipeline
                 public override void OnUpdate(XEngine.Runtime.Resources.Scene? scene)
                 {
                     _assetDb?.TickIdleSweep();
-                    scene?.Update();
+                    base.OnUpdate(scene);
                 }
 
-                public override void OnRender(XEngine.Runtime.Resources.Scene? scene) => scene?.Render();
-                public override void OnGui(XEngine.Runtime.Resources.Scene? scene, XEngine.PaperUI.Paper paper) => scene?.OnGui(paper);
+                public override void OnRender(XEngine.Runtime.Resources.Scene? scene) => base.OnRender(scene);
+                public override void OnGui(XEngine.Runtime.Resources.Scene? scene, XEngine.PaperUI.Paper paper) => base.OnGui(scene, paper);
             }
             """);
     }
