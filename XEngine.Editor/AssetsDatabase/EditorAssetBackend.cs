@@ -2949,23 +2949,37 @@ public partial class EditorAssetBackend : AssetBackendBase
     private void ReimportDirectDependents(Guid changedGuid, List<string>? imported = null,
         List<AssetReimportFailure>? failures = null)
     {
-        IReadOnlySet<Guid> dependentSet = _dependencies.GetDependents(changedGuid);
-        var dependents = new Guid[dependentSet.Count];
-        int dependentIndex = 0;
-        foreach (Guid dependentGuid in dependentSet)
-            dependents[dependentIndex++] = dependentGuid;
+        // Transitive BFS closure so multi-level dependency chains (e.g. Base -> Variant1 -> Variant2
+        // or NestedPrefab -> OuterPrefab -> Scene) reimport in dependency order without missing hops.
+        var visited = new HashSet<Guid> { changedGuid };
+        var queue = new Queue<Guid>();
 
-        for (int i = 0; i < dependents.Length; i++)
+        foreach (Guid firstHop in _dependencies.GetDependents(changedGuid))
         {
-            Guid dependentGuid = dependents[i];
-            if (dependentGuid == changedGuid || !_guidToEntry.TryGetValue(dependentGuid, out AssetEntry? entry))
+            if (visited.Add(firstHop))
+                queue.Enqueue(firstHop);
+        }
+
+        while (queue.Count > 0)
+        {
+            Guid dependentGuid = queue.Dequeue();
+            if (!_guidToEntry.TryGetValue(dependentGuid, out AssetEntry? entry))
                 continue;
 
             entry.NeedsReimport = true;
             if (RunImport(entry, out string? error, out bool sourceOnly))
+            {
                 imported?.Add(entry.Path);
+                foreach (Guid nextHop in _dependencies.GetDependents(dependentGuid))
+                {
+                    if (visited.Add(nextHop))
+                        queue.Enqueue(nextHop);
+                }
+            }
             else if (!sourceOnly)
+            {
                 failures?.Add(new(entry.Guid, entry.Path, error ?? "The dependent import failed."));
+            }
         }
     }
 

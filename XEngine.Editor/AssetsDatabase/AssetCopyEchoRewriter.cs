@@ -29,10 +29,45 @@ internal sealed class AssetCopyEchoRewriter(AssetCopyIdentityMap identities)
         if (!IsNativeRootType(rootType))
             throw new InvalidDataException("No copy reference adapter for this native document type.");
         var root = EchoTextFormat.Read(text, requireEndOfInput: true);
+        if (rootType == typeof(GameObject) && IsVariantDocument(root))
+        {
+            RewriteVariantDocument(root, overrideValueTypes);
+            return root;
+        }
         if (!HasType(root, rootType) || IsReferenceStub(root))
             throw new InvalidDataException("The native document root type does not match the selected adapter.");
         Visit(root, rootType, overrideValueTypes);
         return root;
+    }
+
+    private static bool IsVariantDocument(EchoObject root)
+        => root.TagType == EchoType.Compound
+           && root.TryGet(PrefabVariantData.FormatKey, out var fmt)
+           && fmt.TagType == EchoType.String
+           && string.Equals(fmt.StringValue, PrefabVariantData.VariantFormatValue, StringComparison.Ordinal);
+
+    private void RewriteVariantDocument(EchoObject root, IReadOnlyDictionary<string, Type>? overrideValueTypes)
+    {
+        if (root.TryGet("BasePrefabAssetId", out var baseId))
+            RewriteGuid(baseId);
+        if (root.TryGet("AddedGameObjects", out var addedGos) && addedGos.TagType == EchoType.List)
+        {
+            foreach (var item in addedGos.List)
+            {
+                if (item.TagType == EchoType.Compound && item.TryGet("GameObjectData", out var goData))
+                    Visit(goData, typeof(GameObject), overrideValueTypes);
+            }
+        }
+        if (root.TryGet("AddedComponents", out var addedComps) && addedComps.TagType == EchoType.List)
+        {
+            foreach (var item in addedComps.List)
+            {
+                if (item.TagType == EchoType.Compound && item.TryGet("ComponentData", out var compData))
+                    Visit(compData, typeof(MonoBehaviour), overrideValueTypes);
+            }
+        }
+        if (root.TryGet("PropertyOverrides", out var propOverrides))
+            Visit(propOverrides, typeof(List<PropertyOverride>), overrideValueTypes);
     }
 
     internal EchoObject RewriteCompanion(string text, Guid sourceMain, string expectedImporter, bool modelSettings)

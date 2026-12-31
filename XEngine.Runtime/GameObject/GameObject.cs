@@ -44,6 +44,8 @@ public class GameObject : EngineObject, ISerializable
     // Prefab instance data (inert when _prefabAssetId == Guid.Empty)
     private Guid _prefabAssetId = Guid.Empty;
     private List<PropertyOverride>? _prefabOverrides;
+    private List<RemovedComponentOverride>? _prefabRemovedComponents;
+    private List<Guid>? _prefabRemovedGameObjects;
     private int _prefabComponentCount = -1; // Number of components in prefab source (-1 = not prefab)
     private int _prefabChildCount = -1;     // Number of children in prefab source (-1 = not prefab)
 
@@ -165,14 +167,37 @@ public class GameObject : EngineObject, ISerializable
         set => _prefabOverrides = value;
     }
 
-    /// <summary>Number of components in the prefab source. Used for structure enforcement.</summary>
+    /// <summary>True when this GameObject has at least one recorded property override.</summary>
+    public bool HasPrefabOverrides => _prefabOverrides is { Count: > 0 };
+
+    /// <summary>Inherited prefab components explicitly removed on this prefab instance root.</summary>
+    public List<RemovedComponentOverride> PrefabRemovedComponents
+    {
+        get => _prefabRemovedComponents ??= new();
+        set => _prefabRemovedComponents = value;
+    }
+
+    /// <summary>True when this prefab instance root records any removed inherited components.</summary>
+    public bool HasPrefabRemovedComponents => _prefabRemovedComponents is { Count: > 0 };
+
+    /// <summary>Source identifiers of inherited child GameObjects explicitly removed on this prefab instance root.</summary>
+    public List<Guid> PrefabRemovedGameObjects
+    {
+        get => _prefabRemovedGameObjects ??= new();
+        set => _prefabRemovedGameObjects = value;
+    }
+
+    /// <summary>True when this prefab instance root records any removed inherited child GameObjects.</summary>
+    public bool HasPrefabRemovedGameObjects => _prefabRemovedGameObjects is { Count: > 0 };
+
+    /// <summary>Number of components in the prefab source. Retained for legacy compatibility.</summary>
     public int PrefabComponentCount
     {
         get => _prefabComponentCount;
         set => _prefabComponentCount = value;
     }
 
-    /// <summary>Number of children in the prefab source. Used for structure enforcement.</summary>
+    /// <summary>Number of children in the prefab source. Retained for legacy compatibility.</summary>
     public int PrefabChildCount
     {
         get => _prefabChildCount;
@@ -183,9 +208,14 @@ public class GameObject : EngineObject, ISerializable
     public void ClearPrefabData()
     {
         _prefabAssetId = Guid.Empty;
+        _sourceIdentifier = Guid.Empty;
         _prefabOverrides = null;
+        _prefabRemovedComponents = null;
+        _prefabRemovedGameObjects = null;
         _prefabComponentCount = -1;
         _prefabChildCount = -1;
+        for (int i = 0; i < _components.Count; i++)
+            _components[i].SetSourceIdentifier(Guid.Empty);
     }
 
     /// <summary>Clear all prefab data on this GameObject and all descendants.</summary>
@@ -1302,6 +1332,10 @@ public class GameObject : EngineObject, ISerializable
             compoundTag.Add("PrefabAssetId", new EchoObject(_prefabAssetId.ToString()));
             if (_prefabOverrides is { Count: > 0 })
                 compoundTag.Add("PrefabOverrides", Serializer.Serialize(typeof(object), _prefabOverrides, ctx));
+            if (_prefabRemovedComponents is { Count: > 0 })
+                compoundTag.Add("PrefabRemovedComponents", Serializer.Serialize(typeof(object), _prefabRemovedComponents, ctx));
+            if (_prefabRemovedGameObjects is { Count: > 0 })
+                compoundTag.Add("PrefabRemovedGameObjects", Serializer.Serialize(typeof(object), _prefabRemovedGameObjects, ctx));
             if (_prefabComponentCount >= 0)
                 compoundTag.Add("PrefabComponentCount", new EchoObject(_prefabComponentCount));
             if (_prefabChildCount >= 0)
@@ -1393,6 +1427,10 @@ public class GameObject : EngineObject, ISerializable
             _sourceIdentifier = sourceId;
         if (value.TryGet("PrefabOverrides", out var overridesTag))
             _prefabOverrides = Serializer.Deserialize<List<PropertyOverride>>(overridesTag, ctx);
+        if (value.TryGet("PrefabRemovedComponents", out var removedCompsTag))
+            _prefabRemovedComponents = Serializer.Deserialize<List<RemovedComponentOverride>>(removedCompsTag, ctx);
+        if (value.TryGet("PrefabRemovedGameObjects", out var removedGosTag))
+            _prefabRemovedGameObjects = Serializer.Deserialize<List<Guid>>(removedGosTag, ctx);
         if (value.TryGet("PrefabComponentCount", out var compCount))
             _prefabComponentCount = compCount.IntValue;
         if (value.TryGet("PrefabChildCount", out var childCount))

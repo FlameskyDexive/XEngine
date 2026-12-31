@@ -71,6 +71,10 @@ internal static class SceneReader
         }
 
         EchoObject prefabRoot = EchoObject.ReadFromString(File.ReadAllText(absolutePath));
+        string rawHash = XEngine.Data.Provenance.ProvenancedDelta.ContentHash(prefabRoot);
+        if (EchoFacade.IsPrefabVariant(prefabRoot))
+            prefabRoot = EchoFacade.ResolvePrefabVariantEcho(absolutePath, prefabRoot, out _);
+
         // Build a pseudo-scene: { serializeObj: { array: [ prefabRoot ] } } so ReadSceneHierarchy works.
         EchoObject array = EchoObject.NewList();
         array.ListAdd(prefabRoot);
@@ -79,7 +83,8 @@ internal static class SceneReader
         EchoObject pseudoScene = EchoObject.NewCompound();
         pseudoScene["serializeObj"] = serObj;
 
-        return EchoFacade.ReadSceneHierarchy(pseudoScene.WriteToString(), absolutePath, maxDepth, maxObjects, tagLayer);
+        SceneHierarchy hierarchy = EchoFacade.ReadSceneHierarchy(pseudoScene.WriteToString(), absolutePath, maxDepth, maxObjects, tagLayer);
+        return hierarchy with { ContentHash = rawHash };
     }
 
     /// <summary>★ P0-6 — Read a .mat file's shader + properties as a structured MaterialDetail.</summary>

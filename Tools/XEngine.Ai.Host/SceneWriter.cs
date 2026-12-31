@@ -81,6 +81,14 @@ public sealed class SceneWriter
         (EchoObject before, EchoObject after, string summary) = ReadCloneAndMutate(
             absolutePath, root =>
             {
+                if (EchoFacade.IsPrefabVariant(root))
+                {
+                    EchoObject resolved = EchoFacade.ResolvePrefabVariantEcho(absolutePath, root, out _);
+                    foreach (SceneFieldPatch p in patches)
+                        EchoFacade.UpsertVariantPropertyOverride(root, resolved, objectIdentifier, p.Path, p.Value);
+                    return;
+                }
+
                 EchoObject? go = EchoFacade.FindGameObjectRecursive(root, objectIdentifier)
                     ?? throw new KeyNotFoundException(
                         $"GameObject '{objectIdentifier}' not found in prefab {absolutePath}. " +

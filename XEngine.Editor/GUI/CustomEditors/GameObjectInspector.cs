@@ -1284,22 +1284,21 @@ public static class GameObjectInspector
 
             if (expanded)
             {
-                // Set overridden field names for PropertyGrid highlighting
+                // Set overridden field names for PropertyGrid highlighting (supports M4.2 identifier paths & legacy c{idx} paths)
                 if (go.IsPrefabInstance)
                 {
-                    string goPath = PrefabUtility.BuildGOPath(go);
-                    int compIdx = i;
-                    string pathPrefix = string.IsNullOrEmpty(goPath)
-                        ? $"c{compIdx}."
-                        : $"{goPath}.c{compIdx}.";
+                    string idPrefix = PrefabUtility.BuildComponentOverridePrefix(go, comp);
+                    string legacyPrefix = PrefabUtility.BuildLegacyComponentOverridePrefix(go, i);
 
                     s_overriddenFields.Clear();
                     // Overrides are stored on the instance root with root-relative paths.
                     var overrideHost = PrefabUtility.GetPrefabInstanceRoot(go) ?? go;
                     foreach (var ov in overrideHost.PrefabOverrides)
                     {
-                        if (ov.Path.StartsWith(pathPrefix))
-                            s_overriddenFields.Add(ov.Path[pathPrefix.Length..].Split('.')[0]);
+                        if (ov.Path.StartsWith(idPrefix, StringComparison.Ordinal))
+                            s_overriddenFields.Add(ov.Path[idPrefix.Length..].Split('.')[0]);
+                        else if (ov.Path.StartsWith(legacyPrefix, StringComparison.Ordinal))
+                            s_overriddenFields.Add(ov.Path[legacyPrefix.Length..].Split('.')[0]);
                     }
                     PropertyGridUtils.OverriddenFields = s_overriddenFields.Count > 0 ? s_overriddenFields : null;
                 }
