@@ -39,6 +39,7 @@ def check(root, graphics, output):
     cli("create", project.name, cwd=root)
     shutil.copytree(PACKAGE, project / "Packages" / PACKAGE.name)
     shutil.copy(PACKAGE / "Tests~/StrokeProbe.cs", project / "Packages" / PACKAGE.name / "Editor")
+    shutil.copy(PACKAGE / "Tests~/PainterChecks.cs", project / "Packages" / PACKAGE.name / "Editor")
     for script in (PACKAGE / "Samples~/Starter").glob("*.cs"):
         shutil.copy(script, project / "Assets")
     shutil.copy(PACKAGE / "Tests~/TerrainChecks.cs", project / "Assets")
@@ -89,9 +90,14 @@ def check(root, graphics, output):
                 pixel = rgb[3*i:3*i+3]
                 assert pixel[i] > 0.5 and pixel.index(max(pixel)) == i, ("atlas orientation", rgb)
         cli("undo")
+        cli("object", "create", "BrushLayer", "--components", "TerrainTilemap")
+        cli("component", "add", "BrushLayer", "PainterChecks")
+        checks = cli("component", "get", "BrushLayer", "PainterChecks")["object"]["components"]
+        result = next(v["values"]["Result"] for v in checks if v["type"] == "PainterChecks")
+        assert result == "PASS", result
         if output:
             output.write_bytes(expected)
-        print("PASS", graphics, "256 masks, rules, closed fill, 2 layers, save/reopen, brush, undo/redo, Play/Stop, atlas")
+        print("PASS", graphics, "256 masks, rules, closed fill, 2 layers, save/reopen, brush, undo/redo, Play/Stop, atlas, shortcuts, stamp, preview, slicing")
     finally:
         cli("close", "--if-dirty", "save")
 

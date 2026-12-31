@@ -42,7 +42,13 @@ public sealed partial class TerrainTilemap
     public int AtlasRows => Atlas.IsExplicitNull ? StarterAtlas.Rows : Math.Max(1, Rows);
 
     /// <summary>Get the shared atlas for the painter or render pass. Requires an active graphics device.</summary>
-    public Texture2D? GetAtlas() => Atlas.IsExplicitNull ? _starter ??= StarterAtlas.Create() : Atlas.Res;
+    public Texture2D? GetAtlas()
+    {
+        if (Graphics.IsHeadless) return null;
+        if (!Atlas.IsExplicitNull) return Atlas.Res;
+        if (_starter is not { IsDisposed: false }) _starter = StarterAtlas.Create();
+        return _starter;
+    }
 
     /// <inheritdoc/>
     [HotPath]

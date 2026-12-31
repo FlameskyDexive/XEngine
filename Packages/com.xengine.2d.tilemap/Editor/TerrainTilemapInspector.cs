@@ -32,7 +32,7 @@ public sealed class TerrainTilemapInspector : CustomEditor
         var map = (TerrainTilemap)target;
         Origami.Button(paper, id + "_paint", "Open Tile Painter", TerrainPainter.Open).Show();
         Origami.Label(paper, id + "_cells", $"{map.CellCount} cells    {map.AtlasColumns} × {map.AtlasRows} atlas").Show();
-        Undo.SnapshotIfInteracting(map);
+        if (paper.IsParentHovered || paper.WantsCaptureKeyboard) Undo.SnapshotIfInteracting(map, paper);
         PropertyGridUtils.Draw(paper, id + "_settings", target, _ => Changed(map));
         Origami.Label(paper, id + "_rules", "Overrides   ·   + Match    − Exclude    · Any").Show();
         for (int i = 0; i < map.Brushes.Count; i++)

@@ -13,6 +13,7 @@ using XEngine.PaperUI;
 using XEngine.PaperUI.Events;
 using XEngine.Quill;
 using XEngine.Runtime;
+using XEngine.Runtime.Resources;
 using XEngine.Vector;
 using XEngine.Vector.Geometry;
 using XEngine.Vector.Spatial;
@@ -20,35 +21,20 @@ using XEngine.Vector.Spatial;
 namespace XEngine.Tilemaps.Editor;
 
 /// <summary>Dockable terrain and exact-tile brush with one undo record per stroke.</summary>
-public sealed class TerrainPainter : DockPanel
+public sealed partial class TerrainPainter : DockPanel
 {
-    private enum Tool { Paint, Erase, Box, Fill, Pick, Pan }
-    private static readonly string[] Tools = ["Paint", "Erase", "Box", "Fill", "Pick", "Pan"];
     private TerrainTilemap? _map;
-    private Tool _tool;
-    internal static int BrushValue = 1;
-    internal static void SelectLayer(TerrainTilemap map)
-    {
-        if (BrushValue < 0 && ~BrushValue / map.AtlasColumns < map.AtlasRows) return;
-        for (int i = 0; i < map.Brushes.Count; i++)
-            if (map.Brushes[i]?.Id == BrushValue) return;
-        BrushValue = map.Brushes.Count > 0 ? map.Brushes[0]?.Id ?? 1 : 1;
-    }
+    private readonly TileGesture _gesture = new();
+    private readonly TilePreview _preview = new();
     private float _zoom = 32;
-    private Float2 _center;
-    private Float2 _extent;
-    private (int x, int y) _start, _last;
-    private bool _dragging, _atlas;
-    private int _page;
-    private string _hint = "";
-    private Stroke? _stroke;
-    private const int StripHeight = 68;
-    private const int Thumb = 32;
+    private Float2 _center, _extent, _pointer;
+    private bool _panning, _hover;
+    private int _boardId, _paletteId;
 
     /// <inheritdoc/>
     public override string Title => "Tile Painter";
     /// <inheritdoc/>
-    public override Float2 MinimumSize => new(420, 290);
+    public override Float2 MinimumSize => new(420, 315);
 
     /// <summary>Open the painter for the currently selected terrain layer.</summary>
     [MenuItem("Window/2D/Tile Painter", priority: 42)]
@@ -57,93 +43,158 @@ public sealed class TerrainPainter : DockPanel
     /// <inheritdoc/>
     public override void OnClosed() => Finish();
 
+    private void Finish()
+    {
+        _gesture.Finish();
+        _panning = _selecting = false;
+    }
+
+    private static void Button(Paper paper, string id, string text, float width, string tip, Action action, bool active = false)
+    {
+        paper.Box(id).Size(width, 25).Rounded(4).Clip()
+            .BackgroundColor(active ? EditorTheme.Selected : EditorTheme.Hover)
+            .Text(text, EditorTheme.DefaultFont!).FontSize(EditorTheme.FontSize)
+            .TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleCenter)
+            .Tooltip(tip).OnClick(action, static (callback, _) => callback());
+    }
+
     /// <inheritdoc/>
     public override void OnGUI(Paper paper, float width, float height)
     {
+        // Keep the last drawing target while browsing assets in Project.
         var map = Selection.ActiveObject switch
         {
-            GameObject go when !go.IsDisposed => go.GetComponent<TerrainTilemap>(),
+            GameObject go when !go.IsDisposed && go.GetComponent<TerrainTilemap>() is { IsDisposed: false } found => found,
             TerrainTilemap layer when !layer.IsDisposed => layer,
-            _ => null
+            _ => _map
         };
-        if (!ReferenceEquals(_map, map))
+        if (map is not { IsDisposed: false } || !ReferenceEquals(map.GameObject.Scene, Scene.Current)) map = null;
+        if (!ReferenceEquals(_map, map) || (map is not null && !TileTools.SameSheet(map)))
         {
             Finish();
             _map = map;
-            _page = 0;
-            if (map is { IsDisposed: false }) SelectLayer(map);
+            _firstCol = _firstRow = 0;
+            if (map is not null)
+            {
+                TileTools.SelectLayer(map);
+                _atlas = !map.Atlas.IsExplicitNull || TileTools.Value < 0;
+                _expanded = false;
+            }
         }
-        if (map is not { IsDisposed: false } || Application.IsPlaying)
+        if (Application.IsPlaying)
         {
             Finish();
-            Origami.Label(paper, "tile_help", map is not { IsDisposed: false }
-                ? "Select a Terrain Tilemap or create one in GameObject / 2D."
-                : "Stop Play to edit the map.").Show();
+            Origami.Label(paper, "tile_play", "Stop Play to edit the map.").Show();
+            return;
+        }
+        using (paper.Row("tile_layers").Width(width).Height(37).ChildTop(6).ChildLeft(7).RowBetween(6).Enter())
+        {
+            Button(paper, "tile_target", map is null ? "Select Tilemap..." : "Layer    /    " + map.GameObject.Name + "    ...",
+                width - 103, "Change active layer", OpenLayers);
+            Button(paper, "tile_new", "+ Layer", 83, "Create a layer above this one", NewLayer);
+        }
+        if (map is null)
+        {
+            Finish();
+            Origami.Label(paper, "tile_help", "Select a Terrain Tilemap or create a layer above.").Show();
             return;
         }
 
-        using (paper.Row("tile_tools").Width(width).Height(30).RowBetween(4).Enter())
+        if (paper.IsElementHovered(_boardId) || paper.IsElementHovered(_paletteId)) TileTools.Shortcuts();
+        using (paper.Row("tile_tools").Width(width).Height(31).ChildLeft(7).RowBetween(5).Enter())
         {
-            for (int i = 0; i < Tools.Length; i++)
+            for (int i = 0; i < TileTools.Names.Length; i++)
             {
-                Tool tool = (Tool)i;
-                paper.Box(Tools[i]).Width(52).Height(26).Rounded(5)
-                    .BackgroundColor(_tool == tool ? EditorTheme.Selected : EditorTheme.Hover)
-                    .Text(Tools[i], EditorTheme.DefaultFont!).TextColor(EditorTheme.Ink500)
-                    .Alignment(TextAlignment.MiddleCenter).OnClick(tool, SelectTool);
+                TileTool tool = (TileTool)i;
+                paper.Box(TileTools.Names[i]).Width(Math.Min(73, (width - 88) / 6)).Height(25).Rounded(5)
+                    .BackgroundColor(TileTools.Tool == tool ? EditorTheme.Selected : EditorTheme.Hover)
+                    .Text(TileTools.Names[i], EditorTheme.DefaultFont!).FontSize(EditorTheme.FontSize).TextColor(EditorTheme.Ink500)
+                    .Alignment(TextAlignment.MiddleCenter).Tooltip(TileTools.Hints[i]).OnClick(tool, SelectTool);
             }
-            Origami.Button(paper, "tile_home", "1:1", Home).Show();
+            Button(paper, "tile_home", "1:1", 44, "Reset zoom and position", Home);
         }
-        using (paper.Row("tile_source").Width(width).Height(30).RowBetween(4).Enter())
-        {
-            Origami.Button(paper, "tile_mode", _atlas ? "Atlas" : "Terrains", ToggleSource).Show();
-            Origami.Button(paper, "tile_prev", "‹", PreviousPage).Show();
-            Origami.Button(paper, "tile_next", "›", NextPage).Show();
-            Origami.Label(paper, "tile_status", Status(map)).Show();
-        }
-        paper.Box("tile_palette").Width(width).Height(StripHeight).Clip()
-            .OnClick(Choose).OnPostLayout((handle, _) => paper.Draw(ref handle, DrawPalette));
-        _extent = new Float2(width, Math.Max(20, height - StripHeight - 88));
+        float strip = _atlas ? (_expanded ? height - 132 : Math.Clamp(height * .32f, 80, 260)) : 50;
+        Palette(paper, map, width, strip);
+        if (_atlas && _expanded) { Hint(paper, width); return; }
+        _extent = new Float2(width, Math.Max(24, height - strip - 128));
         paper.Box("tile_board").Width(_extent.X).Height(_extent.Y).Clip()
             .OnClick(Click).OnRightClick(Erase).OnDragStart(BeginDrag).OnDragging(Drag)
             .OnDragEnd(EndDrag).OnScroll(Zoom)
-            .OnPostLayout((handle, _) => paper.Draw(ref handle, DrawBoard));
-        Origami.Label(paper, "tile_hint", _hint.Length == 0
-            ? "Scroll to zoom    ·    Right click erases    ·    Fill requires a closed border"
-            : _hint).Show();
+            .OnPostLayout((handle, rect) =>
+            {
+                _boardId = handle.Data.ID;
+                _pointer = paper.PointerPos - rect.Min;
+                _hover = paper.IsElementHovered(_boardId) && !Modal.IsOpen && !DragDrop.IsDragging;
+                paper.Draw(ref handle, DrawBoard);
+            });
+        Hint(paper, width);
     }
 
-    private int PerRow => Math.Max(1, (int)_extent.X / Thumb);
-    private int Options => _map is not { IsDisposed: false } ? 0 : _atlas
-        ? (int)Math.Min(int.MaxValue, (long)_map.AtlasColumns * _map.AtlasRows) : _map.Brushes.Count;
-    private int Pages => (Math.Max(1, Options) - 1) / (2 * PerRow) + 1;
-
-    private string Status(TerrainTilemap map)
+    private void Hint(Paper paper, float width)
     {
-        string name = BrushValue < 0 ? $"Tile {~BrushValue}" : $"ID {BrushValue}";
-        for (int i = 0; i < map.Brushes.Count; i++)
-            if (map.Brushes[i]?.Id == BrushValue) { name = map.Brushes[i].Name; break; }
-        return $"{name}   ·   {_page + 1}/{Pages}   ·   {map.CellCount} cells";
+        string text = TileTools.Hint.Length != 0 ? TileTools.Hint :
+            _atlas && _expanded ? "Drag to select a stamp    ·    Wheel scrolls    ·    Shift + wheel moves across" :
+            width >= 570 ? "B  Paint      U  Box      I  Pick      D  Erase      G  Fill          Shift  Erase      Ctrl / Cmd  Pick" :
+                "B Paint    U Box    I Pick    D Erase    G Fill    ·    Shift to erase";
+        paper.Box("tile_hint").Size(width, 26).Clip().Text(text, EditorTheme.DefaultFont!)
+            .FontSize(EditorTheme.FontSizeSmall).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleCenter);
     }
 
-    private void SelectTool(Tool tool, ClickEvent e) { _tool = tool; _hint = ""; }
+    private void OpenLayers() => ContextMenu.ShowAtPointer(Layers);
+
+    private void Layers(ContextBuilder menu)
+    {
+        if (Scene.Current is not { } scene) return;
+        foreach (var layer in scene.FindObjectsOfType<TerrainTilemap>())
+        {
+            if (layer is not { IsDisposed: false }) continue;
+            menu.Item($"{layer.GameObject.Name}   ·   Order {layer.SortingOrder}", () => Activate(layer),
+                on: ReferenceEquals(layer, _map));
+        }
+        menu.Separator();
+        menu.Item("New terrain layer", NewLayer);
+    }
+
+    private void Activate(TerrainTilemap map)
+    {
+        if (map.IsDisposed || !ReferenceEquals(map.GameObject.Scene, Scene.Current)) return;
+        Finish();
+        Selection.Select(map.GameObject);
+        TileTools.SelectLayer(map);
+    }
+
+    private void NewLayer()
+    {
+        if (Scene.Current is null) return;
+        int order = _map is { IsDisposed: false } ? _map.SortingOrder + 1 : 0;
+        var go = XEngine.Editor.GUI.Panels.HierarchyPanel.CreateGameObject($"Terrain {order}",
+            _map is { IsDisposed: false } ? _map.GameObject.Parent : null, beginRename: false);
+        var map = go.AddComponent<TerrainTilemap>();
+        map.SortingOrder = order;
+        if (_map is { IsDisposed: false })
+        {
+            go.Transform.LocalPosition = _map.Transform.LocalPosition;
+            go.Transform.LocalRotation = _map.Transform.LocalRotation;
+            go.Transform.LocalScale = _map.Transform.LocalScale;
+            map.SortingLayer = _map.SortingLayer;
+            if (_map.GetComponent<Grid>() is { IsDisposed: false } grid)
+            {
+                var copy = go.AddComponent<Grid>();
+                copy.Layout = grid.Layout;
+                copy.CellSize = grid.CellSize;
+            }
+        }
+        Activate(map);
+        EditorSceneManager.MarkDirty();
+    }
+
+    private void SelectTool(TileTool tool, ClickEvent e)
+    {
+        if (_map is { IsDisposed: false } && !Selection.IsSelected(_map.GameObject)) Activate(_map);
+        TileTools.Choose(tool);
+    }
+
     private void Home() { _center = default; _zoom = 32; }
-    private void ToggleSource() { _atlas = !_atlas; _page = 0; }
-    private void PreviousPage() => _page = Math.Max(0, _page - 1);
-    private void NextPage() => _page = Math.Min(Pages - 1, _page + 1);
-
-    private void Choose(ClickEvent e)
-    {
-        if (_map is not { IsDisposed: false }) return;
-        int col = (int)e.RelativePosition.X / Thumb, row = (int)e.RelativePosition.Y / Thumb;
-        int index = (_page * 2 + row) * PerRow + col;
-        if (col >= PerRow || row >= 2 || index >= Options) return;
-        int value = _atlas ? ~index : _map.Brushes[index]?.Id ?? 0;
-        if (value == 0) return;
-        BrushValue = value;
-        if (_tool is Tool.Pick or Tool.Erase or Tool.Pan) _tool = Tool.Paint;
-        _hint = "";
-    }
 
     private Float2 Local(Float2 position) => new(_center.X + (position.X - _extent.X / 2) / _zoom,
         _center.Y - (position.Y - _extent.Y / 2) / _zoom);
@@ -156,7 +207,7 @@ public sealed class TerrainPainter : DockPanel
 
     private void Zoom(ScrollEvent e)
     {
-        if (_dragging) return;
+        if (_panning || _gesture.Active) return;
         var anchor = Local(e.RelativePosition);
         _zoom = Math.Clamp(_zoom * (e.Delta > 0 ? 1.25f : 0.8f), 12f, 96f);
         _center += anchor - Local(e.RelativePosition);
@@ -165,76 +216,45 @@ public sealed class TerrainPainter : DockPanel
 
     private void Click(ClickEvent e)
     {
-        if (e.Button != PaperMouseBtn.Left || _map is not { IsDisposed: false }) return;
-        var (x, y) = Cell(e.RelativePosition);
-        if (_tool == Tool.Pan) return;
-        if (_tool == Tool.Pick)
-        {
-            int value = _map.GetCell(x, y);
-            if (value != 0) { BrushValue = value; _atlas = value < 0; _tool = Tool.Paint; }
-            return;
-        }
-        Start();
-        if (_tool == Tool.Fill)
-        {
-            if (!_map.FloodFill(x, y, BrushValue)) _hint = "No change. Check for gaps or a region larger than 65,536 cells.";
-        }
-        else _map.SetCell(x, y, _tool == Tool.Erase ? 0 : BrushValue);
-        Finish();
+        if (e.Button != PaperMouseBtn.Left || TileTools.Tool == TileTool.Pan) return;
+        Single(e.RelativePosition, TileTools.Effective);
     }
 
-    private void Erase(ClickEvent e)
+    private void Erase(ClickEvent e) => Single(e.RelativePosition, TileTool.Erase);
+
+    private void Single(Float2 position, TileTool tool)
     {
         if (_map is not { IsDisposed: false }) return;
-        var (x, y) = Cell(e.RelativePosition);
-        Start();
-        _map.SetCell(x, y, 0);
-        Finish();
+        var (x, y) = Cell(position);
+        _gesture.Begin(_map, tool, x, y);
+        _gesture.End(x, y);
     }
 
     private void BeginDrag(DragEvent e)
     {
-        if (_map is not { IsDisposed: false } || _tool is Tool.Pick or Tool.Fill) return;
-        Start(_tool != Tool.Pan);
-        _dragging = true;
-        // Paper tracks the press in screen coordinates even when the panel is docked.
-        _start = _last = Cell(e.RelativePosition - e.TotalDelta);
+        if (_map is not { IsDisposed: false }) return;
+        Finish();
+        _panning = TileTools.Tool == TileTool.Pan;
+        if (_panning) return;
+        var (x, y) = Cell(e.RelativePosition - e.TotalDelta);
+        _gesture.Begin(_map, TileTools.Effective, x, y);
     }
 
     private void Drag(DragEvent e)
     {
-        if (!_dragging || _map is not { IsDisposed: false }) return;
-        if (_tool == Tool.Pan)
+        if (_panning) _center += new Float2(-e.Delta.X, e.Delta.Y) / _zoom;
+        else
         {
-            _center += new Float2(-e.Delta.X, e.Delta.Y) / _zoom;
-            return;
+            var (x, y) = Cell(e.RelativePosition);
+            _gesture.Drag(x, y);
         }
-        var (x, y) = Cell(e.RelativePosition);
-        if (_tool is Tool.Paint or Tool.Erase)
-            _map.PaintLine(_last.x, _last.y, x, y, _tool == Tool.Erase ? 0 : BrushValue);
-        _last = (x, y);
     }
 
     private void EndDrag(DragEvent e)
     {
-        if (_tool != Tool.Pan) Drag(e);
-        if (_dragging && _map is { IsDisposed: false } && _tool == Tool.Box)
-            _map.FillRect(_start.x, _start.y, _last.x, _last.y, BrushValue);
-        Finish();
-    }
-
-    private void Start(bool editing = true)
-    {
-        Finish();
-        _hint = "";
-        if (_map is { IsDisposed: false } && editing) _stroke = new Stroke(_map);
-    }
-
-    private void Finish()
-    {
-        _dragging = false;
-        if (_stroke != null && _map is { IsDisposed: false }) _stroke.Commit(_map);
-        _stroke = null;
+        var (x, y) = Cell(e.RelativePosition);
+        _gesture.End(x, y);
+        _panning = false;
     }
 
     internal sealed class Stroke
@@ -273,27 +293,15 @@ public sealed class TerrainPainter : DockPanel
 
     private static readonly Color32 White = new(255, 255, 255, 255);
 
-    private void DrawPalette(Canvas canvas, Rect r)
-    {
-        if (_map is not { IsDisposed: false } || _map.GetAtlas() is not { } texture) return;
-        _page = Math.Min(_page, Pages - 1);
-        int start = _page * 2 * PerRow, end = Math.Min(Options, start + 2 * PerRow);
-        for (int i = start; i < end; i++)
-        {
-            int index = i - start;
-            float x = r.Min.X + index % PerRow * Thumb, y = r.Min.Y + index / PerRow * Thumb;
-            int value = _atlas ? ~i : _map.Brushes[i]?.Id ?? 0;
-            if (value == BrushValue) canvas.RectFilled(x, y, Thumb, Thumb, new Color32(105, 195, 255, 255));
-            int tile = _atlas ? i : _map.Brushes[i]?.FirstTile ?? -1;
-            canvas.SetBrushTexture(texture);
-            DrawTile(canvas, _map, tile, x + 3, y + 3, Thumb - 6);
-            canvas.ClearBrushTexture();
-        }
-    }
-
     private void DrawBoard(Canvas canvas, Rect r)
     {
         if (_map is not { IsDisposed: false } || _map.GetAtlas() is not { } texture) return;
+        bool preview = (_hover || _gesture.Active) && TileTools.Tool != TileTool.Pan;
+        if (preview)
+        {
+            var (x, y) = Cell(_pointer);
+            _preview.Prepare(_map, _gesture, x, y);
+        }
         var (left, top) = Cell(default);
         var (right, bottom) = Cell(_extent);
         float ox = r.Min.X + _extent.X / 2 - _center.X * _zoom;
@@ -302,18 +310,18 @@ public sealed class TerrainPainter : DockPanel
         canvas.SetBrushTexture(texture);
         for (int y = bottom; y <= top; y++)
             for (int x = left; x <= right; x++)
-                DrawTile(canvas, _map, _map.GetTileIndex(x, y), ox + x * _zoom, oy - (y + 1) * _zoom, _zoom);
+            {
+                int tile = preview && _preview.TryTile(x, y, out int predicted) ? predicted : _map.GetTileIndex(x, y);
+                DrawTile(canvas, _map, tile, ox + x * _zoom, oy - (y + 1) * _zoom, _zoom);
+            }
         canvas.ClearBrushTexture();
-        var line = new Color32(184, 201, 224, 44);
+        var line = new Color32(184, 201, 224, 32);
         var axis = new Color32(184, 201, 224, 145);
         for (int x = left; x <= right; x++)
             canvas.RectFilled(ox + x * _zoom, r.Min.Y, 1, _extent.Y, x == 0 ? axis : line);
         for (int y = bottom; y <= top; y++)
             canvas.RectFilled(r.Min.X, oy - y * _zoom, _extent.X, 1, y == 0 ? axis : line);
-        if (_dragging && _tool == Tool.Box)
-            canvas.RectFilled(ox + Math.Min(_start.x, _last.x) * _zoom, oy - (Math.Max(_start.y, _last.y) + 1) * _zoom,
-                (Math.Abs(_last.x - _start.x) + 1) * _zoom, (Math.Abs(_last.y - _start.y) + 1) * _zoom,
-                new Color32(105, 195, 255, 90));
+        if (preview) _preview.DrawBoardOutline(canvas, ox, oy, _zoom);
     }
 
     private static void DrawTile(Canvas canvas, TerrainTilemap map, int tile, float x, float y, float size)

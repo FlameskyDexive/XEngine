@@ -5,7 +5,6 @@ using System;
 using XEngine.Editor.GUI.SceneView;
 using XEngine.Editor.Theming;
 using XEngine.OrigamiUI;
-using XEngine.OrigamiUI.Gizmo;
 using XEngine.PaperUI;
 using XEngine.Runtime;
 using XEngine.Runtime.Resources;
@@ -18,25 +17,28 @@ namespace XEngine.Tilemaps.Editor;
 public sealed class TerrainScenePainter : ISceneViewEditor
 {
     private TerrainTilemap? _map;
-    private TerrainPainter.Stroke? _stroke;
-    private readonly Float2[] _corners = new Float2[4];
-    private bool _visible, _paint, _erase;
-    private int _x, _y;
+    private readonly TileGesture _gesture = new();
+    private readonly TilePreview _preview = new();
+    private bool _visible;
+    private Rect _viewport;
+    private Float4x4 _mvp;
+    private static readonly string[] Icons =
+        [EditorIcons.Paintbrush, EditorIcons.VectorSquare, EditorIcons.EyeDropper, EditorIcons.Eraser, EditorIcons.FillDrip];
 
     /// <inheritdoc/>
-    public bool SuppressesTransformGizmo => _paint && !Application.IsPlaying;
+    public bool SuppressesTransformGizmo => TileTools.Enabled && !Application.IsPlaying;
 
     /// <inheritdoc/>
     public void OnActivate(GameObject target)
     {
         _map = target.GetComponent<TerrainTilemap>();
-        if (_map is { IsDisposed: false }) TerrainPainter.SelectLayer(_map);
+        if (_map is { IsDisposed: false }) TileTools.SelectLayer(_map);
     }
 
     /// <inheritdoc/>
     public void OnDeactivate()
     {
-        Finish();
+        _gesture.Finish();
         _visible = false;
         _map = null;
     }
@@ -45,17 +47,26 @@ public sealed class TerrainScenePainter : ISceneViewEditor
     public bool DrawToolbar(Paper paper, string id, Scribe.FontFile font)
     {
         if (_map is not { IsDisposed: false } || Application.IsPlaying) return false;
-        paper.Box(id + "_brush").Size(24, 24).Rounded(4)
-            .BackgroundColor(_paint ? EditorTheme.ToolbarActive : EditorTheme.Hover)
-            .Text(_paint ? EditorIcons.ArrowsUpDownLeftRight : EditorIcons.Paintbrush, EditorTheme.FontIconSolid ?? font)
-            .Alignment(TextAlignment.MiddleCenter).TextColor(EditorTheme.Ink500).FontSize(13)
-            .Tooltip(_paint ? "Move" : "Paint terrain (Shift to erase)")
-            .OnClick(_ => { Finish(); _paint = !_paint; });
+        if (TileTools.Enabled)
+            paper.Box(id + "_exit").Size(24, 24).Rounded(4).BackgroundColor(EditorTheme.Hover)
+                .Text(EditorIcons.ArrowsUpDownLeftRight, EditorTheme.FontIconSolid ?? font)
+                .Alignment(TextAlignment.MiddleCenter).TextColor(EditorTheme.Ink500).FontSize(13)
+                .Tooltip("Move (Esc)").OnClick(_ => { _gesture.Finish(); TileTools.Enabled = false; });
+        int count = TileTools.Enabled ? Icons.Length : 1;
+        for (int i = 0; i < count; i++)
+        {
+            TileTool tool = (TileTool)i;
+            paper.Box(id + TileTools.Names[i]).Size(24, 24).Rounded(4)
+                .BackgroundColor(TileTools.Enabled && TileTools.Tool == tool ? EditorTheme.ToolbarActive : EditorTheme.Hover)
+                .Text(Icons[i], EditorTheme.FontIconSolid ?? font)
+                .Alignment(TextAlignment.MiddleCenter).TextColor(EditorTheme.Ink500).FontSize(13)
+                .Tooltip(TileTools.Hints[i]).OnClick(tool, static (t, _) => TileTools.Choose(t));
+        }
         paper.Box(id + "_palette").Size(24, 24).Rounded(4).BackgroundColor(EditorTheme.Hover)
             .Text(EditorIcons.Palette, EditorTheme.FontIconSolid ?? font)
             .Alignment(TextAlignment.MiddleCenter).TextColor(EditorTheme.Ink500).FontSize(13)
             .Tooltip("Tile Palette").OnClick(_ => TerrainPainter.Open());
-        return _paint;
+        return TileTools.Enabled;
     }
 
     /// <inheritdoc/>
@@ -63,41 +74,30 @@ public sealed class TerrainScenePainter : ISceneViewEditor
         Float2 mousePos, bool viewportHovered)
     {
         _visible = false;
-        if (!SuppressesTransformGizmo || _map is not { IsDisposed: false } || !viewportHovered || Input.IsAltPressed ||
-            Input.GetMouseButton(1) || Input.GetMouseButton(2) || viewport.Size.Y <= 0 ||
+        if (viewportHovered && !Application.IsPlaying) TileTools.Shortcuts();
+        if (!SuppressesTransformGizmo || _map is not { IsDisposed: false } || !viewportHovered ||
+            Input.IsAltPressed || Input.GetMouseButton(1) || Input.GetMouseButton(2) ||
+            DragDrop.IsDragging || DragDrop.IsDropFrame || Modal.IsOpen || viewport.Size.Y <= 0 ||
             !TryCell(_map, mouseRay, out int x, out int y))
         {
-            Finish();
+            _gesture.Finish();
             return false;
         }
 
-        _erase = Input.GetKey(KeyCode.ShiftLeft) || Input.GetKey(KeyCode.ShiftRight);
-        Preview(_map, camera, viewport, x, y);
-        if (Input.GetMouseButtonDown(0))
+        if (!TileTools.SameSheet(_map)) TileTools.SelectLayer(_map);
+        if (Input.GetMouseButtonDown(0)) _gesture.Begin(_map, TileTools.Effective, x, y);
+        bool consumed = _gesture.Active;
+        if (consumed)
         {
-            Finish();
-            _stroke = new TerrainPainter.Stroke(_map);
-            _x = x;
-            _y = y;
+            if (Input.GetMouseButtonUp(0)) _gesture.End(x, y);
+            else if (!Input.GetMouseButton(0)) _gesture.Finish();
+            else _gesture.Drag(x, y);
         }
-        if (_stroke == null) return false;
-        // Grazing rays can jump kilometres in a single frame. Never bridge that gap.
-        if (Math.Abs((long)x - _x) + Math.Abs((long)y - _y) > 2048)
-        {
-            Finish();
-            return true;
-        }
-        _map.PaintLine(_x, _y, x, y, _erase ? 0 : TerrainPainter.BrushValue);
-        _x = x;
-        _y = y;
-        if (!Input.GetMouseButton(0) || Input.GetMouseButtonUp(0)) Finish();
-        return true;
-    }
-
-    private void Finish()
-    {
-        if (_map is { IsDisposed: false }) _stroke?.Commit(_map);
-        _stroke = null;
+        _mvp = camera.NonJitteredProjectionMatrix * camera.GetViewMatrix() * _map.Transform.LocalToWorldMatrix;
+        _viewport = viewport;
+        _preview.Prepare(_map, _gesture, x, y);
+        _visible = true;
+        return consumed;
     }
 
     internal static bool TryCell(TerrainTilemap map, Ray ray, out int x, out int y)
@@ -116,32 +116,10 @@ public sealed class TerrainScenePainter : ISceneViewEditor
         return true;
     }
 
-    private void Preview(TerrainTilemap map, Camera camera, Rect viewport, int x, int y)
-    {
-        Grid? grid = map.GetComponentInParent<Grid>(includeSelf: true);
-        Float4x4 mvp = camera.NonJitteredProjectionMatrix * camera.GetViewMatrix()
-            * map.Transform.LocalToWorldMatrix;
-        for (int i = 0; i < 4; i++)
-        {
-            int u = x + (i is 1 or 2 ? 1 : 0), v = y + (i >= 2 ? 1 : 0);
-            Float3 local = grid is { IsDisposed: false } ? grid.CellToLocal(u, v) : new Float3(u, v, 0);
-            if (GizmoUtils.WorldToScreen(viewport, mvp, local) is not Float2 screen) return;
-            _corners[i] = screen;
-        }
-        _visible = true;
-    }
-
     /// <inheritdoc/>
     public void DrawOverlay(Quill.Canvas canvas, Rect viewport)
     {
-        if (!_visible) return;
-        canvas.BeginPath();
-        canvas.MoveTo(viewport.Min.X + _corners[0].X, viewport.Min.Y + _corners[0].Y);
-        for (int i = 1; i < 4; i++)
-            canvas.LineTo(viewport.Min.X + _corners[i].X, viewport.Min.Y + _corners[i].Y);
-        canvas.ClosePath();
-        canvas.SetStrokeColor(_erase ? new Color32(255, 122, 94, 255) : new Color32(105, 222, 255, 255));
-        canvas.SetStrokeWidth(2);
-        canvas.Stroke();
+        if (_visible && SuppressesTransformGizmo && !Input.IsAltPressed && _map is { IsDisposed: false })
+            _preview.DrawScene(canvas, viewport, _map, _mvp, _viewport);
     }
 }

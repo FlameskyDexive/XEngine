@@ -134,27 +134,35 @@ public sealed partial class TerrainTilemap : MonoBehaviour
     }
 
     /// <summary>Read the resolved atlas index, or -1 for empty or unassigned terrain.</summary>
-    public int GetTileIndex(int x, int y)
+    public int GetTileIndex(int x, int y) => GetTileIndex(x, y, null);
+
+    /// <summary>Resolve a prospective edit and its neighbours without changing cells, meshes or undo state.</summary>
+    public int GetTileIndex(int x, int y, IReadOnlyDictionary<(int, int), int>? edits)
     {
-        int value = GetCell(x, y);
+        int value = ReadCell(x, y, edits);
         if (value <= 0) return ~value;
         for (int i = 0; i < Brushes.Count; i++)
-            if (Brushes[i]?.Id == value) return Brushes[i].Resolve(this, x, y);
+            if (Brushes[i]?.Id == value) return Brushes[i].Resolve(this, x, y, edits);
         return -1;
     }
 
     /// <summary>Raw edge and diagonal matches to an ID. Zero matches empty cells.</summary>
-    public Neighbours Connections(int x, int y, int id)
+    public Neighbours Connections(int x, int y, int id) => Connections(x, y, id, null);
+
+    private int ReadCell(int x, int y, IReadOnlyDictionary<(int, int), int>? edits) =>
+        edits != null && edits.TryGetValue((x, y), out int value) ? value : GetCell(x, y);
+
+    internal Neighbours Connections(int x, int y, int id, IReadOnlyDictionary<(int, int), int>? edits)
     {
         Neighbours mask = 0;
-        if (GetCell(x, y + 1) == id) mask |= Neighbours.North;
-        if (GetCell(x + 1, y) == id) mask |= Neighbours.East;
-        if (GetCell(x, y - 1) == id) mask |= Neighbours.South;
-        if (GetCell(x - 1, y) == id) mask |= Neighbours.West;
-        if (GetCell(x + 1, y + 1) == id) mask |= Neighbours.NorthEast;
-        if (GetCell(x + 1, y - 1) == id) mask |= Neighbours.SouthEast;
-        if (GetCell(x - 1, y - 1) == id) mask |= Neighbours.SouthWest;
-        if (GetCell(x - 1, y + 1) == id) mask |= Neighbours.NorthWest;
+        if (ReadCell(x, y + 1, edits) == id) mask |= Neighbours.North;
+        if (ReadCell(x + 1, y, edits) == id) mask |= Neighbours.East;
+        if (ReadCell(x, y - 1, edits) == id) mask |= Neighbours.South;
+        if (ReadCell(x - 1, y, edits) == id) mask |= Neighbours.West;
+        if (ReadCell(x + 1, y + 1, edits) == id) mask |= Neighbours.NorthEast;
+        if (ReadCell(x + 1, y - 1, edits) == id) mask |= Neighbours.SouthEast;
+        if (ReadCell(x - 1, y - 1, edits) == id) mask |= Neighbours.SouthWest;
+        if (ReadCell(x - 1, y + 1, edits) == id) mask |= Neighbours.NorthWest;
         return mask;
     }
 

@@ -81,14 +81,14 @@ public sealed class TerrainBrush
         new() { Id = 3, Name = "Water", FirstTile = 94 }
     ];
 
-    internal int Resolve(TerrainTilemap map, int x, int y)
+    internal int Resolve(TerrainTilemap map, int x, int y, IReadOnlyDictionary<(int, int), int>? edits)
     {
-        Neighbours same = map.Connections(x, y, Id);
+        Neighbours same = map.Connections(x, y, Id, edits);
         for (int i = 0; i < Rules.Count; i++)
         {
             TerrainRule rule = Rules[i];
             if (rule == null) continue;
-            Neighbours mask = rule.CompareTo == 0 ? same : map.Connections(x, y, Math.Max(0, rule.CompareTo));
+            Neighbours mask = rule.CompareTo == 0 ? same : map.Connections(x, y, Math.Max(0, rule.CompareTo), edits);
             if ((mask & rule.Required) != rule.Required || (mask & rule.Forbidden) != 0) continue;
             if (rule.Variants <= 1) return rule.Tile;
             uint hash = unchecked((uint)x * 0x9e3779b9u + (uint)y * 0x85ebca6bu + (uint)Id);
