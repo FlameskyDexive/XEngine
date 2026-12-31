@@ -632,18 +632,14 @@ public class WebBuildPipeline : BuildPipeline
                     includeBuiltInShaders: false,
                     targetBackend: features.EnableWebGpu ? null : GraphicsBackend.WebGL2,
                     selections: selections);
-                // .NET browser-wasm does not ship native libbrotli (BrotliDecoder throws
-                // PlatformNotSupportedException). Write a ZIP/Deflate shaders.xshaderpack so
-                // ShaderPackArchive.OpenProvider selects ZipAssetStreamProvider on Web/MiniGame.
+                // browser-wasm lacks native Brotli. Group related variants into
+                // bounded zlib blocks so the mini-game startup package does not
+                // pay for a separate compression dictionary per shader.
                 if (Directory.Exists(shadersDir))
                     Directory.Delete(shadersDir, recursive: true);
                 Directory.CreateDirectory(shadersDir);
-                string zipPackPath = Path.Combine(shadersDir, XEngine.Runtime.RHI.Shaders.ShaderPackArchive.DefaultFileName);
-                System.IO.Compression.ZipFile.CreateFromDirectory(
-                    rawShadersDir,
-                    zipPackPath,
-                    System.IO.Compression.CompressionLevel.SmallestSize,
-                    includeBaseDirectory: false);
+                string packPath = Path.Combine(shadersDir, XEngine.Runtime.RHI.Shaders.ShaderPackArchive.DefaultFileName);
+                XEngine.Runtime.RHI.Shaders.ShaderPackArchive.WriteZLibFromDirectory(rawShadersDir, packPath);
             }
             finally
             {
