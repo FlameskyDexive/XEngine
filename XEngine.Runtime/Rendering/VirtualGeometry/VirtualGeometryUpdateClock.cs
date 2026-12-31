@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using System.Diagnostics;
 
 namespace XEngine.Runtime.Rendering.VirtualGeometry;
 
@@ -14,6 +15,41 @@ public struct VirtualGeometryUpdateClock
 {
     private const float ExtraGuard = .146f, GuardScale = 1.12f;
     private float _period;
+
+    // One clock per independently staged view. Keep wall time separate from
+    // simulation time: an offline capture, a paused camera or variable time
+    // scale must not change the update period used to predict camera motion.
+    private long _lastYield;
+
+    /// <summary>Mark the end of the single-threaded update on every frame,
+    /// including frames spent only publishing previous work.</summary>
+    public void MarkYield() => _lastYield = Stopwatch.GetTimestamp();
+
+    /// <summary>Bound the work in this frame using time spent outside selection
+    /// since the previous yield. A slower traversal gets a larger minimum share
+    /// to keep the next cut inside the prediction window under GPU backpressure.
+    /// The pixel error and the requested set of pages are unchanged.</summary>
+    public readonly double SliceMilliseconds(in WorldRenderBudget budget,
+        double frameBudgetMilliseconds = 1000d / 60)
+        => ScheduleSlice(budget.GeometrySliceMilliseconds,
+            _lastYield == 0 ? 0 : Stopwatch.GetElapsedTime(_lastYield).TotalMilliseconds,
+            frameBudgetMilliseconds);
+
+    internal readonly double ScheduleSlice(double ceiling, double elapsed, double target)
+    {
+        if (!(target > 0) || !double.IsFinite(target))
+            throw new ArgumentOutOfRangeException(nameof(target));
+        if (!(ceiling > 0) || !double.IsFinite(ceiling))
+            throw new ArgumentOutOfRangeException(nameof(ceiling));
+        if (!(elapsed > 0) || !double.IsFinite(elapsed) || elapsed >= target * 8) return ceiling;
+
+        // Reserve a tenth of the interval for a final partial batch and
+        // variations in post-update work. Cutting the slice to zero on a
+        // full frame would starve the selector as the camera keeps moving.
+        double pressure = Math.Clamp((Period - .14) / (.44 - .14), 0, 1);
+        double minimum = ceiling * (.46 + .36 * pressure);
+        return Math.Clamp(.9 * target - elapsed, minimum, ceiling);
+    }
 
     /// <summary>Estimated time between complete selections.</summary>
     public readonly float Period => _period > 0 ? _period : .14f;

@@ -159,6 +159,16 @@ static void CheckInstanceTransforms()
 static void CheckStagedViews()
 {
     VirtualGeometryUpdateClock clock = default;
+    const double ceiling = 4.65, frame = 1000d / 60;
+    double steady = clock.ScheduleSlice(ceiling, frame, frame);
+    Check(steady > 0 && steady < ceiling && clock.ScheduleSlice(ceiling, 3, frame) == ceiling,
+        "Frame pacing stalled the selector or exceeded the selection budget.");
+    Check(Math.Abs(clock.ScheduleSlice(ceiling, 12, frame) - 3) < .00001,
+        "The scheduler counted the prior selection against the next slice.");
+    Check(clock.ScheduleSlice(ceiling, 5000, frame) == ceiling &&
+        clock.ScheduleSlice(ceiling, double.NaN, frame) == ceiling, "A pause contaminated frame pacing.");
+    Check(clock.ScheduleSlice(ceiling, 17, 1000d / 30) == ceiling,
+        "A slower target did not use its available time.");
     var original = clock.Predict(3);
     clock.Observe(-.1f);
     clock.Observe(0);
@@ -167,6 +177,13 @@ static void CheckStagedViews()
     Check(clock.Predict(3) == original, "Bad timing changed the motion estimate.");
     clock.Observe(2);
     Check(clock.Period == .44f, "Slow cut was ignored or stalled the clock.");
+    double catchup = clock.ScheduleSlice(ceiling, frame, frame);
+    Check(catchup > steady && catchup <= ceiling, "Backpressure shrank a delayed selection.");
+    for (int step = 0; step <= 500; step++)
+    {
+        double slice = clock.ScheduleSlice(ceiling, step * .1, frame);
+        Check(slice >= catchup && slice <= ceiling, "Unbounded staged work.");
+    }
     clock.Observe(.1f);
     Check(clock.Period < .44f && clock.Period > .1f, "Prediction dropped immediately.");
     for (int i = 0; i < 100; i++) clock.Observe(.005f);
