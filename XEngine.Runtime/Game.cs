@@ -814,6 +814,7 @@ public abstract class Game
                 // scene captured at frame start; don't re-enter it on the next iteration.
                 if (currentScene is { IsDisposed: false })
                     currentScene.FixedUpdate();
+                EcsLoopHooks.OnFixedUpdate?.Invoke(Time.FixedDeltaTime);
                 XTaskLoopHelper.Tick(FrameTiming.FixedUpdate);
                 fixedTimeAccumulator -= Time.FixedDeltaTime;
             }
@@ -842,7 +843,10 @@ public abstract class Game
         // Pass the live current scene, not the frame-start capture: gameplay callbacks since then
         // (UI click -> Scene.Load) may have replaced it, and updating a disposed scene throws.
         using (s_updateMarker.Auto())
+        {
             OnUpdate(Scene.Current);
+            EcsLoopHooks.OnUpdate?.Invoke(delta);
+        }
 
         using (s_frameTasksMarker.Auto())
         {
@@ -862,6 +866,7 @@ public abstract class Game
             // LateUpdate here fires right after Update rather than strictly between component Update and
             // LateUpdate — acceptable for coroutine use); EndOfFrame runs last, before presentation.
             XTaskLoopHelper.Tick(FrameTiming.Update);
+            EcsLoopHooks.OnLateUpdate?.Invoke(delta);
             XTaskLoopHelper.Tick(FrameTiming.LateUpdate);
             XTaskLoopHelper.Tick(FrameTiming.EndOfFrame);
         }
@@ -1191,4 +1196,21 @@ internal class RuntimeClipboardHandler : PaperUI.IClipboardHandler
 {
     public string GetClipboardText() => Input.Clipboard ?? "";
     public void SetClipboardText(string text) => Input.Clipboard = text;
+}
+
+/// <summary>
+/// Zero-overhead optional frame-loop hooks for installed DOTS/ECS packages.
+/// Ordinary projects without DOTS pay only three static null-checks per frame
+/// (0 B allocation, no ECS assembly loaded).
+/// </summary>
+public static class EcsLoopHooks
+{
+    /// <summary>Invoked on each fixed simulation step with <see cref="Time.FixedDeltaTime"/>.</summary>
+    public static Action<float>? OnFixedUpdate;
+
+    /// <summary>Invoked once per frame after scene <c>OnUpdate</c> with frame delta time.</summary>
+    public static Action<float>? OnUpdate;
+
+    /// <summary>Invoked once per frame before <see cref="FrameTiming.LateUpdate"/> (ideal for frame-allocator rewind &amp; presentation extraction).</summary>
+    public static Action<float>? OnLateUpdate;
 }
