@@ -68,6 +68,9 @@ public readonly record struct WorldRenderBudget(
     /// Opt in through Storage.FilterVisibleSections only with a compatible
     /// shader. The cut and projected error are independent of this choice.</summary>
     public bool PreferSectionFiltering { get; init; }
+    /// <summary>Use depth and normals from the current frame to prune planar
+    /// reflections. This does not require the extra main-pass ID target.</summary>
+    public bool PreferReflectionFiltering { get; init; }
 
     internal static int ExpansionLimit(in WorldDeviceProfile device)
     {
@@ -92,7 +95,7 @@ public readonly record struct WorldRenderBudget(
     /// <summary>Fixed subpixel detail target on desktop and desktop browsers.</summary>
     public const float DesktopGeometryPixelError = .36f;
 
-    public const int MaxGeometrySegments = 4;
+    public const int MaxGeometrySegments = 6;
     /// <summary>
     /// Number of disjoint sets per staged selection. A worker can process
     /// a whole set between submissions. Browsers may subdivide the CPU work
@@ -167,11 +170,14 @@ public readonly record struct WorldRenderBudget(
             // more than regular indexed draws in a browser. Keep the same
             // geometry, with a separate policy for color pass scheduling.
             PreferSectionFiltering = !mobile && !web && !limited && slots >= 6,
-            // Browser sets need room to span a second index buffer.
+            PreferReflectionFiltering = !mobile && !limited && slots >= (web ? 8 : 6),
+            // A large desktop browser can publish six smaller sets, keeping
+            // two slots for overflow. On smaller pools, keep a second buffer
+            // per set since their final slot is shared across passes.
             // Wide worker views can use three buffers per set. Keep the
             // last one free of spill to reuse it between raster passes.
             GeometryUpdateSegments = mobile || limited ? 1 :
-                web ? Math.Clamp(slots / 2, 1, MaxGeometrySegments) : slots >= 6 ? 2 : 1,
+                web ? (slots >= 8 ? MaxGeometrySegments : Math.Max(1, slots / 2)) : slots >= 6 ? 2 : 1,
             GpuTextureBytes = Math.Max(16L, imagesMiB) * MiB,
             GeometryPixelError = mobile ? (limited ? 2.75f : 1.5f) * (1f + pressure * .25f) : DesktopGeometryPixelError,
             GeometrySliceMilliseconds = (mobile ? 2.25 : web && !limited && slots >= 8 ? 4.65 : 3.25) - .2 * pressure

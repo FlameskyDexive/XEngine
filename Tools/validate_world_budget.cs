@@ -106,7 +106,8 @@ Check(fastBrowser.GeometrySliceMilliseconds > browserFull.GeometrySliceMilliseco
     fastBusy.GeometryUpdateSegments == fastBrowser.GeometryUpdateSegments &&
     fastBusy.GeometryPixelError == high.GeometryPixelError, "Unexpected desktop browser pacing");
 Check(browserFull.GeometryUpdateSegments == 2 && busy.GeometryUpdateSegments == 2 &&
-    fastBrowser.GeometryUpdateSegments == 4 &&
+    fastBrowser.GeometryUpdateSegments == 6 &&
+    WorldRenderBudget.Resolve(desktop with { IsBrowser = true, LocalMemoryBytes = 14L << 30 }).GeometryUpdateSegments == 3 &&
     WorldRenderBudget.Resolve(browser with { SupportsCompute = false }).GeometryUpdateSegments == 1 &&
     high.GeometryUpdateSegments == 2 && WorldRenderBudget.Resolve(desktop, 3).GeometryUpdateSegments == 2 &&
     WorldRenderBudget.Resolve(desktop with { LocalMemoryBytes = 12L << 30 }).GeometryUpdateSegments == 2 &&
@@ -114,6 +115,11 @@ Check(browserFull.GeometryUpdateSegments == 2 && busy.GeometryUpdateSegments == 
     WorldRenderBudget.Resolve(desktop with { SupportsCompute = false }).GeometryUpdateSegments == 1 &&
     WorldRenderBudget.Resolve(phone).GeometryUpdateSegments == 1,
     "Geometry update sets do not match the expansion budget");
+Check(fastBrowser.PreferReflectionFiltering && fastBusy.PreferReflectionFiltering &&
+    high.PreferReflectionFiltering && !fastBrowser.PreferSectionFiltering &&
+    !browserFull.PreferReflectionFiltering && !WorldRenderBudget.Resolve(phone).PreferReflectionFiltering &&
+    !WorldRenderBudget.Resolve(desktop with { IsBrowser = true, SupportsCompute = false }).PreferReflectionFiltering,
+    "Reflection filtering has a separate browser cost and must respect memory and compute limits");
 Check(browserFull.GeometryPixelError == .36f && busy.GeometryPixelError == .36f && high.GeometryPixelError == .36f &&
     busy.GeometrySliceMilliseconds < browserFull.GeometrySliceMilliseconds, "Browser CPU pacing changed detail");
 Check(low.GeometryPixelError > WorldRenderBudget.Resolve(phone).GeometryPixelError &&

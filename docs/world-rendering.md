@@ -402,12 +402,16 @@ algorithm. The CPU never waits for visibility results. Shared spill
 buffers, unsupported views and disabled filters use ordinary indexed
 draws. Toggle `SectionFilteringEnabled` on the mirror to compare pixels,
 draw arguments and frame time against the identical selection.
+`WorldRenderBudget.PreferReflectionFiltering` is independent of the main
+color pass. Desktop browsers with eight expansion slots can reuse depth
+and normals without enabling the extra visibility attachment.
 
 ### Scheduling regional updates
 
 A single-threaded client can spread visibility changes over several frames.
-The standard budget allows up to four disjoint sets on a desktop browser
-with eight expansion slots. `GeometrySliceMilliseconds` is the CPU time to
+The standard budget allows up to six disjoint sets on a desktop browser
+with eight expansion slots. Two slots remain available for overflow. On a
+smaller pool the budget keeps one overflow slot per set. `GeometrySliceMilliseconds` is the CPU time to
 spend selecting ranges in a frame. Recheck elapsed time between small chunks.
 Load can reduce this time without changing the current set count or desktop
 error target. Publish between slices so uploads have their own frame.
