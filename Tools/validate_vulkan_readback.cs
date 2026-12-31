@@ -11,6 +11,15 @@ using XEngine.Runtime.Resources;
 using XEngine.Runtime.RHI;
 using XEngine.Vector;
 
+int validationErrors = 0;
+Debug.OnLog += (message, _, level) =>
+{
+    if (level is LogSeverity.Error or LogSeverity.Exception)
+    {
+        Interlocked.Increment(ref validationErrors);
+        Console.Error.WriteLine(message);
+    }
+};
 GraphicsBackendSelection.Preferred = GraphicsBackend.Vulkan;
 bool surface = args.Contains("--surface");
 if (surface)
@@ -93,10 +102,12 @@ try
         image.GetData<byte>(pixels);
         Check(pixels, 2, "After frame");
     }
-    Console.WriteLine("PASS Vulkan texture readback and virtual geometry indices follow buffered commands and preserve later draws.");
 }
 finally
 {
     Graphics.Dispose();
     if (surface) Window.InternalWindow.Dispose();
 }
+if (validationErrors != 0)
+    throw new InvalidOperationException($"Vulkan readback logged {validationErrors} validation or runtime errors.");
+Console.WriteLine("PASS Vulkan texture readback and virtual geometry indices follow buffered commands and preserve later draws.");

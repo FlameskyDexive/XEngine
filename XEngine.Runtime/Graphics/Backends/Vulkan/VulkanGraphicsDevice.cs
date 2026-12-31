@@ -3301,7 +3301,13 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
             SType = StructureType.PhysicalDeviceRayTracingPipelineFeaturesKhr,
         };
 
-        void* probeNext = null;
+        // Slang's SV_VertexID lowering can use BaseVertex (DrawParameters).
+        // Query core 1.1 support even on devices without ray tracing.
+        var drawParameters = new PhysicalDeviceShaderDrawParametersFeatures
+        {
+            SType = StructureType.PhysicalDeviceShaderDrawParametersFeatures,
+        };
+        void* probeNext = properties.ApiVersion >= Vk.Version11 ? &drawParameters : null;
         if (deviceFaultSupported)
         {
             faultFeatures.PNext = probeNext;
@@ -3368,7 +3374,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
             RayTracingPipeline = true,
         };
 
-        void* createNext = null;
+        void* createNext = drawParameters.ShaderDrawParameters ? &drawParameters : null;
         if (deviceFaultSupported)
         {
             deviceExtList.Add("VK_EXT_device_fault");

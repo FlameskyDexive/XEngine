@@ -3053,8 +3053,9 @@ internal sealed unsafe class VulkanCommandTranslator
                 Image = res.Image,
                 SubresourceRange = new ImageSubresourceRange
                 {
-                    // The D32S8 fallback transitions both aspects, while sampling only depth.
-                    AspectMask = format != requestedFormat ? VulkanFormats.AspectFor(tex.ImageFormat) : aspect,
+                    // The sampled view needs depth alone. The image barrier must
+                    // cover both aspects for native D24S8 and fallback D32S8.
+                    AspectMask = VulkanFormats.AspectFor(tex.ImageFormat),
                     LevelCount = mipLevels,
                     LayerCount = 1,
                 },
