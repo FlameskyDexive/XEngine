@@ -377,6 +377,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             {
 #if !XENGINE_WEB
                 WGPUStatus present = WebGPUNative.wgpuSurfacePresent(_surface);
+                _deviceLoss.ThrowIfLost();
                 if (present != WGPUStatus.Success)
                     throw new InvalidOperationException($"wgpuSurfacePresent failed: {present}.");
 #endif
@@ -828,7 +829,11 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
                 alphaMode = WGPUCompositeAlphaMode.Auto,
                 presentMode = presentMode,
             };
+            int before = ValidationVersion;
             WebGPUNative.wgpuSurfaceConfigure(_surface, &config);
+            _deviceLoss.ThrowIfLost();
+            if (ValidationVersion != before)
+                throw new InvalidOperationException("WebGPU rejected the presentation surface configuration.");
             _surfaceConfigured = true;
         }
         finally
@@ -869,6 +874,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         {
             if (surfaceTexture.texture != 0)
                 WebGPUNative.wgpuTextureRelease(surfaceTexture.texture);
+            _deviceLoss.ThrowIfLost();
             throw new InvalidOperationException($"wgpuSurfaceGetCurrentTexture failed: {surfaceTexture.status}.");
         }
 

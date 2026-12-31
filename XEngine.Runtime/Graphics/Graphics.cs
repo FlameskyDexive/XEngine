@@ -243,6 +243,22 @@ public static unsafe class Graphics
 
     public static bool IsDeviceLost => Device?.IsDeviceLost == true;
 
+    // A driver callback can arrive on a worker at any time. Only the host
+    // thread may notify the game, stop its window or update an editor title.
+    internal static Action<Exception>? DeviceLostHandler { get; set; }
+    internal static bool DeviceLossReported { get; private set; }
+
+    internal static bool ReportDeviceLoss(InvalidOperationException? failure = null)
+    {
+        if (DeviceLossReported) return true;
+        if (DeviceLostHandler is not { } handler) return false;
+        if (!IsDeviceLost && (failure == null || !GraphicsDeviceLossState.IsDeviceLoss(failure)))
+            return false;
+        DeviceLossReported = true;
+        handler(failure ?? new InvalidOperationException($"{Device?.Backend} device lost before frame completion."));
+        return true;
+    }
+
     /// <summary>
     /// True when there is no graphics device (no window / render thread) - a dedicated server or a
     /// build launched with --headless. GPU command submission becomes a no-op so gameplay code that
@@ -319,9 +335,17 @@ public static unsafe class Graphics
     {
         Rendering.RenderStats.AdvanceFrameIndex();
         FrameDebugger.OnBeginFrame();
-        if (IsDeviceLost)
+        if (DeviceLossReported || IsDeviceLost)
+        {
+            ReportDeviceLoss();
             return;
-        Device?.BeginFrame();
+        }
+        try { Device?.BeginFrame(); }
+        catch (InvalidOperationException error) when (DeviceLostHandler != null &&
+            (IsDeviceLost || GraphicsDeviceLossState.IsDeviceLoss(error)))
+        {
+            ReportDeviceLoss(error);
+        }
     }
 
     /// <summary>Time the main thread spent blocked in <see cref="EndFrameAndWait"/>
@@ -333,26 +357,49 @@ public static unsafe class Graphics
 
     internal static void EndFrameAndWait()
     {
-        if (Device == null || IsDeviceLost)
+        try
         {
-            FrameDebugger.OnEndFrame();
-            return;
-        }
-        if (Device is RenderThreadGraphicsDevice pipelined)
-            pipelined.MaxQueuedFrames = ResolveMaxQueuedFrames();
-        Device.EndFrame();
-        if (Device.TryGetCompletedGpuTimestampFrame(out GpuTimestampFrame timestamp))
-            LastGpuTimestampFrame = timestamp;
-        if (Device is RenderThreadGraphicsDevice threaded)
-            LastFrameWaitMs = threaded.LastFrameWaitMs;
+            if (Device == null || DeviceLossReported) return;
+            if (IsDeviceLost)
+            {
+                ReportDeviceLoss();
+                return;
+            }
+            if (Device is RenderThreadGraphicsDevice pipelined)
+                pipelined.MaxQueuedFrames = ResolveMaxQueuedFrames();
+            Device.EndFrame();
+            if (IsDeviceLost)
+            {
+                ReportDeviceLoss();
+                return;
+            }
+            if (Device.TryGetCompletedGpuTimestampFrame(out GpuTimestampFrame timestamp))
+                LastGpuTimestampFrame = timestamp;
+            if (Device is RenderThreadGraphicsDevice threaded)
+                LastFrameWaitMs = threaded.LastFrameWaitMs;
 #if !XENGINE_MOBILE && XENGINE_BACKEND_OPENGL
-        else if (Device is OpenGLGraphicsDevice gl)
-            LastFrameWaitMs = gl.LastFrameWaitMs;
+            else if (Device is OpenGLGraphicsDevice gl)
+                LastFrameWaitMs = gl.LastFrameWaitMs;
 #endif
-        FrameDebugger.OnEndFrame();
+        }
+        catch (InvalidOperationException error) when (DeviceLostHandler != null &&
+            (IsDeviceLost || GraphicsDeviceLossState.IsDeviceLoss(error)))
+        {
+            ReportDeviceLoss(error);
+        }
+        finally { FrameDebugger.OnEndFrame(); }
     }
 
-    internal static void Resize(int width, int height) => ResizePrimarySurface(Device, width, height);
+    internal static void Resize(int width, int height)
+    {
+        if (DeviceLossReported || IsDeviceLost) return;
+        try { ResizePrimarySurface(Device, width, height); }
+        catch (InvalidOperationException error) when (DeviceLostHandler != null &&
+            (IsDeviceLost || GraphicsDeviceLossState.IsDeviceLoss(error)))
+        {
+            ReportDeviceLoss(error);
+        }
+    }
 
     internal static void ResizePrimarySurface(IGraphicsDevice? device, int width, int height)
     {
@@ -545,10 +592,21 @@ public static unsafe class Graphics
         // Finalized GPU textures can arrive between the last rendered frame and shutdown.
         // Retire them on this thread while their owning device still exists.
         FlushDeferredDisposes();
-        Device?.WaitIdle();
+        // Waiting on a terminal queue can itself throw or hang during
+        // teardown. The backend still owns its pending commands and handles.
+        if (!IsDeviceLost)
+        {
+            try { Device?.WaitIdle(); }
+            catch (InvalidOperationException error) when (IsDeviceLost)
+            {
+                ReportDeviceLoss(error);
+            }
+        }
         Device?.Shutdown();
         Device?.Dispose();
         Device = null;
+        DeviceLostHandler = null;
+        DeviceLossReported = false;
         LastGpuTimestampFrame = null;
     }
 

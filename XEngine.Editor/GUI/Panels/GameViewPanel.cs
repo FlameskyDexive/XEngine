@@ -239,8 +239,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                 DrawGameView(paper, font, width, viewHeight);
             }
             catch (InvalidOperationException exception) when (
-                exception.Message.Contains("ErrorDeviceLost", StringComparison.OrdinalIgnoreCase) ||
-                exception.Message.Contains("device loss", StringComparison.OrdinalIgnoreCase))
+                Runtime.RHI.GraphicsDeviceLossState.IsDeviceLoss(exception))
             {
                 _gpuFaulted = true;
                 _gpuFaultMessage = "Game View GPU device lost. Restart the editor to recover.";

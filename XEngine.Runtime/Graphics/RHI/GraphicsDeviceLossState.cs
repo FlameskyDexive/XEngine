@@ -17,6 +17,24 @@ public sealed class GraphicsDeviceLossState
     public string LastOperation => _loss?.Operation ?? string.Empty;
     public string LastResult => _loss?.Result ?? string.Empty;
 
+    // Some backends surface a native status before their loss flag is
+    // visible. Keep matching narrowly scoped to terminal GPU errors.
+    public static bool IsDeviceLoss(InvalidOperationException error)
+    {
+        for (Exception? cause = error; cause != null; cause = cause.InnerException)
+        {
+            string text = cause.Message;
+            if (text.Contains("ErrorDeviceLost", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("VK_ERROR_DEVICE_LOST", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("Vulkan device loss", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("Vulkan device is lost", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("Graphics device is lost", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("WebGPU device lost", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
     public bool RecordLoss(string operation, string result)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(operation);

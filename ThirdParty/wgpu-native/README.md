@@ -23,20 +23,25 @@ VERSION
 Linux / macOS RIDs are added when those desktop hosts are wired. Do not commit `.lib`, `.pdb`,
 or the upstream zip.
 
-## Windows queue error reporting
+## Windows queue and presentation errors
 
 Windows x64 uses the source release at `6aed50955d934ac36049ba8d002034841633ae02`
 with [the local patch](queue-errors.patch). The original v29.0.1.1
 `wgpuQueueSubmit` aborts its caller when wgpu-core returns an error. The
 patch routes the error to the same queue error sink used by buffer writes,
 so a driver loss first reported at submission can reach the managed host.
-The patch changes the standard submit function only. The 228 exported
+The patch also reports surface configuration, acquisition, presentation
+and discard errors. If discard stops at its device-validity check, the
+texture still holds the Vulkan swapchain semaphore. Detach the raw image
+before releasing the surface to avoid an abort during shutdown.
+
+The 228 exported
 symbols and the public header are unchanged. Android and browser players
 use their respective upstream libraries.
 
 Two fresh Windows builds with Rust 1.93.0, the locked dependency graph,
 MSVC x64 and libclang from NDK 29.0.14206865 produced SHA-256
-`6279CCFFF4C23201CAD48553CA3D5BF4B46239B9895CAFFC27FA219C052882A4`. Other toolchain
+`FCDDEAE55BA809B3488884EAA863B63CAA8853ABAD81438D932F8036DF87AC6B`. Other toolchain
 versions may change the binary. The regression test checks the hash for
 the default library. Only pass an explicit path for a known patched candidate.
 The test invalidates one isolated logical device and creates a replacement.
@@ -48,9 +53,18 @@ $work = Join-Path $env:TEMP ("xengine-build-" + [guid]::NewGuid())
 ./Tools/Build-WgpuNativeWindows.ps1 -Workspace $work
 dotnet run --file Tools/validate_webgpu_native_loss.cs -- "$work/target/release/wgpu_native.dll"
 dotnet run --file Tools/validate_webgpu_native_loss.cs
+foreach ($phase in 'submit','acquire','present','resize') {
+    foreach ($mode in 'off','on') {
+        dotnet run --file Tools/validate_webgpu_native_loss.cs -- --host --loss-at=$phase --render-thread=$mode
+    }
+}
 dotnet run --file Tools/validate_webgpu_recovery.cs
 dotnet run --file Tools/validate_webgpu_submissions.cs -- --threaded
 ```
+
+The hidden host test deliberately loses its own device. It checks for
+one main-thread notification, no successful presentation for the failed
+frame and orderly shutdown. It does not issue a driver reset.
 
 The script leaves the installed runtime untouched. When refreshing upstream,
 verify the source revision, header, patch, native queue test and binary

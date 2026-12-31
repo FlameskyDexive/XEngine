@@ -226,6 +226,7 @@ public abstract class Game
         ConfigureProfilerTelemetryFromCommandLine();
 
         InitializeWindow(title, width, height);
+        Graphics.DeviceLostHandler = HandleGpuDeviceLoss;
 
         Window.Load += () =>
         {
@@ -258,6 +259,7 @@ public abstract class Game
 
         Window.Update += (delta) =>
         {
+            if (_gpuFaulted || Graphics.ReportDeviceLoss()) return;
             try
             {
                 long frameStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -299,6 +301,10 @@ public abstract class Game
                 }
 
             }
+            catch (InvalidOperationException e) when (RHI.GraphicsDeviceLossState.IsDeviceLoss(e))
+            {
+                Graphics.ReportDeviceLoss(e);
+            }
             catch (Exception e)
             {
                 Debug.LogError("An exception occurred during the Update loop:");
@@ -307,7 +313,7 @@ public abstract class Game
             }
         };
 
-        Window.RenderRequested = ShouldRenderFrame;
+        Window.RenderRequested = () => !_gpuFaulted && ShouldRenderFrame();
         Window.Render += RenderFrame;
 
         Window.Resize += (size) =>
@@ -339,10 +345,8 @@ public abstract class Game
     [HotPath]
     private void RenderFrame(float delta)
     {
-        // A Vulkan device cannot be used after VK_ERROR_DEVICE_LOST. Keep the editor process and
-        // its project state alive, but stop recording Paper/render commands against dead handles.
-        if (_gpuFaulted || Graphics.IsDeviceLost)
-            return;
+        // Also catch a worker callback between Update and the first draw.
+        if (_gpuFaulted || Graphics.ReportDeviceLoss()) return;
 
         using var frameTiming = s_renderMarker.Auto();
         try
@@ -407,36 +411,39 @@ public abstract class Game
             Graphics.FlushDeferredDisposes();
 
         }
-        catch (InvalidOperationException e) when (
-            e.Message.Contains("ErrorDeviceLost", StringComparison.OrdinalIgnoreCase) ||
-            e.Message.Contains("device loss", StringComparison.OrdinalIgnoreCase))
+        catch (InvalidOperationException e) when (RHI.GraphicsDeviceLossState.IsDeviceLoss(e))
         {
-            bool firstFault = !_gpuFaulted;
-            _gpuFaulted = true;
-            Application.IsPlaying = false;
-            Debug.LogError("GPU device lost; rendering has stopped for this host instance.");
-            if (firstFault)
-                NotifyGpuDeviceLost(e);
-            if (Application.IsEditor)
-            {
-                try
-                {
-                    if (Window.InternalWindow != null)
-                        Window.InternalWindow.Title = "XEngine Editor - Vulkan device lost (restart required)";
-                }
-                catch
-                {
-                    // The native window may already be tearing down; keep the main loop alive.
-                }
-            }
-            else
-                Window.Stop();
+            Graphics.ReportDeviceLoss(e);
         }
         catch (Exception e)
         {
             Debug.LogError("An exception occurred during the Render loop:");
             Debug.LogError(e.ToString());
             throw;
+        }
+    }
+
+    private void HandleGpuDeviceLoss(Exception error)
+    {
+        if (_gpuFaulted) return;
+        _gpuFaulted = true;
+        Application.IsPlaying = false;
+        Debug.LogError($"GPU device lost. Rendering stopped for this host. {error.Message}");
+        NotifyGpuDeviceLost(error);
+        if (!Application.IsEditor)
+        {
+            Window.Stop();
+            return;
+        }
+
+        try
+        {
+            if (Window.InternalWindow != null)
+                Window.InternalWindow.Title = $"XEngine Editor - {Graphics.Device?.Backend} device lost (restart required)";
+        }
+        catch
+        {
+            // The native window may already be tearing down.
         }
     }
 

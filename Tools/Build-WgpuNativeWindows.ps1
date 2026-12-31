@@ -21,7 +21,7 @@ function Invoke-WgpuGit([string[]]$Options) {
     & git @Options
     if($LASTEXITCODE){throw "git $($Options[0]) failed"}
 }
-Invoke-WgpuGit @('clone','--no-tags','--depth','1','--branch',$tag,'https://github.com/gfx-rs/wgpu-native.git',$dst)
+Invoke-WgpuGit @('clone','--config','core.autocrlf=false','--no-tags','--depth','1','--branch',$tag,'https://github.com/gfx-rs/wgpu-native.git',$dst)
 $prior=@{}
 foreach($name in 'WGPU_NATIVE_VERSION','RUSTFLAGS','CARGO_ENCODED_RUSTFLAGS','BINDGEN_EXTRA_CLANG_ARGS'){
     $prior[$name]=[Environment]::GetEnvironmentVariable($name)
