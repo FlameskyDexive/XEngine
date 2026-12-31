@@ -826,9 +826,20 @@ internal static class WebAotProfileGenerator
         public string GetByReferenceType(string elementType) => elementType + "&";
         public string GetPointerType(string elementType) => elementType + "*";
         public string GetPinnedType(string elementType) => elementType;
-        public string GetModifiedType(string modifier, string unmodifiedType, bool isRequired) => unmodifiedType;
+        public string GetModifiedType(string modifier, string unmodifiedType, bool isRequired)
+        {
+            // Dropping the modifier silently misses virtual 'in' methods
+            // and init-only setters. Mono places it before the byref suffix.
+            string annotation = (isRequired ? " modreq(" : " modopt(") + modifier + ")";
+            return unmodifiedType.EndsWith('&')
+                ? unmodifiedType[..^1] + annotation + "&"
+                : unmodifiedType + annotation;
+        }
+        // Mono matches the profile by exact signature text. Generic type
+        // arguments use ", " even though method parameters use ",". A missing
+        // space silently leaves e.g. dictionary and tuple methods interpreted.
         public string GetGenericInstantiation(string genericType, ImmutableArray<string> typeArguments) =>
-            genericType + "<" + string.Join(",", typeArguments) + ">";
+            genericType + "<" + string.Join(", ", typeArguments) + ">";
         public string GetGenericTypeParameter(object? genericContext, int index) => "!" + index;
         public string GetGenericMethodParameter(object? genericContext, int index) => "!!" + index;
         public string GetFunctionPointerType(MethodSignature<string> signature) => "?";

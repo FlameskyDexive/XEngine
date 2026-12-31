@@ -29,7 +29,7 @@ try
         string ReadName() => System.Text.Encoding.UTF8.GetString(reader.ReadBytes(reader.ReadInt32()));
         var types = new Dictionary<int, string>();
         var methods = new HashSet<(string Type, string Name)>();
-        bool rotation = false;
+        bool rotation = false, pair = false, dictionary = false, nested = false, byRef = false, init = false;
         while (true)
         {
             byte kind = reader.ReadByte();
@@ -54,6 +54,20 @@ try
                     string method = ReadName();
                     string signature = ReadName();
                     methods.Add((owner, method));
+                    pair |= owner == typeof(VirtualGeometryUpdateClock).FullName && method == "Predict"
+                         && signature == "System.ValueTuple`2<single, single>(int)";
+                    dictionary |= owner == "XEngine.Runtime.Rendering.MaterialUniformPacking"
+                         && method == "ApplyReflectedTextureBindings"
+                         && signature == "void(System.Collections.Generic.Dictionary`2<string, XEngine.Runtime.GraphicsTexture>," +
+                            "XEngine.Runtime.Rendering.PropertyState,XEngine.Runtime.Resources.Shader,XEngine.Runtime.RHI.ShaderBindingSlot[])";
+                    nested |= owner == "XEngine.Runtime.Rendering.SurfaceCacheGpuBvh" && method == "PackSnapshot"
+                         && signature.Contains("MeshBlas, System.ValueTuple`2<int, int>>)", StringComparison.Ordinal);
+                    byRef |= owner == "XEngine.Runtime.Rendering.StandardRenderPipeline" && method == "Render"
+                         && signature == "void(XEngine.Runtime.Camera,XEngine.Runtime.Rendering.RenderingData " +
+                            "modreq(System.Runtime.InteropServices.InAttribute)&)";
+                    init |= owner == "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryBatchData/Level"
+                         && method == "set_Error"
+                         && signature == "void modreq(System.Runtime.CompilerServices.IsExternalInit)(single)";
                     rotation |= owner == "XEngine.Vector.Quaternion" && method == "op_Multiply"
                         && signature.Contains("XEngine.Vector.Float3", StringComparison.Ordinal);
                     break;
@@ -75,7 +89,9 @@ try
                 if (!methods.Contains((type.FullName!, method)))
                     throw new InvalidDataException($"Missing {type.Name}.{method} from the Web geometry profile.");
             }
-            Console.WriteLine($"PASS swept-view clipping, path and prediction compiled in {summary.MethodCount} runtime methods.");
+            if (!pair || !dictionary || !nested || !byRef || !init)
+                throw new InvalidDataException($"Invalid Mono signature syntax: tuple={pair}, dictionary={dictionary}, nested={nested}, in={byRef}, init={init}.");
+            Console.WriteLine($"PASS swept views, prediction and Mono generic and modified signatures in {summary.MethodCount} profiled methods.");
             continue;
         }
         if (core)
