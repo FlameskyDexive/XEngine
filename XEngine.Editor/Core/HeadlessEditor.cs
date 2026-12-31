@@ -131,7 +131,7 @@ internal static class HeadlessEditor
 
         using (server = new EditorIpcServer(project.RootPath, "Headless",
             EditorLog.LogPath ?? System.IO.Path.Combine(project.LogsPath, "Editor.log"),
-            AiEditionDetector.Detect(project.RootPath), false, Control))
+            AiEditionDetector.Detect(project.RootPath), false, Control, Session.Capture.Backend.ToString()))
         {
             server.Mount([typeof(EditorRuntimeTools).Assembly], SupportsTool);
             Publish();

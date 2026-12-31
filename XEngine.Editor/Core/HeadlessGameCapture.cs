@@ -13,6 +13,8 @@ internal sealed class HeadlessGameCapture : IDisposable
 {
     internal const int Width = 1920;
     internal const int Height = 1080;
+    internal GraphicsBackend Backend { get; } = GraphicsBackendSelection.ResolveWindowedAuto(
+        GraphicsBackendSelection.Preferred ?? GraphicsBackend.Auto);
     private readonly GameViewCameras _cameras = new();
     private RenderTexture? _target;
     private PaperRenderer? _renderer;
@@ -44,12 +46,11 @@ internal sealed class HeadlessGameCapture : IDisposable
 
         if (Graphics.IsHeadless)
         {
-            // Only Metal has been validated here with Initialize(null). Never fall back to a
-            // windowed implementation when the selected device is unavailable.
-            var backend = GraphicsBackendSelection.ResolveWindowedAuto(GraphicsBackend.Auto);
-            if (backend != GraphicsBackend.Metal)
-                throw new NotSupportedException("Headless screenshots currently require Metal.");
-            GraphicsBackendSelection.Preferred = backend;
+            // Both backends provide a scratch target for Initialize(null). Do not fall back
+            // to a different device if the selected driver is unavailable.
+            if (Backend is not (GraphicsBackend.Metal or GraphicsBackend.Vulkan))
+                throw new NotSupportedException("Headless screenshots require Metal or Vulkan.");
+            GraphicsBackendSelection.Preferred = Backend;
             Graphics.Initialize(false);
         }
 

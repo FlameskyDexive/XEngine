@@ -37,8 +37,10 @@ internal sealed record EditorOptions(string Root, string? Editor = null, string?
         if ((Headless && !state.IsHeadless) || (Focus && state.IsHeadless))
             throw new EditorFailure("EDITOR_MODE_MISMATCH", state.Status,
                 "The open editor uses a different mode. Save changes and close it before switching modes.");
-        if (Graphics != null && !string.Equals(Graphics, state.GraphicsBackend, StringComparison.OrdinalIgnoreCase))
-            throw new EditorFailure("GRAPHICS_MISMATCH", state.Status, $"Running {state.GraphicsBackend}. Use editor restart --graphics {Graphics}.");
+        string? selected = Headless ? state.CaptureBackend : state.GraphicsBackend;
+        if (Graphics != null && !string.Equals(Graphics, selected, StringComparison.OrdinalIgnoreCase))
+            throw new EditorFailure("GRAPHICS_MISMATCH", state.Status,
+                $"Running {selected ?? state.GraphicsBackend}. Use xengine restart {(Headless ? "--headless " : "")}--graphics {Graphics}.");
     }
 
     public static EditorOptions Parse(string root, string[] args, bool serve)
@@ -53,8 +55,8 @@ internal sealed record EditorOptions(string Root, string? Editor = null, string?
         string wait = Get("--wait") ?? Get("--state") ?? "ready";
         bool headless = args.Contains("--headless");
         string mode = Get("--editor-mode") ?? (serve ? (headless ? "auto" : "off") : "attach");
-        if (headless && (args.Contains("--focus") || args.Contains("--graphics") || mode == "off"))
-            throw new ArgumentException("--headless cannot be combined with --focus, --graphics or --editor-mode off.");
+        if (headless && (args.Contains("--focus") || mode == "off"))
+            throw new ArgumentException("--headless cannot be combined with --focus or --editor-mode off.");
         string dirty = Get("--if-dirty") ?? "fail";
         if (wait is not ("ready" or "started") || mode is not ("auto" or "attach" or "off")
             || dirty is not ("fail" or "save") || !int.TryParse(Get("--timeout") ?? "120", out int timeout) || timeout is < 1 or > 86400)
@@ -64,8 +66,10 @@ internal sealed record EditorOptions(string Root, string? Editor = null, string?
             null or "auto" => null, "metal" or "mtl" => "Metal", "vulkan" or "vk" => "Vulkan",
             "gl" or "ogl" or "opengl" => "OpenGL", "d3d12" or "dx12" or "direct3d12" or "directx12" => "Direct3D12",
             "webgpu" or "wgpu" => "WebGPU", "webgl2" or "webgl" or "gles3" or "gles" => "WebGL2",
-            _ => throw new ArgumentException("Unknown windowed graphics backend.")
+            _ => throw new ArgumentException("Unknown graphics backend.")
         };
+        if (headless && graphics is not (null or "Metal" or "Vulkan"))
+            throw new ArgumentException("Headless capture supports --graphics metal or vulkan.");
         return new(root, Get("--editor"), Get("--engine-root"), graphics, wait, timeout, args.Contains("--focus"), mode, dirty, headless);
     }
 }
@@ -282,6 +286,7 @@ internal sealed class EditorConnection(McpClient client, EditorInstance state) :
         if (options.Headless)
         {
             start.ArgumentList.Add("--headless");
+            if (options.Graphics != null) start.ArgumentList.Add($"--graphics={options.Graphics}");
         }
         else
         {

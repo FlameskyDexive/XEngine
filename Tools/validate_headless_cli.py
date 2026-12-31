@@ -1,4 +1,5 @@
-"""Use the installed xengine CLI to exercise one headless project across commands."""
+"""Exercise headless CLI commands. On macOS, pass --graphics vulkan to test MoltenVK."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -36,14 +37,14 @@ def check_capture(cli, project, overlay):
     assert header[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", header[16:]) == (1920, 1080)
     assert (result["width"], result["height"]) == (1920, 1080)
     if shutil.which("magick"):
-        # A top-left OnGui mark must stay above the horizon after Metal readback.
+        # A top-left OnGui mark must stay above the horizon after GPU readback.
         expression = "%[fx:p{100,100}.r>.99&&p{100,100}.g<.01] %[fx:p{100,980}.r>.99&&p{100,980}.g<.01]"
         pixels = subprocess.check_output(["magick", str(path), "-format", expression, "info:"], text=True)
         assert pixels == ("1 0" if overlay else "0 0"), (pixels, path)
     return path
 
 
-def check(root):
+def check(root, graphics):
     home = root / "home"
     (home / "Library/Application Support").mkdir(parents=True)
     env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home), XENGINE_NPM_DISABLE="1")
@@ -59,7 +60,9 @@ def check(root):
             raise RuntimeError((args, process.returncode, process.stdout, process.stderr))
         return json.loads(process.stdout) if not fails else process.stdout + process.stderr
 
-    cli("create", project.name, "--open", "--headless", cwd=root)
+    selection = ["--graphics", graphics] if graphics else []
+    expected = (graphics or "metal").capitalize()
+    cli("create", project.name, "--open", "--headless", *selection, cwd=root)
     try:
         first = cli("status")
         assert first["isHeadless"] and first["status"] == "ready", first
@@ -71,7 +74,12 @@ def check(root):
         refresh = cli("editor", "refresh")
         assert refresh["succeeded"] and refresh["mode"] == "live", refresh
         cli("open", "--headless", "--focus", fails=True)
-        cli("open", "--headless", "--graphics", "metal", fails=True)
+        cli("open", "--headless", "--graphics", "opengl", fails=True)
+        if sys.platform == "darwin":
+            assert first["captureBackend"] == expected, first
+            other = "metal" if expected == "Vulkan" else "vulkan"
+            assert "GRAPHICS_MISMATCH" in cli("open", "--headless", "--graphics", other, fails=True)
+            assert cli("open", "--headless", "--graphics", expected)["instanceId"] == first["instanceId"]
         cli("scene", "new")
         cli("object", "create", "Lamp")
         cli("component", "add", "Lamp", "DirectionalLight", "Intensity=2.5")
@@ -89,6 +97,7 @@ def check(root):
         marker = project / f"{project.name}.xengine"
         second = cli("restart", str(marker), cwd=root)
         assert second["isHeadless"] and second["instanceId"] != first["instanceId"], second
+        assert second.get("captureBackend") == first.get("captureBackend"), second
         assert cli("scene", "tree", "--name", "Bulb")["objects"][0]["path"] == "Lamp/Bulb"
         lamp = cli("component", "get", "Lamp", "DirectionalLight")["object"]
         assert lamp["components"][0]["values"]["Intensity"] == 2.5
@@ -113,7 +122,7 @@ def check(root):
             assert moved != original and moved.read_bytes() != original.read_bytes()
             assert counts()["GuiFrames"] == 2
             during = cli("command", "runtime_state")
-            assert during["graphicsDevice"] == "Metal" and not during["hasWindow"], during
+            assert during["graphicsDevice"] == expected and not during["hasWindow"], during
             cli("object", "delete", "Main Camera")
             assert "No active camera" in cli("screenshot", fails=True)
         assert counts()["Updates"] > running["Updates"]
@@ -139,9 +148,12 @@ def check(root):
     cli("close")
     assert cli("status")["status"] == "offline"
     print("PASS xengine headless editing, restart, Play, scene restoration and close",
-          "including Metal screenshots" if sys.platform == "darwin" else "(Metal screenshots skipped)")
+          f"including {expected} screenshots" if sys.platform == "darwin" else "(macOS screenshots skipped)")
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--graphics", choices=["metal", "vulkan"])
+    options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="xengine-cli-") as directory:
-        check(Path(directory))
+        check(Path(directory), options.graphics)

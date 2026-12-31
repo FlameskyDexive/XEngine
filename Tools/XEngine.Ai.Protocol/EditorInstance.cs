@@ -17,6 +17,8 @@ public sealed record EditorInstance(
 {
     /// <summary>True when this editor serves project commands without a window.</summary>
     public bool IsHeadless => GraphicsBackend == "Headless";
+    /// <summary>Selected offscreen backend. The device is created on the first screenshot.</summary>
+    public string? CaptureBackend { get; init; }
 
     public static string FilePath(string root) => Path.Combine(root, "Temp", "EditorInstance.json");
     public static string Address(string id) => OperatingSystem.IsWindows()
