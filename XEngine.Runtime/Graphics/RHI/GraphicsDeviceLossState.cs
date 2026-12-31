@@ -8,29 +8,27 @@ namespace XEngine.Runtime.RHI;
 /// <summary>Small deterministic state machine for terminal GPU device loss.</summary>
 public sealed class GraphicsDeviceLossState
 {
-    public bool IsLost { get; private set; }
-    public int LossCount { get; private set; }
-    public string LastOperation { get; private set; } = string.Empty;
-    public string LastResult { get; private set; } = string.Empty;
+    // Native callbacks can run on a driver thread. Publish the diagnostic
+    // together with the terminal flag and keep repeated notifications idempotent.
+    private sealed record Loss(string Operation, string Result);
+    private volatile Loss? _loss;
+    public bool IsLost => _loss != null;
+    public int LossCount => IsLost ? 1 : 0;
+    public string LastOperation => _loss?.Operation ?? string.Empty;
+    public string LastResult => _loss?.Result ?? string.Empty;
 
     public bool RecordLoss(string operation, string result)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(operation);
         ArgumentException.ThrowIfNullOrWhiteSpace(result);
-        if (!IsLost)
-            LossCount++;
-        IsLost = true;
-        LastOperation = operation;
-        LastResult = result;
+        _loss = new Loss(operation, result);
         return true;
     }
 
     public void ThrowIfLost()
     {
-        if (IsLost)
-        {
+        if (_loss is { } loss)
             throw new InvalidOperationException(
-                $"Graphics device is lost; refusing GPU operation. operation={LastOperation}, result={LastResult}, losses={LossCount}.");
-        }
+                $"Graphics device is lost; refusing GPU operation. operation={loss.Operation}, result={loss.Result}, losses=1.");
     }
 }

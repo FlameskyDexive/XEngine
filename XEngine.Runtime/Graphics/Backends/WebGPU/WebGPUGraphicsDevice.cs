@@ -62,7 +62,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
     private readonly GraphicsDeviceOptions _options;
     private readonly GraphicsDeviceLossState _deviceLoss = new();
     private readonly object _gate = new();
-    private GCHandle _selfHandle;
+    private readonly WebGPUCallbackToken _selfHandle;
 
     private nint _instance;
     private nint _adapter;
@@ -71,7 +71,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
     private nint _surface;
     private nint _currentSurfaceTexture;
     private bool _initialized;
-    private bool _shutdown;
+    private volatile bool _shutdown;
     private bool _frameBegun;
     private bool _surfaceConfigured;
     private int _surfaceWidth;
@@ -106,7 +106,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
     public WebGPUGraphicsDevice(GraphicsDeviceOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
-        _selfHandle = GCHandle.Alloc(this);
+        _selfHandle = new WebGPUCallbackToken(this);
 
         try
         {
@@ -114,7 +114,12 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             _translator = new WebGPUCommandTranslator(this, cacheGroups: true);
             _mipGenerator = new WebGPUMipGenerator(this);
         }
-        catch (Exception ex) when (ex is not PlatformNotSupportedException and not InvalidOperationException)
+        catch (PlatformNotSupportedException)
+        {
+            DisposeCore();
+            throw;
+        }
+        catch (Exception ex) when (ex is not InvalidOperationException)
         {
             DisposeCore();
             throw new InvalidOperationException(
@@ -135,7 +140,14 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
     internal nint NativeInstance => _instance;
     internal nint NativeAdapter => _adapter;
     internal nint NativeDevice => _device;
-    internal nint NativeQueue => _queue;
+    internal nint NativeQueue
+    {
+        get
+        {
+            _deviceLoss.ThrowIfLost();
+            return _queue;
+        }
+    }
     internal nint NativeSurface => _surface;
     internal bool HasSurface => _surface != 0 && _surfaceConfigured;
 
@@ -226,12 +238,21 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
 
     private void FlushCommands_NoLock()
     {
-        if (_pending == 0) return;
+        if (_pending == 0)
+        {
+            _deviceLoss.ThrowIfLost();
+            return;
+        }
         try
         {
+            // A live device may be lost while translating or waiting on a
+            // prior submission. Submitting known-dead commands is fatal in
+            // wgpu-native. Release ownership in finally even on this path.
+            _deviceLoss.ThrowIfLost();
             fixed (nint* commands = _batch)
                 WebGPUNative.wgpuQueueSubmit(_queue, (nuint)_pending, commands);
             SubmissionCount++;
+            _deviceLoss.ThrowIfLost();
         }
         finally
         {
@@ -258,8 +279,10 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         nint cmd = 0;
         try
         {
+            _deviceLoss.ThrowIfLost();
             int before = ValidationVersion;
             cmd = WebGPUNative.wgpuCommandEncoderFinish(owned, null);
+            _deviceLoss.ThrowIfLost();
             if (ValidationVersion != before)
                 return false; // The callback logged the original validation diagnostic.
             if (cmd == 0)
@@ -485,21 +508,21 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             powerPreference = WGPUPowerPreference.HighPerformance,
         };
         var adapterResult = new RequestAdapterResult();
-        GCHandle adapterHandle = GCHandle.Alloc(adapterResult);
+        var adapterHandle = new WebGPUCallbackToken(adapterResult);
         try
         {
             WGPUCallbackInfo adapterCallback = new()
             {
                 mode = WGPUCallbackMode.AllowProcessEvents,
                 callback = s_requestAdapterFn,
-                userdata1 = (void*)GCHandle.ToIntPtr(adapterHandle),
+                userdata1 = adapterHandle.Userdata,
             };
             WebGPUNative.wgpuInstanceRequestAdapter(_instance, &adapterOptions, adapterCallback);
             PumpUntil(() => adapterResult.Completed);
         }
         finally
         {
-            adapterHandle.Free();
+            adapterHandle.Dispose();
         }
 
         if (adapterResult.Status != WGPURequestAdapterStatus.Success || adapterResult.Adapter == 0)
@@ -519,7 +542,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             features[featureCount++] = WGPUFeatureName.TextureCompressionASTC;
 
         var deviceResult = new RequestDeviceResult();
-        GCHandle deviceHandle = GCHandle.Alloc(deviceResult);
+        var deviceHandle = new WebGPUCallbackToken(deviceResult);
         WGPUDeviceDescriptor deviceDescriptor = new()
         {
             requiredFeatureCount = (nuint)featureCount,
@@ -528,12 +551,12 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             {
                 mode = WGPUCallbackMode.AllowSpontaneous,
                 callback = s_deviceLostFn,
-                userdata1 = (void*)GCHandle.ToIntPtr(_selfHandle),
+                userdata1 = _selfHandle.Userdata,
             },
             uncapturedErrorCallbackInfo = new WGPUUncapturedErrorCallbackInfo
             {
                 callback = s_uncapturedErrorFn,
-                userdata1 = (void*)GCHandle.ToIntPtr(_selfHandle),
+                userdata1 = _selfHandle.Userdata,
             },
         };
         try
@@ -542,14 +565,14 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             {
                 mode = WGPUCallbackMode.AllowProcessEvents,
                 callback = s_requestDeviceFn,
-                userdata1 = (void*)GCHandle.ToIntPtr(deviceHandle),
+                userdata1 = deviceHandle.Userdata,
             };
             WebGPUNative.wgpuAdapterRequestDevice(_adapter, &deviceDescriptor, deviceCallback);
             PumpUntil(() => deviceResult.Completed);
         }
         finally
         {
-            deviceHandle.Free();
+            deviceHandle.Dispose();
         }
 
         if (deviceResult.Status != WGPURequestDeviceStatus.Success || deviceResult.Device == 0)
@@ -560,6 +583,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
 
         _device = deviceResult.Device;
 #endif
+        _deviceLoss.ThrowIfLost();
         _queue = WebGPUNative.wgpuDeviceGetQueue(_device);
         if (_queue == 0)
             throw new InvalidOperationException("wgpuDeviceGetQueue returned null.");
@@ -878,21 +902,21 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         return;
 #else
         var result = new QueueWorkDoneResult();
-        GCHandle handle = GCHandle.Alloc(result);
+        var handle = new WebGPUCallbackToken(result);
         try
         {
             WGPUCallbackInfo callback = new()
             {
                 mode = WGPUCallbackMode.AllowProcessEvents,
                 callback = s_queueWorkDoneFn,
-                userdata1 = (void*)GCHandle.ToIntPtr(handle),
+                userdata1 = handle.Userdata,
             };
             WebGPUNative.wgpuQueueOnSubmittedWorkDone(_queue, callback);
             PumpUntil(() => result.Completed);
         }
         finally
         {
-            handle.Free();
+            handle.Dispose();
         }
 
         if (result.Status != WGPUQueueWorkDoneStatus.Success)
@@ -905,6 +929,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
 
     internal void PumpUntil(Func<bool> completed)
     {
+        _deviceLoss.ThrowIfLost();
         if (completed())
             return;
 
@@ -912,6 +937,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         while (!completed())
         {
             WebGPUNative.wgpuInstanceProcessEvents(_instance);
+            _deviceLoss.ThrowIfLost();
             if (completed())
                 return;
             if (clock.ElapsedMilliseconds > 5000)
@@ -1052,21 +1078,21 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         if (OperatingSystem.IsBrowser())
             throw new NotSupportedException("WebGPU buffer readback must be asynchronous in the browser.");
         var result = new BufferMapResult();
-        GCHandle handle = GCHandle.Alloc(result);
+        var handle = new WebGPUCallbackToken(result);
         try
         {
             WGPUCallbackInfo callback = new()
             {
                 mode = WGPUCallbackMode.AllowProcessEvents,
                 callback = s_bufferMapFn,
-                userdata1 = (void*)GCHandle.ToIntPtr(handle),
+                userdata1 = handle.Userdata,
             };
             WebGPUNative.wgpuBufferMapAsync(buffer, WGPUMapMode.Read, 0, (nuint)length, callback);
             PumpUntil(() => result.Completed);
         }
         finally
         {
-            handle.Free();
+            handle.Dispose();
         }
 
         if (result.Status != WGPUMapAsyncStatus.Success)
@@ -1096,7 +1122,11 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             throw new ObjectDisposedException(nameof(WebGPUGraphicsDevice));
         if (!_initialized)
             throw new InvalidOperationException("WebGPUGraphicsDevice has not been initialized.");
-        _deviceLoss.ThrowIfLost();
+        if (_deviceLoss.IsLost)
+        {
+            ReleaseCommands_NoLock();
+            _deviceLoss.ThrowIfLost();
+        }
     }
 
     private void DisposeCore()
@@ -1149,8 +1179,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             }
             finally
             {
-                if (_selfHandle.IsAllocated)
-                    _selfHandle.Free();
+                _selfHandle.Dispose();
             }
         }
     }
@@ -1216,7 +1245,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         void* userdata1,
         void* userdata2)
     {
-        if (userdata1 != null && GCHandle.FromIntPtr((nint)userdata1).Target is RequestAdapterResult result)
+        if (WebGPUCallbackToken.Resolve(userdata1) is RequestAdapterResult result)
         {
             result.Status = status;
             result.Adapter = adapter;
@@ -1232,7 +1261,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         void* userdata1,
         void* userdata2)
     {
-        if (userdata1 != null && GCHandle.FromIntPtr((nint)userdata1).Target is RequestDeviceResult result)
+        if (WebGPUCallbackToken.Resolve(userdata1) is RequestDeviceResult result)
         {
             result.Status = status;
             result.Device = device;
@@ -1247,7 +1276,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         void* userdata1,
         void* userdata2)
     {
-        if (userdata1 != null && GCHandle.FromIntPtr((nint)userdata1).Target is QueueWorkDoneResult result)
+        if (WebGPUCallbackToken.Resolve(userdata1) is QueueWorkDoneResult result)
         {
             result.Status = status;
             result.Message = message.ToManagedString();
@@ -1262,10 +1291,12 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         void* userdata1,
         void* userdata2)
     {
-        if (reason == WGPUDeviceLostReason.Destroyed)
-            return;
+        // wgpu-native v29 also uses Destroyed for a driver-reported loss
+        // on a live device. DisposeCore sets _shutdown before releasing it.
+        // Never throw across the unmanaged callback boundary.
         if (TryGetDevice(userdata1, out WebGPUGraphicsDevice graphicsDevice) && !graphicsDevice._shutdown)
         {
+            Interlocked.Increment(ref graphicsDevice._validationVersion);
             graphicsDevice._deviceLoss.RecordLoss(
                 "WebGPU device lost",
                 $"{reason}: {message.ToManagedString()}");
@@ -1279,9 +1310,9 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         void* userdata1,
         void* userdata2)
     {
-        if (type == WGPUErrorType.NoError)
+        if (type == WGPUErrorType.NoError || !TryGetDevice(userdata1, out var graphicsDevice) || graphicsDevice._shutdown)
             return;
-        if (type is WGPUErrorType.Validation or WGPUErrorType.OutOfMemory && TryGetDevice(userdata1, out var graphicsDevice))
+        if (type is WGPUErrorType.Validation or WGPUErrorType.OutOfMemory)
             Interlocked.Increment(ref graphicsDevice._validationVersion);
         XEngine.Runtime.Debug.LogError($"WebGPU uncaptured error ({type}): {message.ToManagedString()}");
     }
@@ -1292,7 +1323,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         void* userdata1,
         void* userdata2)
     {
-        if (userdata1 != null && GCHandle.FromIntPtr((nint)userdata1).Target is BufferMapResult result)
+        if (WebGPUCallbackToken.Resolve(userdata1) is BufferMapResult result)
         {
             result.Status = status;
             result.Message = message.ToManagedString();
@@ -1305,8 +1336,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         device = null!;
         if (userdata == null)
             return false;
-        GCHandle handle = GCHandle.FromIntPtr((nint)userdata);
-        if (!handle.IsAllocated || handle.Target is not WebGPUGraphicsDevice graphicsDevice)
+        if (WebGPUCallbackToken.Resolve(userdata) is not WebGPUGraphicsDevice graphicsDevice)
             return false;
         device = graphicsDevice;
         return true;
@@ -1314,7 +1344,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
 
     private sealed class RequestAdapterResult
     {
-        public bool Completed;
+        public volatile bool Completed;
         public WGPURequestAdapterStatus Status;
         public nint Adapter;
         public string Message = string.Empty;
@@ -1322,7 +1352,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
 
     private sealed class RequestDeviceResult
     {
-        public bool Completed;
+        public volatile bool Completed;
         public WGPURequestDeviceStatus Status;
         public nint Device;
         public string Message = string.Empty;
@@ -1330,14 +1360,14 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
 
     private sealed class QueueWorkDoneResult
     {
-        public bool Completed;
+        public volatile bool Completed;
         public WGPUQueueWorkDoneStatus Status;
         public string Message = string.Empty;
     }
 
     private sealed class BufferMapResult
     {
-        public bool Completed;
+        public volatile bool Completed;
         public WGPUMapAsyncStatus Status;
         public string Message = string.Empty;
     }

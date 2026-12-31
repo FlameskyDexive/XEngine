@@ -7,6 +7,7 @@
 // Native wgpu validation can return non-null error handles. An invalid bind
 // group must not reach a dispatch, nor an invalid command buffer the queue.
 // Run in a separate test process. Every expected error is followed by readback.
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using XEngine.Runtime;
 using XEngine.Runtime.Backends.WebGPU;
@@ -115,3 +116,65 @@ finally
 {
     Graphics.Dispose();
 }
+
+// Inject the same ABI callback as a driver reset on a healthy, isolated
+// native device. Do not trigger a system reset or destroy a user's context.
+unsafe
+{
+    using var isolated = new WebGPUGraphicsDevice(new GraphicsDeviceOptions());
+    isolated.Initialize(null);
+    isolated.BeginFrame();
+    nint encoder = WebGPUNative.wgpuDeviceCreateCommandEncoder(isolated.NativeDevice, null);
+    if (encoder == 0 || !isolated.SubmitEncoder(ref encoder, false) || encoder != 0 || isolated.PendingCommands != 1)
+        throw new Exception("Failed to set up a pending command.");
+
+    var retired = new WebGPUCallbackToken(isolated);
+    void* stale = retired.Userdata;
+    retired.Dispose();
+    var live = GetCallback(isolated);
+    LoseDevice(isolated, null, WGPUDeviceLostReason.Destroyed, default, stale, null);
+    if (isolated.IsDeviceLost || WebGPUCallbackToken.Resolve(stale) != null)
+        throw new Exception("Late callback was delivered to an active device.");
+    long submitted = isolated.SubmissionCount;
+    int version = isolated.ValidationVersion;
+    // v29 reports Destroyed even for DeviceError::Lost from a live driver.
+    Task.Run(() => LoseDevice(isolated, null, WGPUDeviceLostReason.Destroyed, default, live.Userdata, null))
+        .GetAwaiter().GetResult();
+    if (!isolated.IsDeviceLost || isolated.ValidationVersion == version)
+        throw new Exception("Destroyed callback on a live device was ignored.");
+
+    void Refused(Action action)
+    {
+        try { action(); }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("WebGPU device lost") &&
+                                                  ex.Message.Contains("Destroyed")) { return; }
+        throw new Exception("Expected a managed device-loss error.");
+    }
+    Refused(() => isolated.QueueForWrite());
+    Refused(() => _ = isolated.NativeQueue);
+    Refused(() => isolated.PumpUntil(() => false));
+    Refused(isolated.EndFrame);
+    Refused(isolated.WaitIdle);
+    if (isolated.PendingCommands != 0 || isolated.SubmissionCount != submitted)
+        throw new Exception("Stale work was submitted or retained after device loss.");
+    isolated.Dispose();
+    if (WebGPUCallbackToken.Resolve(live.Userdata) != null)
+        throw new Exception("Device callback still registered after shutdown.");
+    LoseDevice(isolated, null, WGPUDeviceLostReason.Unknown, default, live.Userdata, null);
+    using var replacement = new WebGPUGraphicsDevice(new GraphicsDeviceOptions());
+    replacement.Initialize(null);
+    LoseDevice(isolated, null, WGPUDeviceLostReason.Destroyed, default, live.Userdata, null);
+    replacement.BeginFrame();
+    nint next = WebGPUNative.wgpuDeviceCreateCommandEncoder(replacement.NativeDevice, null);
+    if (!replacement.SubmitEncoder(ref next, true) || replacement.IsDeviceLost)
+        throw new Exception("The replacement device inherited a stale callback.");
+    replacement.EndFrame();
+    Console.WriteLine("PASS live Destroyed callback, queue abandonment, late callback isolation and new device submission.");
+}
+
+[UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_selfHandle")]
+static extern ref WebGPUCallbackToken GetCallback(WebGPUGraphicsDevice device);
+
+[UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "OnDeviceLost")]
+static extern unsafe void LoseDevice(WebGPUGraphicsDevice owner, nint* device, WGPUDeviceLostReason reason,
+    WGPUStringView message, void* userdata1, void* userdata2);
