@@ -26,7 +26,8 @@ public sealed class TerrainScenePainter : ISceneViewEditor
         [EditorIcons.Paintbrush, EditorIcons.VectorSquare, EditorIcons.EyeDropper, EditorIcons.Eraser, EditorIcons.FillDrip];
 
     /// <inheritdoc/>
-    public bool SuppressesTransformGizmo => TileTools.Enabled && !Application.IsPlaying;
+    public bool SuppressesTransformGizmo => TileTools.Enabled && !Application.IsPlaying
+        && _map is { IsDisposed: false } && !TileTools.NeedsAtlas(_map);
 
     /// <inheritdoc/>
     public void OnActivate(GameObject target)
@@ -47,12 +48,13 @@ public sealed class TerrainScenePainter : ISceneViewEditor
     public bool DrawToolbar(Paper paper, string id, Scribe.FontFile font)
     {
         if (_map is not { IsDisposed: false } || Application.IsPlaying) return false;
-        if (TileTools.Enabled)
+        bool ready = !TileTools.NeedsAtlas(_map);
+        if (ready && TileTools.Enabled)
             paper.Box(id + "_exit").Size(24, 24).Rounded(4).BackgroundColor(EditorTheme.Hover)
                 .Text(EditorIcons.ArrowsUpDownLeftRight, EditorTheme.FontIconSolid ?? font)
                 .Alignment(TextAlignment.MiddleCenter).TextColor(EditorTheme.Ink500).FontSize(13)
                 .Tooltip("Move (Esc)").OnClick(_ => { _gesture.Finish(); TileTools.Enabled = false; });
-        int count = TileTools.Enabled ? Icons.Length : 1;
+        int count = !ready ? 0 : TileTools.Enabled ? Icons.Length : 1;
         for (int i = 0; i < count; i++)
         {
             TileTool tool = (TileTool)i;
@@ -66,7 +68,7 @@ public sealed class TerrainScenePainter : ISceneViewEditor
             .Text(EditorIcons.Palette, EditorTheme.FontIconSolid ?? font)
             .Alignment(TextAlignment.MiddleCenter).TextColor(EditorTheme.Ink500).FontSize(13)
             .Tooltip("Tile Palette").OnClick(_ => TerrainPainter.Open());
-        return TileTools.Enabled;
+        return ready && TileTools.Enabled;
     }
 
     /// <inheritdoc/>
@@ -74,7 +76,8 @@ public sealed class TerrainScenePainter : ISceneViewEditor
         Float2 mousePos, bool viewportHovered)
     {
         _visible = false;
-        if (viewportHovered && !Application.IsPlaying) TileTools.Shortcuts();
+        if (viewportHovered && !Application.IsPlaying && _map is { IsDisposed: false } && !TileTools.NeedsAtlas(_map))
+            TileTools.Shortcuts();
         if (!SuppressesTransformGizmo || _map is not { IsDisposed: false } || !viewportHovered ||
             Input.IsAltPressed || Input.GetMouseButton(1) || Input.GetMouseButton(2) ||
             DragDrop.IsDragging || DragDrop.IsDropFrame || Modal.IsOpen || viewport.Size.Y <= 0 ||

@@ -52,6 +52,14 @@ public sealed class PainterChecks : MonoBehaviour
             return editor.OnSceneInput(camera, scene, viewport, ray, default, hover);
         }
 
+        Expect(TileTools.NeedsAtlas(map), "unconfigured new layer");
+        Frame(0, 0, KeyCode.B);
+        Frame(0, 0, hold: true);
+        Frame(0, 0);
+        Expect(!editor.SuppressesTransformGizmo && map.CellCount == 0, "blank layer accepted a hidden starter stamp");
+        // Script-generated levels using the built-in atlas must remain editable.
+        map.SetCell(300, 300, 1);
+        Expect(!TileTools.NeedsAtlas(map), "existing procedural layer");
         Frame(0, 0, KeyCode.B, hover: false);
         Expect(!editor.SuppressesTransformGizmo, "shortcut outside viewport");
         Frame(0, 0, KeyCode.B);
@@ -126,6 +134,9 @@ public sealed class PainterChecks : MonoBehaviour
         settings.Slices.Add(new SpriteSliceData { Rect = new SpriteRect(16, 0, 16, 32) });
         Expect(TerrainPainter.Slice(128, 64, settings) == (8, 2), "imported sprite size");
         Expect(TerrainPainter.Slice(29, 31, settings) == (1, 1), "unsliced fallback");
+        settings.Slices.Clear();
+        settings.Slices.Add(new SpriteSliceData { Rect = new SpriteRect(24, 0, 24, 24) });
+        Expect(TerrainPainter.Slice(192, 432, settings) == (8, 18), "prefer imported 24 px slices over 16 px heuristic");
     }
 }
 

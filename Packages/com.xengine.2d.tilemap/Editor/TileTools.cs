@@ -59,6 +59,10 @@ internal static class TileTools
             if (Input.GetKeyDown(Keys[i])) { Choose((TileTool)i); return; }
     }
 
+    // Existing scenes and scripts can still use the procedural atlas. A fresh
+    // layer waits for an explicit texture before enabling interactive painting.
+    internal static bool NeedsAtlas(TerrainTilemap map) => map.Atlas.IsExplicitNull && map.CellCount == 0;
+
     internal static bool SameSheet(TerrainTilemap map) =>
         _atlasId == map.Atlas.AssetID && _columns == map.AtlasColumns && _rows == map.AtlasRows;
 

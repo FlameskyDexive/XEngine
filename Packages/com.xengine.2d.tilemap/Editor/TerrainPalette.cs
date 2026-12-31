@@ -4,6 +4,7 @@
 using System;
 using XEngine.Editor.Core;
 using XEngine.Editor.GUI;
+using XEngine.Editor.GUI.Popups;
 using XEngine.Editor.GUI.SceneView;
 using XEngine.Editor.Importers;
 using XEngine.Editor.Theming;
@@ -25,6 +26,68 @@ public sealed partial class TerrainPainter
     private int _firstCol, _firstRow, _perRow, _visibleRows, _thumb, _stride;
     private (int x, int y) _from, _to;
 
+    private Texture2D? _checkedTexture;
+    private (int cols, int rows) _suggested;
+
+    private void ChooseTexture()
+    {
+        if (_map is not { IsDisposed: false } map) return;
+        SelectorModal.Open(Ui("选择图集", "Choose atlas"), typeof(Texture2D), SelectorTabs.Assets, value =>
+        {
+            if (ReferenceEquals(map, _map) && value is Texture2D { IsDisposed: false } texture && texture.AssetID != Guid.Empty)
+                Drop(map, texture.AssetID);
+        });
+    }
+
+    private void ChooseFromZone(ClickEvent e)
+    {
+        if (e.Button == PaperMouseBtn.Left && !DragDrop.IsDragging && !DragDrop.IsDropFrame) ChooseTexture();
+    }
+
+    private void AtlasDropZone(Paper paper, TerrainTilemap map, float width, float height)
+    {
+        var payload = DragDrop.Payload as AssetDragPayload;
+        bool dragging = payload != null && (DragDrop.IsDragging || DragDrop.IsDropFrame);
+        bool valid = dragging && payload is { IsMulti: false } && payload.AssetType == typeof(Texture2D) && payload.AssetGuid != Guid.Empty;
+        string title = !dragging ? Ui("从 Project 拖入图集到这里", "Drag a texture here from Project")
+            : valid ? Ui("在这里松开，导入图集", "Release to import atlas")
+            : Ui("请拖入一张完整的纹理", "Drop a single texture");
+        float w = Math.Max(1, width - 16), h = Math.Max(1, height - 8);
+        using (paper.Box("tile_drop").Size(w, h).Margin(8, 8, 0, 8).Clip().Rounded(7)
+            .BorderColor(dragging && !valid ? EditorTheme.BorderStrong : EditorTheme.Purple400).BorderWidth(valid ? 2 : 1)
+            .BackgroundColor(valid ? EditorTheme.Selected : EditorTheme.Glass)
+            .ChildTop(Math.Max(0, (h - 148) / 2)).OnClick(ChooseFromZone).Enter())
+        {
+            bool over = paper.IsParentHovered;
+            if (dragging && over && DragDrop.IsDragging)
+                DragDrop.SetVisualMode(paper, valid ? DragVisualMode.Link : DragVisualMode.Rejected);
+            if (valid && over && DragDrop.IsDropFrameFor(paper))
+            {
+                DragDrop.EndDrag();
+                Drop(map, payload!.AssetGuid);
+            }
+
+            paper.Box("tile_image").Size(w, 43).IsNotInteractable()
+                .Text(EditorTheme.FontIconSolid == null ? "+" : EditorIcons.Images, EditorTheme.FontIconSolid ?? EditorTheme.DefaultFont!)
+                .FontSize(29).TextColor(EditorTheme.Purple400).Alignment(TextAlignment.MiddleCenter);
+            paper.Box("tile_instruction").Size(w, 30).IsNotInteractable()
+                .Text(title, EditorTheme.DefaultBoldFont ?? EditorTheme.DefaultFont!)
+                .FontSize(16).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleCenter);
+            string hint = dragging && !valid ? Ui("请选原图，不要选展开后的小图块", "Choose the source image, not a sprite")
+                : Ui("拖入 PNG 后自动识别切片，也可手动调整", "PNG tiles are sliced automatically. You can adjust the size.");
+            paper.Box("tile_help").Size(w, 26).IsNotInteractable()
+                .Text(hint, EditorTheme.DefaultFont!).FontSize(12)
+                .TextColor(EditorTheme.Ink300).Alignment(TextAlignment.MiddleCenter);
+            if (!dragging)
+            {
+                using (paper.Row("tile_pick_row").IsNotInteractable().Width(w).Height(46).ChildLeft(Math.Max(0, (w - 132) / 2)).ChildTop(12).Enter())
+                    paper.Box("tile_pick").Size(132, 30).Rounded(5).IsNotInteractable()
+                        .BackgroundColor(EditorTheme.Selected).Text(Ui("选择图集…", "Choose atlas..."), EditorTheme.DefaultFont!)
+                        .FontSize(13).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleCenter);
+            }
+        }
+    }
+
     private void Palette(Paper paper, TerrainTilemap map, float width, float height)
     {
         int size = (int)(width - 12) / map.AtlasColumns;
@@ -36,37 +99,29 @@ public sealed partial class TerrainPainter
         ClampScroll(map);
         using (paper.Row("tile_source").Width(width).Height(31).ChildLeft(7).RowBetween(5).Enter())
         {
-            Button(paper, "tile_terrains", "Terrains", 75, "Automatic terrain connections", ShowTerrains, !_atlas);
-            Button(paper, "tile_atlas", "Atlas", 58, "Fixed tiles and stamps", ShowAtlas, _atlas);
+            Button(paper, "tile_terrains", Ui("自动地形", "Terrains"), 75, Ui("按周围的地形自动接边", "Automatic terrain connections"), ShowTerrains, !_atlas);
+            Button(paper, "tile_atlas", Ui("图块", "Atlas"), 58, Ui("选择固定图块或拖选一组", "Fixed tiles and stamps"), ShowAtlas, _atlas);
             if (_atlas)
             {
-                if (!map.Atlas.IsExplicitNull) Button(paper, "tile_slice", "Slice...", 56, "Change tile size", OpenSizes);
-                Button(paper, "tile_expand", _expanded ? "Board" : "Expand", 62, "Toggle full palette", Expand);
+                if (!map.Atlas.IsExplicitNull) Button(paper, "tile_slice", Ui("切片…", "Slice..."), 56, Ui("更改每格尺寸", "Change tile size"), OpenSizes);
+                Button(paper, "tile_expand", _expanded ? Ui("画板", "Board") : Ui("展开", "Expand"), 62, "Toggle full palette", Expand);
             }
-            string selection = TileTools.Width * TileTools.Height > 1 ? $"{TileTools.Width} × {TileTools.Height}"
-                : TileTools.Value < 0 ? $"Tile {~TileTools.Value}" : $"ID {TileTools.Value}";
-            string status = _atlas ? $"{selection}   ·   {map.AtlasColumns} × {map.AtlasRows}"
-                : $"{map.CellCount} cells   ·   Drop texture below";
-            paper.Box("tile_status").Size(width - (_atlas ? 292 : 162), 25)
-                .Text(status, EditorTheme.DefaultFont!).FontSize(EditorTheme.FontSizeSmall)
-                .TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleRight).Clip();
-        }
-        if (DragDrop.Payload is AssetDragPayload payload && (DragDrop.IsDragging || DragDrop.IsDropFrame))
-        {
-            bool ok = !payload.IsMulti && payload.AssetType == typeof(Texture2D);
-            using (paper.Box("tile_drop").Size(width, height).Rounded(4).BackgroundColor(EditorTheme.Selected)
-                .Text(ok ? "Drop texture to slice atlas" : "Drop a single Texture2D", EditorTheme.DefaultFont!)
-                .TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleCenter).Enter())
+            if (SuggestGrid(map))
             {
-                if (paper.IsParentHovered && DragDrop.IsDragging)
-                    DragDrop.SetVisualMode(paper, ok ? DragVisualMode.Link : DragVisualMode.Rejected);
-                if (ok && paper.IsParentHovered && DragDrop.IsDropFrameFor(paper))
-                {
-                    DragDrop.EndDrag();
-                    Drop(map, payload.AssetGuid);
-                }
+                string sizeLabel = $"{_suggested.cols} × {_suggested.rows}";
+                Button(paper, "tile_reslice", Ui("切成 ", "Slice ") + sizeLabel, 112,
+                    Ui("当前是 1 × 1，点击重新切片", "Currently 1 × 1. Click to re-slice."), ApplySuggested, true);
             }
-            return;
+            else
+            {
+                string selection = TileTools.Width * TileTools.Height > 1 ? $"{TileTools.Width} × {TileTools.Height}"
+                    : TileTools.Value < 0 ? $"Tile {~TileTools.Value}" : $"ID {TileTools.Value}";
+                string status = _atlas ? $"{selection}   ·   {map.AtlasColumns} × {map.AtlasRows}"
+                    : Ui($"{map.CellCount} 格   ·   拖入图集可更换", $"{map.CellCount} cells   ·   Drop to replace atlas");
+                paper.Box("tile_status").Size(width - (_atlas ? 292 : 162), 25)
+                    .Text(status, EditorTheme.DefaultFont!).FontSize(EditorTheme.FontSizeSmall)
+                    .TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleRight).Clip();
+            }
         }
         paper.Box("tile_palette").Size(width, height).Clip().BackgroundColor(EditorTheme.Toolbar)
             .Tooltip(_atlas ? "Drag to select tiles. Wheel scrolls rows, Shift + wheel scrolls columns."
@@ -78,6 +133,24 @@ public sealed partial class TerrainPainter
                 _paletteId = handle.Data.ID;
                 paper.Draw(ref handle, DrawPalette);
             });
+    }
+
+    private bool SuggestGrid(TerrainTilemap map)
+    {
+        if (map.AtlasColumns != 1 || map.AtlasRows != 1 || map.Atlas.IsExplicitNull ||
+            map.GetAtlas() is not { IsDisposed: false } texture) return false;
+        if (!ReferenceEquals(_checkedTexture, texture))
+        {
+            _checkedTexture = texture;
+            _suggested = Slice((int)texture.Width, (int)texture.Height, TextureSpriteMeta.Load(map.Atlas.AssetID));
+        }
+        return _suggested != (1, 1);
+    }
+
+    private void ApplySuggested()
+    {
+        if (_map is not { IsDisposed: false } map || !ReferenceEquals(map.GetAtlas(), _checkedTexture)) return;
+        Drop(map, map.Atlas.AssetID);
     }
 
     private void ShowTerrains() => Source(false);
@@ -200,21 +273,29 @@ public sealed partial class TerrainPainter
 
     private void Drop(TerrainTilemap map, Guid id)
     {
+        if (map.IsDisposed || Application.IsPlaying || !ReferenceEquals(map.GameObject.Scene, Scene.Current)) return;
         var asset = new AssetRef<Texture2D>(id);
         asset.EnsureLoaded();
         if (asset.Res is not { IsDisposed: false } texture) { TileTools.Hint = "Texture not ready. Try again."; return; }
         var (cols, rows) = Slice((int)texture.Width, (int)texture.Height, TextureSpriteMeta.Load(id));
-        if (id == map.Atlas.AssetID) { Source(true); return; }
+        if (id == map.Atlas.AssetID)
+        {
+            if (map.AtlasColumns == cols && map.AtlasRows == rows) { Activate(map); Source(true); return; }
+            if (map.CellCount == 0) SetAtlas(map, asset, cols, rows);
+            else ContextMenu.ShowAtPointer(menu => menu.Item(Ui($"重新切片为 {cols} × {rows}", $"Re-slice to {cols} × {rows}"),
+                () => SetAtlas(map, asset, cols, rows)));
+            return;
+        }
         if (map.CellCount == 0) SetAtlas(map, asset, cols, rows);
         else ContextMenu.ShowAtPointer(menu =>
         {
-            menu.Item("Add texture on a new layer", () =>
+            menu.Item(Ui("在新图层中使用", "Add texture on a new layer"), () =>
             {
                 NewLayer();
                 if (Selection.ActiveObject is GameObject go && go.GetComponent<TerrainTilemap>() is { } layer)
                     SetAtlas(layer, asset, cols, rows);
             });
-            menu.Item("Replace atlas on " + map.GameObject.Name, () => SetAtlas(map, asset, cols, rows));
+            menu.Item(Ui("替换当前图集 · ", "Replace atlas on ") + map.GameObject.Name, () => SetAtlas(map, asset, cols, rows));
         });
     }
 
@@ -228,8 +309,9 @@ public sealed partial class TerrainPainter
             menu.Item($"{size} px   ·   {w / size} × {h / size}", () => SetAtlas(map, map.Atlas, w / size, h / size),
                 on: w / size == map.Columns && h / size == map.Rows);
         }
-        menu.Item("Whole image", () => SetAtlas(map, map.Atlas, 1, 1));
-        menu.Item("Reset to starter atlas", () => SetAtlas(map, default, 8, 18));
+        menu.Item(Ui("整张图作为一格 (1 × 1)", "Whole image (1 × 1)"), () => SetAtlas(map, map.Atlas, 1, 1));
+        menu.Item(map.CellCount == 0 ? Ui("移除图集", "Remove atlas") : Ui("使用内置示例图集", "Use starter atlas"),
+            () => SetAtlas(map, default, 8, 18));
     }
 
     private void SetAtlas(TerrainTilemap map, AssetRef<Texture2D> atlas, int cols, int rows)

@@ -6,6 +6,7 @@ using System.Collections.Generic;
 
 using XEngine.Editor;
 using XEngine.Editor.Core;
+using XEngine.Editor.GUI;
 using XEngine.Editor.GUI.SceneView;
 using XEngine.Editor.Theming;
 using XEngine.OrigamiUI;
@@ -29,7 +30,11 @@ public sealed partial class TerrainPainter : DockPanel
     private float _zoom = 32;
     private Float2 _center, _extent, _pointer;
     private bool _panning, _hover;
+    private static bool Chinese => EditorSettings.Instance.Locale.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+    internal static string Ui(string zh, string en) => Chinese ? zh : en;
     private int _boardId, _paletteId;
+    private Guid _shownAtlas;
+    private string? _atlasFile;
 
     /// <inheritdoc/>
     public override string Title => "Tile Painter";
@@ -69,7 +74,7 @@ public sealed partial class TerrainPainter : DockPanel
             _ => _map
         };
         if (map is not { IsDisposed: false } || !ReferenceEquals(map.GameObject.Scene, Scene.Current)) map = null;
-        if (!ReferenceEquals(_map, map) || (map is not null && !TileTools.SameSheet(map)))
+        if (!ReferenceEquals(_map, map) || (map is not null && (_shownAtlas != map.Atlas.AssetID || !TileTools.SameSheet(map))))
         {
             Finish();
             _map = map;
@@ -79,6 +84,10 @@ public sealed partial class TerrainPainter : DockPanel
                 TileTools.SelectLayer(map);
                 _atlas = !map.Atlas.IsExplicitNull || TileTools.Value < 0;
                 _expanded = false;
+                _checkedTexture = null;
+                _shownAtlas = map.Atlas.AssetID;
+                _atlasFile = _shownAtlas == Guid.Empty ? null :
+                    System.IO.Path.GetFileName(EditorAssetBackend.Instance?.GuidToPath(_shownAtlas));
             }
         }
         if (Application.IsPlaying)
@@ -89,14 +98,26 @@ public sealed partial class TerrainPainter : DockPanel
         }
         using (paper.Row("tile_layers").Width(width).Height(37).ChildTop(6).ChildLeft(7).RowBetween(6).Enter())
         {
-            Button(paper, "tile_target", map is null ? "Select Tilemap..." : "Layer    /    " + map.GameObject.Name + "    ...",
-                width - 103, "Change active layer", OpenLayers);
-            Button(paper, "tile_new", "+ Layer", 83, "Create a layer above this one", NewLayer);
+            string? file = width >= 570 && !string.IsNullOrEmpty(_atlasFile) ? "    ·    " + _atlasFile : null;
+            Button(paper, "tile_target", map is null ? Ui("选择图层…", "Select Tilemap...") :
+                Ui("图层    /    ", "Layer    /    ") + map.GameObject.Name + file + "    ...",
+                width - (map == null ? 103 : 223), Ui("切换图层", "Change active layer"), OpenLayers);
+            Button(paper, "tile_new", Ui("+ 图层", "+ Layer"), 83, Ui("在上方新建图层", "Create a layer above this one"), NewLayer);
+            if (map != null)
+                Button(paper, "tile_choose", Ui("选择图集…", "Choose atlas..."), 114,
+                    _atlasFile ?? Ui("选择 Project 里的纹理", "Pick a texture from Project"), ChooseTexture);
         }
         if (map is null)
         {
             Finish();
-            Origami.Label(paper, "tile_help", "Select a Terrain Tilemap or create a layer above.").Show();
+            Origami.Label(paper, "tile_help", Ui("请先选择图层，或点击「+ 图层」", "Select a Terrain Tilemap or create a layer above.")).Show();
+            return;
+        }
+
+        if (TileTools.NeedsAtlas(map) || (DragDrop.Payload is AssetDragPayload && (DragDrop.IsDragging || DragDrop.IsDropFrame)))
+        {
+            Finish();
+            AtlasDropZone(paper, map, width, height - 37);
             return;
         }
 
@@ -133,7 +154,11 @@ public sealed partial class TerrainPainter : DockPanel
     private void Hint(Paper paper, float width)
     {
         string text = TileTools.Hint.Length != 0 ? TileTools.Hint :
+            _map is { AtlasColumns: 1, AtlasRows: 1 } && _checkedTexture != null && _suggested != (1, 1) ?
+                Ui("当前整张图只有一格。点上方蓝色切片按钮拆成图块", "One tile covers the image. Click the blue Slice button to split it.") :
             _atlas && _expanded ? "Drag to select a stamp    ·    Wheel scrolls    ·    Shift + wheel moves across" :
+            _atlas && _map is { CellCount: 0 } ?
+                Ui("选图块后在下方方格里画，或点「自动地形」选接边画笔", "Pick a tile and paint on the grid, or choose Terrains for auto-tiling.") :
             width >= 570 ? "B  Paint      U  Box      I  Pick      D  Erase      G  Fill          Shift  Erase      Ctrl / Cmd  Pick" :
                 "B Paint    U Box    I Pick    D Erase    G Fill    ·    Shift to erase";
         paper.Box("tile_hint").Size(width, 26).Clip().Text(text, EditorTheme.DefaultFont!)

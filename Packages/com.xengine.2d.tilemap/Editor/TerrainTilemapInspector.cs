@@ -10,6 +10,8 @@ using XEngine.Editor.Theming;
 using XEngine.OrigamiUI;
 using XEngine.PaperUI;
 using XEngine.Runtime;
+using XEngine.Runtime.Resources;
+using XEngine.Editor.Importers;
 
 namespace XEngine.Tilemaps.Editor;
 
@@ -31,9 +33,28 @@ public sealed class TerrainTilemapInspector : CustomEditor
     {
         var map = (TerrainTilemap)target;
         Origami.Button(paper, id + "_paint", "Open Tile Painter", TerrainPainter.Open).Show();
+        if (TileTools.NeedsAtlas(map))
+        {
+            Origami.Label(paper, id + "_help", TerrainPainter.Ui("把 Project 里的 PNG 拖到下方图集框", "Drop a texture from Project in the Atlas field")).Show();
+            PropertyGridUtils.DrawField(paper, id + "_atlas", TerrainPainter.Ui("图集", "Atlas"),
+                typeof(AssetRef<Texture2D>), map.Atlas, value =>
+                {
+                    if (map.IsDisposed || Application.IsPlaying || value is not AssetRef<Texture2D> atlas || atlas.IsExplicitNull) return;
+                    Undo.Snapshot(map);
+                    map.Atlas = atlas;
+                    MatchGrid(map);
+                    Changed(map);
+                });
+            return;
+        }
         Origami.Label(paper, id + "_cells", $"{map.CellCount} cells    {map.AtlasColumns} × {map.AtlasRows} atlas").Show();
         if (paper.IsParentHovered || paper.WantsCaptureKeyboard) Undo.SnapshotIfInteracting(map, paper);
-        PropertyGridUtils.Draw(paper, id + "_settings", target, _ => Changed(map));
+        var previous = map.Atlas.AssetID;
+        PropertyGridUtils.Draw(paper, id + "_settings", target, _ =>
+        {
+            if (map.Atlas.AssetID != previous && map.CellCount == 0) MatchGrid(map);
+            Changed(map);
+        });
         Origami.Label(paper, id + "_rules", "Overrides   ·   + Match    − Exclude    · Any").Show();
         for (int i = 0; i < map.Brushes.Count; i++)
         {
@@ -87,6 +108,14 @@ public sealed class TerrainTilemapInspector : CustomEditor
         Neighbours.West, Neighbours.None, Neighbours.East,
         Neighbours.SouthWest, Neighbours.South, Neighbours.SouthEast
     ];
+
+    private static void MatchGrid(TerrainTilemap map)
+    {
+        if (map.Atlas.IsExplicitNull) return;
+        map.Atlas.EnsureLoaded();
+        if (map.Atlas.Res is { IsDisposed: false } texture)
+            (map.Columns, map.Rows) = TerrainPainter.Slice((int)texture.Width, (int)texture.Height, TextureSpriteMeta.Load(map.Atlas.AssetID));
+    }
 
     private static void Changed(TerrainTilemap map)
     {
