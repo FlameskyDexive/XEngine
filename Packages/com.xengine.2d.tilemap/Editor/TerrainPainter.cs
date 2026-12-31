@@ -29,7 +29,9 @@ public sealed partial class TerrainPainter : DockPanel
     private readonly TilePreview _preview = new();
     private float _zoom = 32;
     private Float2 _center, _extent, _pointer;
-    private bool _panning, _hover;
+    private enum PanMode { None, Hand, Board, Palette, WaitForLeftRelease }
+    private PanMode _pan;
+    private bool _hover;
     private static bool Chinese => EditorSettings.Instance.Locale.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
     internal static string Ui(string zh, string en) => Chinese ? zh : en;
     private int _boardId, _paletteId;
@@ -51,7 +53,8 @@ public sealed partial class TerrainPainter : DockPanel
     private void Finish()
     {
         _gesture.Finish();
-        _panning = _selecting = false;
+        _pan = PanMode.None;
+        _selecting = false;
     }
 
     private static void Button(Paper paper, string id, string text, float width, string tip, Action action, bool active = false)
@@ -100,7 +103,7 @@ public sealed partial class TerrainPainter : DockPanel
         {
             Finish();
             _map = map;
-            _firstCol = _firstRow = 0;
+            _paletteScroll = default;
             if (map is not null)
             {
                 TileTools.SelectLayer(map);
@@ -149,8 +152,9 @@ public sealed partial class TerrainPainter : DockPanel
             return;
         }
 
+        UpdateMiddlePan(paper);
         if (_gesture.Active && Input.GetKeyDown(KeyCode.Escape)) Finish();
-        else if (paper.IsElementHovered(_boardId) || paper.IsElementHovered(_paletteId)) TileTools.Shortcuts();
+        else if (_pan == PanMode.None && (paper.IsElementHovered(_boardId) || paper.IsElementHovered(_paletteId))) TileTools.Shortcuts();
         using (paper.Row("tile_tools").Width(width).Height(31).ChildLeft(7).RowBetween(5).Enter())
         {
             for (int i = 0; i < TileTools.Names.Length; i++)
@@ -160,7 +164,8 @@ public sealed partial class TerrainPainter : DockPanel
                     .BackgroundColor(TileTools.Tool == tool ? EditorTheme.Selected : EditorTheme.Hover)
                     .Text(tool == TileTool.BoxErase && width < 528 ? Ui("框擦", "Box −") : TileTools.Label(i), EditorTheme.DefaultFont!)
                     .FontSize(width < 500 ? EditorTheme.FontSizeSmall : EditorTheme.FontSize).TextColor(EditorTheme.Ink500)
-                    .Alignment(TextAlignment.MiddleCenter).Tooltip(TileTools.Hints[i]).OnClick(tool, SelectTool);
+                    .Alignment(TextAlignment.MiddleCenter).Tooltip(tool == TileTool.Pan
+                        ? Ui("任意工具下按住中键拖动平移", "Middle-drag to pan with any tool") : TileTools.Hints[i]).OnClick(tool, SelectTool);
             }
             Button(paper, "tile_home", "1:1", 44, "Reset zoom and position", Home);
         }
@@ -169,11 +174,14 @@ public sealed partial class TerrainPainter : DockPanel
         if (_atlas && _expanded) { Hint(paper, width); return; }
         _extent = new Float2(width, Math.Max(24, height - strip - 128));
         paper.Box("tile_board").Width(_extent.X).Height(_extent.Y).Clip()
+            .Cursor(_pan is PanMode.Board or PanMode.Hand ? PaperCursor.Grabbing :
+                TileTools.Tool == TileTool.Pan ? PaperCursor.Grab : PaperCursor.Default)
             .OnClick(Click).OnRightClick(Erase).OnDragStart(BeginDrag).OnDragging(Drag)
             .OnDragEnd(EndDrag).OnScroll(Zoom)
             .OnPostLayout((handle, rect) =>
             {
                 _boardId = handle.Data.ID;
+                BeginMiddlePan(paper, rect, PanMode.Board);
                 _pointer = paper.PointerPos - rect.Min;
                 _hover = paper.IsElementHovered(_boardId) && !Modal.IsOpen && !DragDrop.IsDragging;
                 paper.Draw(ref handle, DrawBoard);
@@ -186,14 +194,16 @@ public sealed partial class TerrainPainter : DockPanel
         string text = TileTools.Hint.Length != 0 ? TileTools.Hint :
             _map is { AtlasColumns: 1, AtlasRows: 1 } && _checkedTexture != null && _suggested != (1, 1) ?
                 Ui("当前整张图只有一格。点上方蓝色切片按钮拆成图块", "One tile covers the image. Click the blue Slice button to split it.") :
-            _atlas && _expanded ? "Drag to select a stamp    ·    Wheel scrolls    ·    Shift + wheel moves across" :
+            _atlas && _expanded ? Ui("左键拖选图块    ·    中键平移    ·    滚轮上下滚动    ·    Shift + 滚轮左右滚动",
+                "Drag to select    ·    Middle-drag to pan    ·    Wheel scrolls    ·    Shift + wheel moves across") :
             TileTools.Tool == TileTool.BoxErase ? Ui("拖出红框，松开擦除当前层框内的图块。Esc 取消", "Drag a red box to erase on release. Esc cancels.") :
             TileTools.Tool == TileTool.Erase ? Ui("拖动擦除，Shift 拖框擦除。在上方图集中拖选可改橡皮大小", "Drag to erase. Shift + drag erases a box. Drag on atlas to resize.") :
             TileTools.Tool == TileTool.Box ? Ui("拖动框填，按住 Shift 松开鼠标可框擦", "Drag to fill a box. Hold Shift on release to erase.") :
             _atlas && _map is { CellCount: 0 } ?
                 Ui("选图块后在下方方格里画，或点「自动地形」选接边画笔", "Pick a tile and paint on the grid, or choose Terrains for auto-tiling.") :
-            width >= 570 ? "B  Paint      U  Box      I  Pick      D  Erase      G  Fill          Shift  Erase      Ctrl / Cmd  Pick" :
-                "B Paint    U Box    I Pick    D Erase    G Fill    ·    Shift to erase";
+            width >= 570 ? Ui("B 画笔    U 框填    I 取样    D 橡皮    G 填充    中键 平移    Shift 擦除    Ctrl / Cmd 取样",
+                "B Paint    U Box    I Pick    D Erase    G Fill    MMB Pan    Shift Erase    Ctrl / Cmd Pick") :
+                Ui("B 画笔    U 框填    I 取样    D 橡皮    G 填充    中键 平移", "B Paint    U Box    I Pick    D Erase    G Fill    MMB Pan");
         paper.Box("tile_hint").Size(width, 26).Clip().Text(text, EditorTheme.DefaultFont!)
             .FontSize(EditorTheme.FontSizeSmall).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleCenter);
     }
@@ -255,6 +265,36 @@ public sealed partial class TerrainPainter : DockPanel
 
     private void Home() { _center = default; _zoom = 32; }
 
+    // Paper's drag callbacks only track the left button. Hit-test the current
+    // layout on middle-down since hover still describes the previous frame.
+    private void BeginMiddlePan(Paper paper, Rect r, PanMode target)
+    {
+        if (!paper.IsPointerPressed(PaperMouseBtn.Middle) || Modal.IsOpen || ContextMenu.IsOpen || DragDrop.IsDragging)
+            return;
+        var p = paper.PointerPos;
+        if (p.X < r.Min.X || p.X >= r.Max.X || p.Y < r.Min.Y || p.Y >= r.Max.Y) return;
+        Finish();
+        _pan = target;
+    }
+
+    private void UpdateMiddlePan(Paper paper)
+    {
+        if (_pan is PanMode.None or PanMode.Hand) return;
+        if (paper.IsPointerPressed(PaperMouseBtn.Middle)) { _pan = PanMode.None; return; }
+        if (!paper.IsPointerDown(PaperMouseBtn.Middle))
+        {
+            // A left click that overlapped the pan may still be waiting for dispatch.
+            _pan = paper.IsPointerDown(PaperMouseBtn.Left) || paper.IsPointerReleased(PaperMouseBtn.Left)
+                ? PanMode.WaitForLeftRelease : PanMode.None;
+            return;
+        }
+        if (_pan == PanMode.Board) PanBoard(paper.PointerDelta);
+        else if (_pan == PanMode.Palette)
+            _paletteScroll -= new Float2(paper.PointerDelta.X / _stride, paper.PointerDelta.Y / _thumb);
+    }
+
+    private void PanBoard(Float2 delta) => _center += new Float2(-delta.X, delta.Y) / _zoom;
+
     private Float2 Local(Float2 position) => new(_center.X + (position.X - _extent.X / 2) / _zoom,
         _center.Y - (position.Y - _extent.Y / 2) / _zoom);
 
@@ -266,7 +306,7 @@ public sealed partial class TerrainPainter : DockPanel
 
     private void Zoom(ScrollEvent e)
     {
-        if (_panning || _gesture.Active) return;
+        if (_pan != PanMode.None || _gesture.Active) return;
         var anchor = Local(e.RelativePosition);
         _zoom = Math.Clamp(_zoom * (e.Delta > 0 ? 1.25f : 0.8f), 12f, 96f);
         _center += anchor - Local(e.RelativePosition);
@@ -283,7 +323,7 @@ public sealed partial class TerrainPainter : DockPanel
 
     private void Single(Float2 position, TileTool tool)
     {
-        if (_map is not { IsDisposed: false }) return;
+        if (_pan != PanMode.None || _map is not { IsDisposed: false }) return;
         if (!Selection.IsSelected(_map.GameObject)) Activate(_map);
         var (x, y) = Cell(position);
         _gesture.Begin(_map, tool, x, y);
@@ -292,10 +332,9 @@ public sealed partial class TerrainPainter : DockPanel
 
     private void BeginDrag(DragEvent e)
     {
-        if (_map is not { IsDisposed: false }) return;
+        if (_pan != PanMode.None || _map is not { IsDisposed: false }) return;
         Finish();
-        _panning = TileTools.Tool == TileTool.Pan;
-        if (_panning) return;
+        if (TileTools.Tool == TileTool.Pan) { _pan = PanMode.Hand; return; }
         if (!Selection.IsSelected(_map.GameObject)) Activate(_map);
         var (x, y) = Cell(e.RelativePosition - e.TotalDelta);
         _gesture.Begin(_map, TileTools.Effective, x, y);
@@ -303,8 +342,8 @@ public sealed partial class TerrainPainter : DockPanel
 
     private void Drag(DragEvent e)
     {
-        if (_panning) _center += new Float2(-e.Delta.X, e.Delta.Y) / _zoom;
-        else
+        if (_pan == PanMode.Hand) PanBoard(e.Delta);
+        else if (_gesture.Active)
         {
             var (x, y) = Cell(e.RelativePosition);
             _gesture.Drag(x, y);
@@ -313,11 +352,12 @@ public sealed partial class TerrainPainter : DockPanel
 
     private void EndDrag(DragEvent e)
     {
+        if (_pan == PanMode.Hand) { _pan = PanMode.None; return; }
+        if (!_gesture.Active) return;
         var p = e.RelativePosition;
         if (p.X < 0 || p.Y < 0 || p.X >= _extent.X || p.Y >= _extent.Y) { Finish(); return; }
         var (x, y) = Cell(p);
         _gesture.End(x, y);
-        _panning = false;
     }
 
     internal sealed class Stroke
@@ -369,7 +409,7 @@ public sealed partial class TerrainPainter : DockPanel
     private void DrawBoard(Canvas canvas, Rect r)
     {
         if (_map is not { IsDisposed: false } || _map.GetAtlas() is not { } texture) return;
-        bool preview = (_hover || _gesture.Active) && TileTools.Tool != TileTool.Pan;
+        bool preview = _pan == PanMode.None && (_hover || _gesture.Active) && TileTools.Tool != TileTool.Pan;
         if (preview)
         {
             var (x, y) = Cell(_pointer);

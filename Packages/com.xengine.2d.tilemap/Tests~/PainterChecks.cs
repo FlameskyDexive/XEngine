@@ -1,8 +1,14 @@
 // Compiled only by validate.py in its temporary editor assembly.
 using System;
+using XEngine.Editor.Core;
+using XEngine.Editor.GUI.SceneView;
 using XEngine.Editor.Importers;
+using XEngine.Editor.Theming;
+using XEngine.OrigamiUI;
 using XEngine.PaperUI;
+using XEngine.Quill;
 using XEngine.Runtime;
+using XEngine.Runtime.GUI;
 using XEngine.Runtime.Resources;
 using XEngine.Vector;
 using XEngine.Vector.Geometry;
@@ -137,6 +143,27 @@ public sealed class PainterChecks : MonoBehaviour
         Expect(Frame(3, 1) && TileTools.Tool == TileTool.Erase && map.GetCell(4, -1) == 0 &&
             map.GetCell(3, 0) == 0 && map.GetCell(2, 1) == 2, "reverse eraser box");
         TileTools.Choose(TileTool.BoxErase);
+        using (var view = new EditorCamera())
+        {
+            foreach (bool mode2D in new[] { false, true })
+            {
+                view.Set2DMode(mode2D, false);
+                bool Navigate() => view.ProcessInput(.016f, true, default, default, viewport.Size);
+                var initial = view.Position;
+                Frame(2, 1, hold: true);
+                input.Middle = input.MiddleDown = true;
+                input.Delta = new Float2(56, 32);
+                Expect(!Frame(2, -1, hold: true) && Navigate() && view.IsNavigating && view.Position == initial,
+                    "box erase intercepted middle press or camera jumped");
+                input.MiddleDown = false;
+                Expect(Navigate() && view.Position.X < initial.X && view.Position.Y > initial.Y, "middle pan direction");
+                input.Middle = false;
+                input.Delta = default;
+                Navigate();
+                Expect(!view.IsNavigating && Frame(2, -1) && map.GetCell(2, 1) == 2 &&
+                    TileTools.Tool == TileTool.BoxErase && TileTools.Enabled, "pan committed box or changed tool");
+            }
+        }
         Frame(2, 1, hold: true);
         Frame(2, -1, KeyCode.Escape, true);
         Expect(Frame(2, -1) && map.GetCell(2, 1) == 2, "cancel leaked selection click");
@@ -151,6 +178,7 @@ public sealed class PainterChecks : MonoBehaviour
         Frame(0, 0, KeyCode.Escape);
         Expect(!editor.SuppressesTransformGizmo && !Frame(2, 1, hold: true) && !Frame(2, 1), "Esc");
         editor.OnDeactivate();
+        CheckPanelPan(map);
 
         var settings = new SpriteImportSettings();
         Expect(TerrainPainter.Slice(128, 64, settings) == (4, 2), "default slice");
@@ -162,15 +190,78 @@ public sealed class PainterChecks : MonoBehaviour
         settings.Slices.Add(new SpriteSliceData { Rect = new SpriteRect(24, 0, 24, 24) });
         Expect(TerrainPainter.Slice(192, 432, settings) == (8, 18), "prefer imported 24 px slices over 16 px heuristic");
     }
+
+    private static void CheckPanelPan(TerrainTilemap map)
+    {
+        const int w = 740, h = 640;
+        Selection.Select(map.GameObject);
+        TileTools.Atlas(map, 0, 0, 0, 0);
+        TileTools.Choose(TileTool.Paint);
+        // The headless editor doesn't initialize the window's UI fonts.
+        if (EditorTheme.DefaultFont is null)
+        {
+            using var stream = EditorApplication.GetEmbeddedResource("Inter-Regular.ttf")!;
+            EditorTheme.DefaultFont = new XEngine.Scribe.FontFile(stream, XEngine.Scribe.FontSizeMode.Em);
+            EditorTheme.DefaultBoldFont = EditorTheme.FontMedium = EditorTheme.DefaultFont;
+            EditorTheme.SyncOrigami(0);
+        }
+        using var rt = new RenderTexture(w, h, true, [TextureImageFormat.Color4bSrgb]);
+        using var renderer = new PaperRenderer();
+        renderer.Initialize(w, h);
+        renderer.SetRenderTarget(rt.frameBuffer);
+        var paper = new Paper(renderer, w, h, new FontAtlasSettings());
+        using var theme = EditorTheme.PushOrigami();
+        using var surface = Origami.PushOffscreenSurface();
+        var panel = new TerrainPainter();
+        void Pointer(int x, int y, PaperMouseBtn button = PaperMouseBtn.Middle, bool? down = null)
+        {
+            paper.SetPointerPosition(x, y);
+            if (down.HasValue) paper.SetPointerState(button, x, y, down.Value, false);
+            paper.BeginFrame(.016f, 1f);
+            Origami.BeginFrame(paper, .016f);
+            panel.OnGUI(paper, w, h);
+            Origami.EndFrame(paper);
+            paper.EndFrame();
+        }
+
+        try
+        {
+            int before = map.CellCount;
+            Pointer(22, 126);
+            Pointer(386, 442, down: true); // Move to the board and press in the same frame.
+            Pointer(420, 146); // Crossing the atlas must not scroll it.
+            Pointer(450, 410);
+            Pointer(450, 410, PaperMouseBtn.Left, true);
+            Pointer(450, 410, down: false);
+            Pointer(450, 410, PaperMouseBtn.Left, false);
+            Expect(map.CellCount == before && TileTools.Tool == TileTool.Paint &&
+                ReferenceEquals(Selection.ActiveObject, map.GameObject), "panel pan leaked a click");
+            Pointer(110, 200, down: true);
+            Pointer(110, 141); // 59 px, or just under 1.5 atlas rows.
+            Pointer(110, 141, down: false);
+            Pointer(22, 130, PaperMouseBtn.Left, true);
+            Pointer(22, 130, PaperMouseBtn.Left, false);
+            Expect(TileTools.Value == ~16, "wrong tile after fractional palette pan");
+            Pointer(450, 410, PaperMouseBtn.Left, true);
+            Pointer(450, 410, PaperMouseBtn.Left, false);
+            Expect(map.GetCell(0, 0) == ~16 && map.CellCount == before + 1, "paint missed panned board cell");
+        }
+        finally
+        {
+            panel.OnClosed();
+            paper.Canvas.Dispose();
+        }
+    }
 }
 
 internal class BrushInput : IInputHandler
 {
     internal KeyCode? Key;
-    internal bool Down, Held, Up;
+    internal bool Down, Held, Up, MiddleDown, Middle;
+    internal Float2 Delta;
     public string Clipboard { get => ""; set { } }
     public bool IsAnyKeyDown => false;
-    public Float2 MouseDelta => Float2.Zero;
+    public Float2 MouseDelta => Delta;
     public Int2 MousePosition { get => Int2.Zero; set { } }
     public float MouseWheelDelta => 0f;
     public Int2 PrevMousePosition => Int2.Zero;
@@ -183,8 +274,8 @@ internal class BrushInput : IInputHandler
     public bool GetKey(KeyCode key) => Key == key;
     public bool GetKeyDown(KeyCode key) => Key == key;
     public bool GetKeyUp(KeyCode key) => false;
-    public bool GetMouseButton(int button) => button == 0 && Held;
-    public bool GetMouseButtonDown(int button) => button == 0 && Down;
+    public bool GetMouseButton(int button) => button == 2 ? Middle : button == 0 && Held;
+    public bool GetMouseButtonDown(int button) => button == 2 ? MiddleDown : button == 0 && Down;
     public bool GetMouseButtonUp(int button) => button == 0 && Up;
     public void SetCursorVisible(bool visible, int miceIndex = 0) { }
     public void SetCursorShape(PaperCursor shape, int miceIndex = 0) { }

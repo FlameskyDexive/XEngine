@@ -1120,6 +1120,9 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                     if (_skipNextClick) { _skipNextClick = false; return; }
                     if (_editorCamera != null && _editorCamera.ConsumeSuppressViewportClick()) return;
                     if (_handToolActive || Input.IsAltPressed || sceneEditorConsumedInput) return;
+                    // A left release during middle-button navigation is not a selection click.
+                    // Scene editors are bypassed while the camera owns the pointer.
+                    if (Input.GetMouseButton(2) || Input.GetMouseButtonUp(2)) return;
                     if (_transformGizmo != null && _gizmoActive && _transformGizmo.IsOver) return;
                     if (_viewManipulator != null && _viewManipulator.IsOver) return;
 
@@ -1315,6 +1318,13 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         // or the pointer drags outside the viewport bounds — but never react to GameView's global CursorLocked.
         if (_editorCamera != null && (_editorCamera.IsLookLocked || _editorCamera.IsNavigating))
             return true;
+        // Paper's hover ID is from the previous frame. A press crossing the viewport
+        // boundary belongs to the surface under the current pointer, not both panels.
+        if (Input.GetMouseButtonDown(2) && _viewportElementId != 0)
+        {
+            bool inside = _viewportAbsoluteRect.Contains(paper.PointerPos);
+            if (!inside || !_viewportAbsoluteRect.Contains(paper.PreviousPointerPos)) return inside;
+        }
         if (_viewportElementId != 0 && paper.HoveredElementId == _viewportElementId)
             return true;
         if (paper.HoveredElementId != 0) return false;

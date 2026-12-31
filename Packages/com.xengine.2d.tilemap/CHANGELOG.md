@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Middle-drag to pan the Scene, Tile Painter board or palette without switching brushes. Panning cancels pending rectangles.
 - Added Box Erase, palette-sized erasers and Shift-drag erasing. Keep the target layer selected when a stroke ends or is cancelled.
 - Added Undo and Redo to Tile Painter with shared editor history, separate atlas edits, named strokes, and a macOS Shift+Cmd+Z shortcut over painting surfaces.
 - Empty layers now show a texture picker and a large drop target. Reapply detected slices to a single-tile atlas with one click.

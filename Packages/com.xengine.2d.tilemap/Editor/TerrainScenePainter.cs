@@ -76,6 +76,13 @@ public sealed class TerrainScenePainter : ISceneViewEditor
         Float2 mousePos, bool viewportHovered)
     {
         _visible = false;
+        // SceneView only starts camera navigation if it receives the button-down frame.
+        // Finish a freehand stroke or discard an unfinished box before handing it over.
+        if (Input.GetMouseButton(2))
+        {
+            _gesture.Finish();
+            return false;
+        }
         // SceneView dispatches Click and marquee selection from Paper after this callback.
         // Claim the release even if the gesture was cancelled or runtime input missed the press.
         var paper = Origami.ActivePaper;
@@ -93,7 +100,7 @@ public sealed class TerrainScenePainter : ISceneViewEditor
         bool editing = SuppressesTransformGizmo;
         bool consumed = captured || (editing && (pressed || held || released));
         if (!editing || _map is not { IsDisposed: false } || !viewportHovered ||
-            Input.IsAltPressed || Input.GetMouseButton(1) || Input.GetMouseButton(2) ||
+            Input.IsAltPressed || Input.GetMouseButton(1) ||
             DragDrop.IsDragging || DragDrop.IsDropFrame || Modal.IsOpen || viewport.Size.Y <= 0 ||
             !TryCell(_map, mouseRay, out int x, out int y))
         {

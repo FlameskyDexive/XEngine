@@ -23,7 +23,9 @@ public sealed partial class TerrainPainter
 {
     private static readonly int[] Sizes = [32, 16, 24, 48, 64, 8, 12, 20, 40, 128];
     private bool _atlas, _selecting, _expanded;
-    private int _firstCol, _firstRow, _perRow, _visibleRows, _thumb, _stride;
+    private int _perRow, _thumb, _stride;
+    // Fractional cells keep the atlas under the pointer, even on sub-tile drags.
+    private Float2 _paletteScroll, _palettePage;
     private (int x, int y) _from, _to;
 
     private Texture2D? _checkedTexture;
@@ -94,8 +96,8 @@ public sealed partial class TerrainPainter
         if (_expanded) size = Math.Min(size, (int)(height - 8) / map.AtlasRows);
         _thumb = _atlas ? Math.Clamp(size, _expanded ? 14 : 22, 40) : 42;
         _stride = _atlas ? _thumb : 118;
-        _perRow = Math.Max(1, (int)(width - 12) / _stride);
-        _visibleRows = Math.Max(1, (int)(height - 8) / _thumb);
+        _palettePage = new Float2((width - 12) / _stride, (height - 8) / _thumb);
+        _perRow = Math.Max(1, (int)_palettePage.X);
         ClampScroll(map);
         using (paper.Row("tile_source").Width(width).Height(31).ChildLeft(7).RowBetween(5).Enter())
         {
@@ -124,13 +126,16 @@ public sealed partial class TerrainPainter
             }
         }
         paper.Box("tile_palette").Size(width, height).Clip().BackgroundColor(EditorTheme.Toolbar)
-            .Tooltip(_atlas ? "Drag to select tiles. Wheel scrolls rows, Shift + wheel scrolls columns."
+            .Cursor(_pan == PanMode.Palette ? PaperCursor.Grabbing : PaperCursor.Default)
+            .Tooltip(_atlas ? Ui("左键拖选图块，中键平移，滚轮上下滚动，Shift + 滚轮左右滚动",
+                "Drag to select tiles. Middle-drag to pan. Wheel scrolls rows, Shift + wheel scrolls columns.")
                 : "Choose a terrain or drop a texture here.")
             .OnClick(PaletteClick).OnDragStart(PaletteStart).OnDragging(PaletteDrag)
             .OnDragEnd(PaletteEnd).OnScroll(ScrollPalette)
-            .OnPostLayout((handle, _) =>
+            .OnPostLayout((handle, rect) =>
             {
                 _paletteId = handle.Data.ID;
+                BeginMiddlePan(paper, rect, PanMode.Palette);
                 paper.Draw(ref handle, DrawPalette);
             });
     }
@@ -156,50 +161,49 @@ public sealed partial class TerrainPainter
     private void ShowTerrains() => Source(false);
     private void ShowAtlas() => Source(true);
     private void OpenSizes() => ContextMenu.ShowAtPointer(SizesMenu);
-    private void Expand() { _expanded = !_expanded; _firstCol = _firstRow = 0; }
+    private void Expand() { _expanded = !_expanded; _paletteScroll = default; }
 
     private void Source(bool atlas)
     {
         _atlas = atlas;
         _expanded = false;
-        _firstCol = _firstRow = 0;
+        _paletteScroll = default;
         _selecting = false;
     }
 
     private void ClampScroll(TerrainTilemap map)
     {
         int rows = _atlas ? map.AtlasRows : (map.Brushes.Count + _perRow - 1) / _perRow;
-        _firstCol = Math.Clamp(_firstCol, 0, _atlas ? Math.Max(0, map.AtlasColumns - _perRow) : 0);
-        _firstRow = Math.Clamp(_firstRow, 0, Math.Max(0, rows - _visibleRows));
+        _paletteScroll.X = Math.Clamp(_paletteScroll.X, 0, _atlas ? Math.Max(0, map.AtlasColumns - _palettePage.X) : 0);
+        _paletteScroll.Y = Math.Clamp(_paletteScroll.Y, 0, Math.Max(0, rows - _palettePage.Y));
     }
 
     private void ScrollPalette(ScrollEvent e)
     {
-        if (_map is null) return;
+        if (_map is null || _pan != PanMode.None) return;
         int delta = e.Delta > 0 ? -1 : 1;
-        if (_atlas && Input.IsShiftPressed) _firstCol += delta;
-        else _firstRow += delta;
+        if (_atlas && Input.IsShiftPressed) _paletteScroll.X += delta;
+        else _paletteScroll.Y += delta;
         ClampScroll(_map);
         e.StopPropagation();
     }
 
-    private (int x, int y) At(Float2 p) => (_firstCol + Math.Max(0, ((int)p.X - 6) / _stride),
-        _firstRow + Math.Max(0, ((int)p.Y - 4) / _thumb));
+    private (int x, int y) At(Float2 p) => (Math.Max(0, (int)(_paletteScroll.X + (p.X - 6) / _stride)),
+        Math.Max(0, (int)(_paletteScroll.Y + (p.Y - 4) / _thumb)));
 
     private void PaletteClick(ClickEvent e)
     {
-        if (_map is not { IsDisposed: false } || e.Button != PaperMouseBtn.Left) return;
+        if (_pan != PanMode.None || _map is not { IsDisposed: false } || e.Button != PaperMouseBtn.Left) return;
         var (x, y) = At(e.RelativePosition);
-        if (x - _firstCol >= _perRow || y - _firstRow >= _visibleRows) return;
+        if (_atlas ? x >= _map.AtlasColumns || y >= _map.AtlasRows : x >= _perRow || y * _perRow + x >= _map.Brushes.Count) return;
         Activate(_map);
         if (_atlas) TileTools.Atlas(_map, x, y, x, y, fromPalette: true);
-        else if (x < _perRow && y * _perRow + x < _map.Brushes.Count)
-            TileTools.Terrain(_map.Brushes[y * _perRow + x]?.Id ?? 0);
+        else TileTools.Terrain(_map.Brushes[y * _perRow + x]?.Id ?? 0);
     }
 
     private void PaletteStart(DragEvent e)
     {
-        if (!_atlas || _map is not { IsDisposed: false }) return;
+        if (_pan != PanMode.None || !_atlas || _map is not { IsDisposed: false }) return;
         _from = At(e.RelativePosition - e.TotalDelta);
         _selecting = _from.x < _map.AtlasColumns && _from.y < _map.AtlasRows;
         PaletteDrag(e);
@@ -227,15 +231,17 @@ public sealed partial class TerrainPainter
         int startY = _selecting ? Math.Min(_from.y, _to.y) : TileTools.Top;
         int endX = _selecting ? Math.Max(_from.x, _to.x) : startX + TileTools.Width - 1;
         int endY = _selecting ? Math.Max(_from.y, _to.y) : startY + TileTools.Height - 1;
-        int cols = _atlas ? Math.Min(map.AtlasColumns - _firstCol, _perRow) : _perRow;
-        int rows = _atlas ? Math.Min(map.AtlasRows - _firstRow, _visibleRows) : 1;
-        for (int dy = 0; dy < rows; dy++)
-            for (int dx = 0; dx < cols; dx++)
+        var (left, top) = At(default);
+        var (right, bottom) = At(r.Size);
+        right = Math.Min(right, (_atlas ? map.AtlasColumns : _perRow) - 1);
+        bottom = Math.Min(bottom, _atlas ? map.AtlasRows - 1 : (map.Brushes.Count - 1) / _perRow);
+        for (int row = top; row <= bottom; row++)
+            for (int col = left; col <= right; col++)
             {
-                int col = _firstCol + dx, row = _firstRow + dy;
                 int i = row * (_atlas ? map.AtlasColumns : _perRow) + col;
                 if (!_atlas && i >= map.Brushes.Count) return;
-                float x = r.Min.X + 6 + dx * _stride, y = r.Min.Y + 4 + dy * _thumb;
+                float x = r.Min.X + 6 + (col - _paletteScroll.X) * _stride;
+                float y = r.Min.Y + 4 + (row - _paletteScroll.Y) * _thumb;
                 bool selected = _atlas ? startX >= 0 && col >= startX && col <= endX && row >= startY && row <= endY
                     : map.Brushes[i]?.Id == TileTools.Value && TileTools.Width * TileTools.Height == 1;
                 if (!_atlas)
