@@ -123,7 +123,7 @@ public class VirtualGeometryRenderer : MonoBehaviour
     /// <summary>Bind immutable, shared runtime data, or pass null to restore the imported mesh.</summary>
     public void SetRuntimeData(VirtualGeometryData? data)
     {
-        if (data != null && (data.Levels.Length == 0 || data.Clusters.Length == 0 || data.Indices.Length < 3))
+        if (data != null && !data.HasRenderableHierarchy)
             throw new ArgumentException("A baked triangle hierarchy is required.", nameof(data));
         if (ReferenceEquals(data, _runtimeData)) return;
         ReleaseGpuResources();
@@ -174,7 +174,7 @@ public class VirtualGeometryRenderer : MonoBehaviour
     {
         if (_runtimeData != null)
         {
-            if (_runtimeData.IsDisposed)
+            if (!_runtimeData.HasRenderableHierarchy)
             {
                 ReleaseGpuResources();
                 _runtimeData = null;
@@ -194,7 +194,7 @@ public class VirtualGeometryRenderer : MonoBehaviour
                 _data = baked;
                 _meshGuid = Guid.Empty;
             }
-            return _data is { IsDisposed: false, Levels.Length: > 0, Clusters.Length: > 0 };
+            return _data is { HasRenderableHierarchy: true };
         }
 
         var mesh = Mesh.Res;
@@ -209,12 +209,11 @@ public class VirtualGeometryRenderer : MonoBehaviour
             _data = null;
         }
 
-        if (_data == null)
-        {
-            _data = _dataRef.Res;
-            if (_data == null) return false;
-        }
-        return true;
+        // Legacy mesh references can keep the same GUID across a reimport.
+        // Drop stale GPU bindings as soon as the old feature is retired.
+        if (_data is { IsDisposed: true }) ReleaseGpuResources();
+        _data ??= _dataRef.Res;
+        return _data is { HasRenderableHierarchy: true };
     }
 
     internal bool EnsureGpuResources()
@@ -309,6 +308,7 @@ public class VirtualGeometryRenderer : MonoBehaviour
         _data = null;
         _staging = [];
         _ranges = [];
+        LastVisibleClusters = LastVisibleTriangles = 0;
         _hasSelection = false;
         if (_scratchIndex != null)
         {
@@ -335,6 +335,7 @@ public class VirtualGeometryRenderer : MonoBehaviour
 
     /// <summary>True when this renderer draws through the compute cull this frame.</summary>
     internal bool GpuCullingActive => _gpuCullReady;
+    internal bool HasCpuSelection => _hasSelection && !_gpuCullReady;
 
     internal GraphicsBuffer? GpuOutIndices => _gpuOutIndices;
     internal GraphicsBuffer? GpuCounters => _gpuCounters;

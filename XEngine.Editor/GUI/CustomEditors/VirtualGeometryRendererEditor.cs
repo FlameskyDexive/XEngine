@@ -33,33 +33,43 @@ public class VirtualGeometryRendererEditor : CustomEditor
         Origami.Separator(paper, $"{id}_vg_sep").Show();
         Origami.Header(paper, $"{id}_vg_header", "Virtual Geometry").Underline().Show();
 
-        if (data == null)
+        if (data == null || !data.HasRenderableHierarchy)
         {
             Origami.Label(paper, $"{id}_vg_missing",
                 "No baked virtual geometry data. Enable Virtual Geometry in the mesh import settings and reimport.").Show();
             return;
         }
 
-        long totalClusters = data.Clusters.LongLength;
+        var levels = data.Levels;
         long totalTris = 0;
-        for (int l = 0; l < data.Levels.Length; l++)
-            totalTris += data.Levels[l].TriangleCount;
+        for (int l = 0; l < levels.Length; l++)
+            totalTris += levels[l].TriangleCount;
 
-        EditorGUI.Row(paper, $"{id}_vg_source", "Source", () =>
-            Origami.Label(paper, $"{id}_vg_source_v",
-                $"{data.SourceTriangleCount:N0} tris / {data.SourceVertexCount:N0} verts").Show());
-        EditorGUI.Row(paper, $"{id}_vg_levels", "LOD levels", () =>
-            Origami.Label(paper, $"{id}_vg_levels_v", $"{data.Levels.Length}").Show());
-        EditorGUI.Row(paper, $"{id}_vg_clusters", "Clusters (all levels)", () =>
-            Origami.Label(paper, $"{id}_vg_clusters_v",
-                $"{totalClusters:N0} ({data.Levels[0].ClusterCount:N0} at level 0)").Show());
-        EditorGUI.Row(paper, $"{id}_vg_tris", "Baked triangles (all levels)", () =>
-            Origami.Label(paper, $"{id}_vg_tris_v", $"{totalTris:N0}").Show());
-        EditorGUI.Row(paper, $"{id}_vg_sel", "Last selection", () =>
-            Origami.Label(paper, $"{id}_vg_sel_v",
-                $"{renderer.LastVisibleClusters:N0} clusters / {renderer.LastVisibleTriangles:N0} tris").Show());
-        EditorGUI.Row(paper, $"{id}_vg_gpu", "Cull path", () =>
-            Origami.Label(paper, $"{id}_vg_gpu_v",
-                renderer.GpuCullingActive ? "GPU compute" : "CPU selector").Show());
+        // Capture values here. A reimport can retire the feature data before
+        // the next layout. GPU counts stay on device and are never CPU stats.
+        string source = $"{data.SourceTriangleCount:N0} tris / {data.SourceVertexCount:N0} verts";
+        string tree = $"{levels.Length} depths / {data.Groups.Length:N0} groups";
+        string clusters = $"{data.Clusters.Length:N0} total / {levels[0].ClusterCount:N0} finest";
+        string policy = renderer.PixelError > 0 && float.IsFinite(renderer.PixelError) ? "Override" : "Auto";
+        string error = $"{policy} · {renderer.ThresholdFor(null):0.###} px";
+        string path = renderer.GpuCullingActive ? "GPU compute" :
+            renderer.HasCpuSelection ? "CPU selector" : "Awaiting a view";
+        string selection = renderer.GpuCullingActive ? "Indirect draw on GPU" :
+            renderer.HasCpuSelection ? $"{renderer.LastVisibleClusters:N0} clusters / {renderer.LastVisibleTriangles:N0} tris" : "Pending";
+
+        Row("error", "Screen error", error);
+        Row("source", "Source", source);
+        Row("levels", "Cluster hierarchy", tree);
+        Row("clusters", "Clusters", clusters);
+        Row("tris", "Baked triangles", totalTris.ToString("N0"));
+        Row("pages", "Detail pages", data.DetailPageCount == 0 ? "In memory" : data.DetailPageCount.ToString("N0"));
+        Row("gpu", "Cull path", path);
+        Row("sel", "Last selection", selection);
+
+        void Row(string key, string label, string value)
+        {
+            EditorGUI.Row(paper, $"{id}_vg_{key}", label, () =>
+                Origami.Label(paper, $"{id}_vg_{key}_v", value).Show());
+        }
     }
 }

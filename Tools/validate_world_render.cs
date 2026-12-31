@@ -98,7 +98,27 @@ var renderer = go.AddComponent<VirtualGeometryRenderer>();
 scene.Add(go);
 renderer.SetRuntimeMesh(mesh);
 using var data = renderer.Data!;
-Check(data.Levels.Length > 1, "Expected a simplified hierarchy.");
+Check(data.HasRenderableHierarchy && data.Levels.Length > 1, "Expected a simplified hierarchy.");
+// During reimport the inspector can outlive the previous mesh feature.
+// An empty or retired hierarchy must not be probed for its first cluster.
+using (var temp = new GameObject("Reimported model"))
+{
+    var test = temp.AddComponent<VirtualGeometryRenderer>();
+    using var empty = new VirtualGeometryData();
+    Check(!empty.HasRenderableHierarchy, "An empty feature reported renderable clusters.");
+    bool rejected = false;
+    try { test.SetRuntimeData(empty); }
+    catch (ArgumentException) { rejected = true; }
+    Check(rejected, "Accepted an empty hierarchy.");
+    var retired = VirtualGeometryBaker.Generate(mesh, VirtualGeometryBakeOptions.Default);
+    test.SetRuntimeData(retired);
+    Check(test.ResolveData(), "Could not bind the initial hierarchy.");
+    retired.Dispose();
+    Check(!retired.HasRenderableHierarchy && !test.ResolveData() && test.Data == null &&
+        !test.HasCpuSelection, "Reimport kept a retired hierarchy or selection.");
+    test.SetRuntimeData(data);
+    Check(test.ResolveData() && ReferenceEquals(test.Data, data), "Replacement feature failed to bind.");
+}
 var proxy = data.RayProxy(0)!;
 Check(proxy.Indices.Length > 0 && proxy.Indices.Length < mesh.Indices.Length, "Expected a reduced proxy.");
 Check(ReferenceEquals(proxy, data.RayProxy(0)), "A stable BLAS key requires reusing the same proxy.");

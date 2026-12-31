@@ -120,6 +120,11 @@ public sealed class VirtualGeometryData : EngineObject, IMeshFeature
 
     public VirtualGeometryData() { }
 
+    // A reimport can temporarily expose an empty or retired mesh feature.
+    // Streamed hierarchies keep at least their permanent roots in the asset.
+    internal bool HasRenderableHierarchy => !IsDisposed && _levels.Length != 0 &&
+        _clusters.Length != 0 && _indices.Length >= 3;
+
     internal int RayProxyLevel(int subMesh, out int indexCount, out int vertexCount)
     {
         const int targetTriangles = 512;
