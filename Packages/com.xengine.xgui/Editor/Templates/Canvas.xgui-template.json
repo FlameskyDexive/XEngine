@@ -2,10 +2,10 @@
   "root": {
     "id": "canvas",
     "name": "Canvas",
-    "rect": { "size": [800, 450] },
+    "rect": { "size": [1920, 1080] },
     "components": [
       { "type": "GameCanvas" },
-      { "type": "CanvasScaler", "properties": { "UIScaleMode": "ScaleWithScreenSize", "ReferenceResolution": [1280, 720] } }
+      { "type": "CanvasScaler", "properties": { "UIScaleMode": "ScaleWithScreenSize", "ReferenceResolution": [1920, 1080] } }
     ]
   }
 }

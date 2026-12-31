@@ -89,7 +89,6 @@ public partial class EditorApplication : Game
     private bool _launcherWasOpen = true;
     private bool _launcherSettingsDeepLinkDone;
     private bool _persistWindowPlacement = true;
-    private Int2 _lastLiveMouse;
     private bool _pendingProjectInitialization;
     private IDisposable? _origamiScope;
     private readonly EditorFrameScheduler _frameScheduler = new();
@@ -581,11 +580,15 @@ public partial class EditorApplication : Game
         PaperInstance.DisplayFramebufferScale = new Float2(cs * us, cs * us);
     }
 
+    // Keep the sample that UpdatePaperInput actually consumed. LateUpdate can poll
+    // a newer position before ShouldRenderFrame runs, including the end of a drag.
+    private Int2? _paperPointer;
+
     protected override Float2 GetPaperMousePosition()
     {
         // Match the logical button frame: a coalesced press/move may already have a
         // newer native position, but Paper must first hit-test the press origin.
-        Int2 p = Input.MousePosition;
+        Int2 p = _paperPointer.GetValueOrDefault();
         float scale = WindowToPaperScale();
         return new Float2(p.X * scale, p.Y * scale);
     }
@@ -599,20 +602,13 @@ public partial class EditorApplication : Game
         return 1f / ComputeDetachedWindowScale(Window.ContentScale, fbToWindow, EditorTheme.UserScale);
     }
 
-    private static Float2 ReadLiveMouse()
+    protected override bool ShouldRoutePointerInput()
     {
-        var mice = Window.InternalInput?.Mice;
-        if (mice is { Count: > 0 })
-        {
-            var pos = mice[0].Position;
-            return new Float2(pos.X, pos.Y);
-        }
-        return new Float2(Input.MousePosition.X, Input.MousePosition.Y);
+        _paperPointer = ShouldRoutePointerToMain() ? Input.MousePosition : null;
+        return _paperPointer.HasValue;
     }
 
-    private bool _lastPointerRouted = true;
-
-    protected override bool ShouldRoutePointerInput()
+    private bool ShouldRoutePointerToMain()
     {
         bool pointerOverSecondary = _nativeSurfaceManager?.IsPointerOverSecondaryWindow ?? false;
         // Synthetic/replay input bypasses the physical OS WindowFromPoint check.
@@ -4014,7 +4010,7 @@ public partial class EditorApplication : Game
         if (PaperInstance is { } paper && OrigamiUI.TooltipSystem.TryRequestFrame(paper))
             _frameScheduler.Invalidate(EditorSurfaceDirtyReason.Tooltip);
 
-        // On-demand rendering disabled (default): classic blanket render — every frame presents,
+        // With on-demand rendering disabled, every frame presents,
         // so live content changes (Inspector transform edits, tooling writes) show immediately.
         if (!EditorSettings.Instance.OnDemandRendering)
         {
@@ -4086,8 +4082,6 @@ public partial class EditorApplication : Game
             if (_introClosing || _introTime < IntroDuration || Toasts.HasActiveToasts)
                 _frameScheduler.RegisterAnimation(liveNow + 0.1);
 
-            _lastLiveMouse = new Int2((int)ReadLiveMouse().X, (int)ReadLiveMouse().Y);
-
             if (menuOpen)
             {
                 SetIdleTickRate(busy: true);
@@ -4111,8 +4105,6 @@ public partial class EditorApplication : Game
         bool render = _frameScheduler.ShouldRender(now);
         _mainFrameAllowsTooltipContentFollowUp = render
             && EditorFrameScheduler.HasExternalInvalidation(_frameScheduler.LastRenderReasons);
-        if (render)
-            _lastLiveMouse = new Int2((int)ReadLiveMouse().X, (int)ReadLiveMouse().Y);
         SetIdleTickRate(busy: render);
         return render;
     }
@@ -4148,27 +4140,14 @@ public partial class EditorApplication : Game
             _frameScheduler.RegisterUiFollowUpAnimation(
                 Time.UnscaledTotalTime + EditorUiRenderGate.PaperClickFollowUpSeconds);
 
-        if (Input.InputString.Length != 0 || Input.MouseWheelDelta != 0f)
+        if (Input.InputString.Length != 0 || (_paperPointer.HasValue && Input.MouseWheelDelta != 0f))
             InvalidateSurface(EditorSurfaceDirtyReason.Input);
 
-        bool pointerRouted = ShouldRoutePointerInput();
-        bool pointerRouteChanged = _lastPointerRouted != pointerRouted;
-        _lastPointerRouted = pointerRouted;
-
-        Float2 live = ReadLiveMouse();
-        var livei = new Int2((int)live.X, (int)live.Y);
-        bool mouseMoved = livei != _lastLiveMouse;
-        if (pointerRouteChanged || (pointerRouted && mouseMoved))
-            InvalidateSurface(EditorSurfaceDirtyReason.Input);
-
-        bool interactive = mouseMoved || Input.CursorLocked || Input.AnyKey
-            || Input.GetMouseButton(0)
-            || Input.GetMouseButton(1)
-            || Input.GetMouseButton(2);
-        if (interactive)
-            _frameScheduler.RequestInteractiveFrame();
-        else
-            _frameScheduler.ReleaseInteractiveFrame();
+        // Stay responsive to fresh motion, then repaint when Paper consumes it next tick.
+        bool interacting = Input.CursorLocked || Input.AnyKey
+            || (_paperPointer is { } point && (point != Input.MousePosition
+                || Input.GetMouseButton(0) || Input.GetMouseButton(1) || Input.GetMouseButton(2)));
+        _frameScheduler.UpdatePointer(_paperPointer, interacting);
     }
 
     private void OnEditorSurfaceFocusChanged(bool focused)
@@ -4217,11 +4196,15 @@ public partial class EditorApplication : Game
         InvalidateSurface(EditorSurfaceDirtyReason.Input);
     }
 
-    private void OnEditorMouseChanged(MouseButton button, float x, float y, bool held, bool moved)
+    internal void OnEditorMouseChanged(MouseButton button, float x, float y, bool held, bool moved)
     {
+        // Raw motion can continue outside the window. UpdateInteractiveScheduling
+        // handles it after checking which surface owns the pointer.
+        if (moved) return;
+
         // A physical press takes control back even if the playtest client never
         // sends a release. Merely moving over the editor leaves automation running.
-        if (held && !moved && Application.IsPlaying) InputInjector.Reset();
+        if (held && Application.IsPlaying) InputInjector.Reset();
         InvalidateSurface(EditorSurfaceDirtyReason.Input);
     }
 
