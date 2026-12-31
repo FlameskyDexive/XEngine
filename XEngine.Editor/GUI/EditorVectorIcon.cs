@@ -88,11 +88,12 @@ public sealed class EditorVectorIcon : IStableOrigamiIcon
     {
         if (string.IsNullOrEmpty(name)) return null;
 
-        // Raster candidates take precedence for migrated icon keys. Keeping the
-        // vector fallback lets the editor migrate in small, tested batches.
-        var raster = EditorRasterIcon.TryLoad(name);
-        if (raster != null) return raster;
+        return EditorRasterIcon.TryLoad(name) ?? (IOrigamiIcon?)TryLoadVector(name, accent);
+    }
 
+    /// <summary>Read the fallback geometry independently of the primary artwork.</summary>
+    internal static EditorVectorIcon? TryLoadVector(string name, Color accent)
+    {
         var key = (name, accent);
         if (Cache.TryGetValue(key, out var cached)) return cached;
 

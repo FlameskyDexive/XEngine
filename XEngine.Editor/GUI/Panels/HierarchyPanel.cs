@@ -29,7 +29,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
     static void Open() => EditorApplication.Instance?.OpenPanel(typeof(HierarchyPanel));
 
     public override string Title => Loc.Get("panel.hierarchy");
-    public override string Icon => EditorIcons.Sitemap;
+    public override string Icon => EditorIconBindings.PanelHierarchy;
 
     // The drag-hover targets are scene GameObjects; drop them before a hot-reload unload so they
     // don't pin the script AssemblyLoadContext. (Normally null outside an active drag.)

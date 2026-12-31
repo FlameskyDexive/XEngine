@@ -88,7 +88,7 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
     private static void Open() => EditorApplication.Instance?.OpenPanel(typeof(PackageManagerPanel));
 
     public override string Title => "Package Manager";
-    public override string Icon => EditorIcons.BoxOpen;
+    public override string Icon => EditorIconBindings.PackageManager;
     public override float HeaderWidth => 34f;
 
     public override void OnHeaderContent(Paper paper, float width, float height)

@@ -64,17 +64,16 @@ Drawn in code, no image files (listed for provenance):
     `XEngine.Runtime/Assets/Defaults/icon_particlesystem.png`,
     `XEngine.Runtime/Assets/Defaults/icon_decal.png`.
 
-## PNG pilot candidates — IP-A4
+## Editor icon set
 
-- `png/icon-manifest.json` — shipping manifest for the pilot raster catalog. It records logical keys,
-  semantic intent, size variants and the provider/model verification field.
-- `XEngine.Editor/Resources/Icons/png/Chrome/` — XEngine-owned flat geometric PNG candidates for DrawDebug, DrawUnlit, Grid,
-  HandleLocal, MoveTool and ScaleTool, including the 16/20/24/32px derivatives.
-- `XEngine.Editor/Resources/Icons/png/Types/` — XEngine-owned flat geometric PNG candidates for Animation, AnimatorController,
-  FolderEmpty, PhysicMaterial, PhysicMaterial2D and PrefabModel, including the 16/20/24/32px derivatives.
-
-The PNG candidates were generated from the XEngine reference proxy atlas and then cleaned by
-`Tools/IconPipeline/clean_generated_atlas.py`. The proxy atlas contains only original XEngine
-geometric abstractions. No pixels, screenshots or files from another editor installation are
-included. The model request is recorded, while the actual provider/model remains unverified until
-the generation backend reports it explicitly.
+- Author and license for this set are XEngine and MIT, respectively. All shapes were drawn
+  for the editor on a 24-unit vector grid. The X symbol uses the existing project mark.
+- `XEngine.Editor/Resources/Icons/png/Chrome/` contains white alpha masks colored by the
+  active theme. `XEngine.Editor/Resources/Icons/png/Types/` contains full-color artwork.
+  Each key has a transparent 256 px master and 16, 20, 24 and 32 px renders. The catalog
+  in `png/icon-manifest.json` records the file, semantic name and master checksum.
+- `XEngine.Editor/Resources/Icons/XEngineSymbols.ttf` is an original private-use font
+  compiled from the same drawing contours for tabs and inline labels. No other font's
+  outlines are embedded in this face. Other symbol fonts retain their existing licenses.
+- The five scene gizmo images listed above use the corresponding original component drawings.
+  The role-based SVG files remain available for vector fallback.

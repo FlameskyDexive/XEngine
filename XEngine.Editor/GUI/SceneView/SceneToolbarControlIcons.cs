@@ -8,7 +8,7 @@ namespace XEngine.Editor.GUI.SceneView;
 
 internal enum SceneToolbarControl { TwoD, Audio, Effects, Grid, Snap, Increment, Angle, Scale }
 
-/// <summary>Original monochrome vector toolbar-toggle glyphs (Resources/Icons/svg/Chrome),
+/// <summary>Monochrome toolbar controls,
 /// cached per state; the caller tints — active toggles use the theme colour.</summary>
 internal static class SceneToolbarControlIcons
 {
@@ -16,7 +16,17 @@ internal static class SceneToolbarControlIcons
     private static readonly IOrigamiIcon?[] LightingIcons = new IOrigamiIcon?[2];
 
     internal static string ResourceName(SceneToolbarControl control, bool active, float dpi)
-        => "Chrome." + control + (active ? "Active" : "");
+        => control switch
+        {
+            SceneToolbarControl.TwoD => "Chrome.TwoD",
+            SceneToolbarControl.Audio => active ? "Chrome.AudioOn" : "Chrome.AudioOff",
+            SceneToolbarControl.Effects => "Chrome.Effects",
+            SceneToolbarControl.Grid => "Chrome.Grid",
+            SceneToolbarControl.Snap => "Chrome.Snap",
+            SceneToolbarControl.Increment => "Chrome.Increment",
+            SceneToolbarControl.Angle => "Chrome.Angle",
+            _ => "Chrome.Scale",
+        };
 
     internal static IOrigamiIcon Get(SceneToolbarControl control, bool active, float dpi)
     {
@@ -26,18 +36,7 @@ internal static class SceneToolbarControlIcons
 
     private static IOrigamiIcon Create(SceneToolbarControl control, bool active)
     {
-        string name = control switch
-        {
-            SceneToolbarControl.TwoD => "TwoD",
-            SceneToolbarControl.Audio => active ? "AudioOn" : "AudioOff",
-            SceneToolbarControl.Effects => "Effects",
-            SceneToolbarControl.Grid => "Grid",
-            SceneToolbarControl.Snap => "Snap",
-            SceneToolbarControl.Increment => "Increment",
-            SceneToolbarControl.Angle => "Angle",
-            _ => "Scale",
-        };
-        return EditorVectorIcon.TryLoad("Chrome." + name, EditorTheme.Ink400)
+        return EditorVectorIcon.TryLoad(ResourceName(control, active, 1f), EditorTheme.Ink400)
             ?? SceneViewIcons.Glyph(control switch {
                 SceneToolbarControl.Audio => active ? EditorIcons.VolumeHigh : EditorIcons.VolumeXmark,
                 SceneToolbarControl.Grid => EditorIcons.BorderAll,

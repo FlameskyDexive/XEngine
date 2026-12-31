@@ -34,12 +34,12 @@ internal static class EditorConsoleIcons
         "L10.4 4.35 L11.65 5.6 L9.25 8 L11.65 10.4 Z";
     private const string ErrorFace = "M4.2 1.85 Q4.7 1.6 5.25 1.6 H10.75 Q11.3 1.6 11.8 1.85 L12.5 2.6 Q8.0 3.2 3.5 2.6 Z";
 
-    private static readonly EditorChromeIcon Info = ChromeGlyph.Duotone(ChromeHue.Blue, (InfoBody, ChromeSlot.Body), (InfoFace, ChromeSlot.Face));
-    private static readonly EditorChromeIcon Warning = ChromeGlyph.Duotone(ChromeHue.Amber, (WarnBody, ChromeSlot.Body), (WarnFace, ChromeSlot.Face));
-    private static readonly EditorChromeIcon Error = ChromeGlyph.Duotone(ChromeHue.Red, (ErrorBody, ChromeSlot.Body), (ErrorFace, ChromeSlot.Face));
-    private static readonly EditorChromeIcon InfoInactive = ChromeGlyph.Duotone(ChromeHue.Ink, (InfoBody, ChromeSlot.Body), (InfoFace, ChromeSlot.Face));
-    private static readonly EditorChromeIcon WarningInactive = ChromeGlyph.Duotone(ChromeHue.Ink, (WarnBody, ChromeSlot.Body), (WarnFace, ChromeSlot.Face));
-    private static readonly EditorChromeIcon ErrorInactive = ChromeGlyph.Duotone(ChromeHue.Ink, (ErrorBody, ChromeSlot.Body), (ErrorFace, ChromeSlot.Face));
+    private static readonly EditorChromeIcon Info = ChromeGlyph.Duotone(ChromeHue.Blue, (InfoBody, ChromeSlot.Body), (InfoFace, ChromeSlot.Face)).WithArtwork("Chrome.CircleInfo");
+    private static readonly EditorChromeIcon Warning = ChromeGlyph.Duotone(ChromeHue.Amber, (WarnBody, ChromeSlot.Body), (WarnFace, ChromeSlot.Face)).WithArtwork("Chrome.TriangleExclamation");
+    private static readonly EditorChromeIcon Error = ChromeGlyph.Duotone(ChromeHue.Red, (ErrorBody, ChromeSlot.Body), (ErrorFace, ChromeSlot.Face)).WithArtwork("Chrome.CircleExclamation");
+    private static readonly EditorChromeIcon InfoInactive = ChromeGlyph.Duotone(ChromeHue.Ink, (InfoBody, ChromeSlot.Body), (InfoFace, ChromeSlot.Face)).WithArtwork("Chrome.CircleInfo");
+    private static readonly EditorChromeIcon WarningInactive = ChromeGlyph.Duotone(ChromeHue.Ink, (WarnBody, ChromeSlot.Body), (WarnFace, ChromeSlot.Face)).WithArtwork("Chrome.TriangleExclamation");
+    private static readonly EditorChromeIcon ErrorInactive = ChromeGlyph.Duotone(ChromeHue.Ink, (ErrorBody, ChromeSlot.Body), (ErrorFace, ChromeSlot.Face)).WithArtwork("Chrome.CircleExclamation");
 
     internal static (IOrigamiIcon Icon, Color Color) GetRow(LogSeverity severity, bool small)
     {

@@ -107,7 +107,7 @@ public class VideoClipAssetEditor : AssetImporterEditor
         // ── transport ──
         using (paper.Row($"{id}_transport").Height(controlsH * 0.55f).Enter())
         {
-            Origami.Button(paper, $"{id}_play", _playing ? "⏸" : "▶", () =>
+            Origami.Button(paper, $"{id}_play", _playing ? EditorIcons.Pause : EditorIcons.Play, () =>
             {
                 if (_preview is null)
                 {
@@ -126,13 +126,13 @@ public class VideoClipAssetEditor : AssetImporterEditor
                 }
             }).Show();
 
-            Origami.Button(paper, $"{id}_stop", "⏹", () =>
+            Origami.Button(paper, $"{id}_stop", EditorIcons.Stop, () =>
             {
                 TeardownPreview();
                 _playing = false;
             }).Show();
 
-            Origami.Button(paper, $"{id}_loop", _loop ? "🔁" : "➡", () =>
+            Origami.Button(paper, $"{id}_loop", _loop ? EditorIconBindings.AudioLoop : EditorIcons.ArrowRight, () =>
             {
                 _loop = !_loop;
                 if (_preview is not null)
@@ -141,7 +141,7 @@ public class VideoClipAssetEditor : AssetImporterEditor
                 }
             }).Show();
 
-            Origami.Button(paper, $"{id}_mute", _muted ? "🔇" : "🔊", () =>
+            Origami.Button(paper, $"{id}_mute", _muted ? EditorIcons.VolumeXmark : EditorIcons.VolumeHigh, () =>
             {
                 _muted = !_muted;
                 _preview?.SetMuted(_muted);

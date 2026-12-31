@@ -24,16 +24,16 @@ internal sealed class EditorCheckboxIcons : IOrigamiDpiAwareCheckboxIcons
 
     private static readonly EditorChromeIcon[] States =
     {
-        EditorChromeIcon.Builder.OfHue(ChromeHue.Ink, mono: true).Fill(Ring, ChromeSlot.Accent).ToIcon(),              // normal
-        EditorChromeIcon.Builder.OfHue(ChromeHue.InkStrong, mono: true).Fill(Ring, ChromeSlot.Accent).ToIcon(),        // hover
+        EditorChromeIcon.Builder.OfHue(ChromeHue.Ink, mono: true).Fill(Ring, ChromeSlot.Accent).ToIcon().WithArtwork("Chrome.CheckOff"), // normal
+        EditorChromeIcon.Builder.OfHue(ChromeHue.InkStrong, mono: true).Fill(Ring, ChromeSlot.Accent).ToIcon().WithArtwork("Chrome.CheckOff"), // hover
         EditorChromeIcon.Builder.OfHue(ChromeHue.Blue, mono: true)                                                     // focus
-            .Fill(Ring, ChromeSlot.Accent).Stroke(FocusRing, ChromeSlot.Accent, 1f).ToIcon(),
-        On(ChromeSlot.Accent, withFocusRing: false),                                                                   // on
-        On(ChromeSlot.Face, withFocusRing: false),                                                                     // on-hover
-        On(ChromeSlot.Accent, withFocusRing: true),                                                                    // on-focus
-        Marked(Dash, ChromeSlot.Accent, withFocusRing: false),                                                         // mixed
-        Marked(Dash, ChromeSlot.Face, withFocusRing: false),                                                           // mixed-hover
-        Marked(Dash, ChromeSlot.Accent, withFocusRing: true),                                                          // mixed-focus
+            .Fill(Ring, ChromeSlot.Accent).Stroke(FocusRing, ChromeSlot.Accent, 1f).ToIcon().WithArtwork("Chrome.FocusedCheckbox"),
+        On(ChromeSlot.Accent, withFocusRing: false).WithArtwork("Chrome.CheckOn"), // on
+        On(ChromeSlot.Face, withFocusRing: false).WithArtwork("Chrome.CheckOn"), // on-hover
+        On(ChromeSlot.Accent, withFocusRing: true).WithArtwork("Chrome.FocusedCheckboxOn"), // on-focus
+        Marked(Dash, ChromeSlot.Accent, withFocusRing: false).WithArtwork("Chrome.CheckMixed"), // mixed
+        Marked(Dash, ChromeSlot.Face, withFocusRing: false).WithArtwork("Chrome.CheckMixed"), // mixed-hover
+        Marked(Dash, ChromeSlot.Accent, withFocusRing: true).WithArtwork("Chrome.FocusedCheckboxMixed"), // mixed-focus
     };
 
     private EditorCheckboxIcons() { }

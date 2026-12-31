@@ -29,6 +29,10 @@ public partial class ProjectPanel
         return expanded ? AssetTypeStyles.FolderOpen.Icon! : AssetTypeStyles.Folder.Icon!;
     }
 
+    private AssetTypeStyle FolderStyle(string path) =>
+        IsPackageRoot(path) ? AssetTypeStyles.Package :
+        _emptyFolderTreePaths.Contains(path) ? AssetTypeStyles.FolderEmpty : AssetTypeStyles.Folder;
+
     /// <summary>Tint for <see cref="FolderTreeIcon"/>: the theme-ink markers and the vector folder
     /// icons carry their own colours and only follow the alpha; unavailable folders fade.</summary>
     internal Color FolderTreeIconTint(TreeNode node, bool available)

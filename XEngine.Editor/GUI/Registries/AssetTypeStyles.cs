@@ -97,8 +97,7 @@ public static class AssetTypeStyles
     private static readonly Dictionary<string, AssetTypeStyle> _map =
         new(System.StringComparer.OrdinalIgnoreCase)
         {
-            // Code / binaries — text badges stay more readable than a tiny type PNG.
-            [".cs"] = new() { Badge = "C#", Color = Green },
+            [".cs"] = TypeIcon("Script", EditorIcons.FileCode_I, Green),
             [".dll"] = new() { Badge = "DLL", Color = Orange },
             [".so"] = new() { Badge = "DLL", Color = Orange },
             [".dylib"] = new() { Badge = "DLL", Color = Orange },
@@ -328,7 +327,7 @@ public static class AssetTypeStyles
                 return TypeIcon("AnimationClip", EditorIcons.Film_I, Cyan);
             if (Has("Audio") || Has("Sound") || Has("Clip")) return TypeIcon("AudioClip", EditorIcons.Music_I, Cyan);
             if (Has("Font"))                          return TypeIcon("Font", EditorIcons.Font_I, Amber);
-            if (Has("Script") || Has("MonoBehaviour")) return new() { Badge = "C#", Color = Green };
+            if (Has("Script") || Has("MonoBehaviour")) return TypeIcon("Script", EditorIcons.FileCode_I, Green);
         }
         return _default;
     }

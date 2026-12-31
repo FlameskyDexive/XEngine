@@ -23,11 +23,12 @@ public enum GlyphWeight
 }
 
 /// <summary>
-/// An <see cref="IOrigamiIcon"/> that paints a Font glyph.
+/// New artwork for catalog glyphs with a font fallback for other symbols.
 /// </summary>
 public sealed class EditorGlyphIcon : IStableOrigamiIcon
 {
-    public object? PaintDependency => ResolveFont();
+    public object? PaintDependency => _artwork ?? (object?)ResolveFont();
+    private readonly EditorRasterIcon? _artwork;
     private readonly string _glyph;
     private readonly float _scale;
     private readonly GlyphWeight _weight;
@@ -37,6 +38,10 @@ public sealed class EditorGlyphIcon : IStableOrigamiIcon
         _glyph = glyph ?? string.Empty;
         _scale = MathF.Max(0.05f, scale);
         _weight = weight;
+        string? key = weight == GlyphWeight.Outline
+            ? (glyph == Theming.EditorIcons.Star ? "Chrome.StarOutline" : null)
+            : EditorIconBindings.ForGlyph(_glyph);
+        if (key != null) _artwork = EditorRasterIcon.TryLoad(key);
     }
 
     private XEngine.Scribe.FontFile? ResolveFont() => (_weight switch
@@ -48,6 +53,11 @@ public sealed class EditorGlyphIcon : IStableOrigamiIcon
 
     public void Draw(Canvas canvas, Rect rect, Color color, float strokeWidth = 1.5f)
     {
+        if (_artwork != null)
+        {
+            _artwork.Draw(canvas, rect, color, strokeWidth);
+            return;
+        }
         var font = ResolveFont();
         if (font == null || string.IsNullOrEmpty(_glyph)) return;
 

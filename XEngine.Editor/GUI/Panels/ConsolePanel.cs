@@ -31,7 +31,7 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
     static void Open() => EditorApplication.Instance?.OpenPanel(typeof(ConsolePanel));
 
     public override string Title => Loc.Get("panel.console");
-    public override string Icon => EditorIcons.Terminal;
+    public override string Icon => EditorIconBindings.PanelConsole;
     public override float HeaderWidth => 28f;
 
     public override void OnHeaderContent(Paper paper, float width, float height)

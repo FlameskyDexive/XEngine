@@ -25,7 +25,7 @@ internal static class SceneTransformToolIcons
     private static IOrigamiIcon Create(SceneTransformToolIcon tool)
     {
         if (tool == SceneTransformToolIcon.Hand)
-            return SceneViewIcons.Glyph(EditorIcons.Hand);
+            return EditorRasterIcon.TryLoad("Chrome.HandTool") ?? SceneViewIcons.Glyph(EditorIcons.Hand);
         string name = tool switch
         {
             SceneTransformToolIcon.Move => "MoveTool",

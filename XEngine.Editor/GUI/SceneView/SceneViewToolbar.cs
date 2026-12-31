@@ -27,6 +27,9 @@ internal static class SceneViewToolbar
     private static Color ButtonHover => Chrome.ButtonHover;
     private static Color ButtonChecked => Chrome.ButtonChecked;
     private static Color ButtonCheckedHover => Chrome.ButtonCheckedHover;
+    internal static Color ButtonInk(bool active) => active
+        ? (EditorTheme.IsLight ? EditorTheme.Ink500 : Color.White)
+        : EditorTheme.Ink400;
 
     public static void Draw(Paper paper, Scribe.FontFile font, SceneViewPanel panel,
         SceneViewSettings settings, SceneOverlayHost overlays, float height)
@@ -51,16 +54,12 @@ internal static class SceneViewToolbar
     private static void DrawViewOptionsControls(Paper paper, Scribe.FontFile font, SceneViewPanel panel,
         SceneViewSettings settings, SceneOverlayHost overlays, bool stretchSpacer)
     {
-        // Unity-style crisp "2D" label toggle so 2D mode is immediately recognizable on the toolbar.
-        Color twoDText = settings.Is2D
-            ? (EditorTheme.IsLight ? EditorTheme.Ink500 : Color.White)
-            : EditorTheme.Ink400;
         paper.Box("sv_tb_2d").Width(32).Height(ControlHeight).Rounded(2)
             .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
             .BackgroundColor(settings.Is2D ? ButtonChecked : ButtonNormal)
             .Hovered.BackgroundColor(settings.Is2D ? ButtonCheckedHover : ButtonHover).End()
-            .Text("2D", font).TextColor(twoDText).FontSize(12f)
-            .Alignment(TextAlignment.MiddleCenter)
+            .Icon(paper, SceneToolbarControlIcons.Get(SceneToolbarControl.TwoD, settings.Is2D, paper.DpiScale),
+                ButtonInk(settings.Is2D), size: 16f)
             .Tooltip(Loc.Get("scene.2d_tooltip"))
             .OnClick(0, (_, _) =>
             {
@@ -138,7 +137,7 @@ internal static class SceneViewToolbar
             paper.Box("sv_debug_toggle").Size(32, ControlHeight).RoundedLeft(2)
                 .BackgroundColor(debug ? ButtonChecked : ButtonNormal)
                 .Hovered.BackgroundColor(ButtonHover).End()
-                .Icon(paper, SceneDrawModeIcons.Get(SceneDrawModeIcon.Debug, debug, paper.DpiScale), Color.White, size: 16f)
+                .Icon(paper, SceneDrawModeIcons.Get(SceneDrawModeIcon.Debug, debug, paper.DpiScale), ButtonInk(debug), size: 16f)
                 .Tooltip("Toggle last debug draw mode")
                 .OnClick(0, (_, _) => { settings.ToggleLastDebugMode(); panel.InvalidateRender(); });
             var debugMenu = paper.Box("sv_debug_menu").Size(18, ControlHeight).RoundedRight(2)
@@ -164,7 +163,7 @@ internal static class SceneViewToolbar
                 .BackgroundColor(active ? ButtonChecked : ButtonNormal)
                 .Hovered.BackgroundColor(active ? ButtonCheckedHover : ButtonHover).End()
                 .Icon(paper, SceneDrawModeIcons.Get(icon, active, paper.DpiScale),
-                    available ? Color.White : Chrome.DisabledIcon, size: 16f)
+                    available ? ButtonInk(active) : Chrome.DisabledIcon, size: 16f)
                 .Tooltip(available ? tooltip : unavailableTooltip ?? tooltip);
             if (available)
                 button.OnClick(0, (_, _) => { settings.SelectCommonMode(mode); panel.InvalidateRender(); });
@@ -195,7 +194,8 @@ internal static class SceneViewToolbar
     {
         Menu(paper, font, "sv_tb_pivot",
             Loc.Get(settings.Pivot == PivotMode.Center ? "scene.pivot_center" : "scene.pivot_pivot"),
-            SceneViewIcons.Pivot, 76f, Loc.Get("scene.pivot_tooltip"), menu =>
+            settings.Pivot == PivotMode.Center ? SceneViewIcons.Center : SceneViewIcons.Pivot,
+            76f, Loc.Get("scene.pivot_tooltip"), menu =>
             {
                 menu.Header(Loc.Get("scene.pivot"));
                 menu.Item(Loc.Get("scene.pivot_center"), () => settings.Pivot = PivotMode.Center,
@@ -237,7 +237,7 @@ internal static class SceneViewToolbar
             paper.Box("visibility").Size(32, ControlHeight).Margin(1, 0, 0, 0).RoundedLeft(2)
                 .BackgroundColor(settings.ShowGrid ? ButtonChecked : ButtonNormal)
                 .Hovered.BackgroundColor(settings.ShowGrid ? ButtonCheckedHover : ButtonHover).End()
-                .Icon(paper, SceneToolbarControlIcons.Get(SceneToolbarControl.Grid, settings.ShowGrid, paper.DpiScale), Color.White, size: 16)
+                .Icon(paper, SceneToolbarControlIcons.Get(SceneToolbarControl.Grid, settings.ShowGrid, paper.DpiScale), ButtonInk(settings.ShowGrid), size: 16)
                 .Tooltip(Loc.Get("scene.show_grid"))
                 .OnClick(panel, static (owner, _) => { owner.Settings.ShowGrid = !owner.Settings.ShowGrid; owner.InvalidateRender(); });
             using (paper.Box("size").Size(33, ControlHeight).Tooltip(Loc.Get("scene.grid_size")).Enter())
@@ -280,7 +280,7 @@ internal static class SceneViewToolbar
                 paper.Box("toggle").Size(32, ControlHeight).Margin(1, 0, 0, 0).RoundedLeft(2)
                     .BackgroundColor(active ? ButtonChecked : ButtonNormal)
                     .Hovered.BackgroundColor(active ? ButtonCheckedHover : ButtonHover).End()
-                    .Icon(paper, SceneToolbarControlIcons.Get(icon, active, paper.DpiScale), Color.White, size: 16)
+                    .Icon(paper, SceneToolbarControlIcons.Get(icon, active, paper.DpiScale), ButtonInk(active), size: 16)
                     .Tooltip(tooltip).OnClick(0, (_, _) => { if (CanEdit()) toggle(); });
                 using (paper.Box("size").Size(33, ControlHeight).Tooltip(tooltip).Enter())
                     DrawNumber(paper, "value", value, number => { if (CanEdit()) setter(number); },
@@ -584,7 +584,7 @@ internal static class SceneViewToolbar
             paper.Box("sv_tb_gizmos_on").Size(50, ControlHeight).RoundedLeft(2)
                 .BackgroundColor(active ? ButtonChecked : ButtonNormal)
                 .Hovered.BackgroundColor(active ? ButtonCheckedHover : ButtonHover).End()
-                .Text(Loc.Get("scene.gizmos"), font).TextColor(Color.White).FontSize(12f)
+                .Text(Loc.Get("scene.gizmos"), font).TextColor(ButtonInk(active)).FontSize(12f)
                 .Alignment(TextAlignment.MiddleCenter)
                 .Tooltip(Loc.Get("scene.gizmos_toggle_tooltip"))
                 .OnClick(0, (_, _) =>

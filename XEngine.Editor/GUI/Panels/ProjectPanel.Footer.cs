@@ -58,7 +58,7 @@ public partial class ProjectPanel
 
         var entry = db.GetEntry(path);
         bool isFolder = path.Length == 0 || IsPackagesTreePath(path) && db.FolderExists(path) || entry?.IsFolder == true;
-        var style = isFolder ? (IsPackagesTreePath(path) ? AssetTypeStyles.Package : AssetTypeStyles.Folder)
+        var style = isFolder ? (IsPackagesTreePath(path) ? AssetTypeStyles.Package : FolderStyle(path))
             : AssetTypeStyles.For(Path.GetExtension(path), entry?.MainAssetType?.Name);
         _footerAsset = new(IsPackagesTreePath(path) ? path : path.Length == 0 ? "Assets" : "Assets/" + path, style);
         return _footerAsset;

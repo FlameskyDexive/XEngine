@@ -36,7 +36,7 @@ public sealed class ProfilerPanel : DockPanel, IScriptReloadCleanup
     private static void Open() => EditorApplication.Instance?.OpenPanel(typeof(ProfilerPanel));
 
     public override string Title => "Profiler";
-    public override string Icon => EditorIcons.ChartLine;
+    public override string Icon => EditorIconBindings.PanelProfiler;
 
     // Unity 7000.0.0a8 ProfilerWindow.Initialize sets minSize to 900x216.
     // Keep docked and floating Profiler hosts within the same supported workspace extent.

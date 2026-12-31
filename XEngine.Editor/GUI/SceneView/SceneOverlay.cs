@@ -652,7 +652,7 @@ public sealed partial class SceneOverlayHost
                 var captured = overlay;
 
                 IOrigamiIcon overlayIcon = overlay.IconDraw ?? SceneViewIcons.Glyph(overlay.Icon);
-                Color iconColor = !applicable ? EditorTheme.InkFaint : EditorTheme.Ink300;
+                Color iconColor = !applicable ? EditorTheme.InkFaint : SceneViewToolbar.ButtonInk(on);
                 paper.Box($"ov_bar_{overlay.Id}").Width(32).Height(20).Rounded(2)
                     .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
                     .BackgroundColor(on ? OverlayToggleChecked : OverlayToggleNormal)

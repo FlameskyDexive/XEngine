@@ -237,6 +237,10 @@ public partial class EditorApplication : Game
 
         Resize(Window.Size.X, Window.Size.Y);
 
+        // Prioritize the editor's original inline symbols. This face contains
+        // private-use codepoints only, so normal text stays on the body font.
+        LoadFallbackFont("XEngine.Editor.Resources.Icons.XEngineSymbols.ttf", Scribe.FontSizeMode.Em);
+
         // Load Font Awesome as fallback fonts for icons. Keep the FontFile handles so icons can also
         // be drawn in a chosen weight directly (e.g. an outline vs filled star), independent of the
         // fallback resolution order.

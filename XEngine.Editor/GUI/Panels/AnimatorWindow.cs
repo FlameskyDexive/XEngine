@@ -30,7 +30,7 @@ namespace XEngine.Editor.GUI.Panels;
 public partial class AnimatorWindow : DockPanel, IScriptReloadCleanup
 {
     public override string Title => "Animator";
-    public override string Icon => EditorIcons.Film;
+    public override string Icon => EditorIconBindings.PanelAnimator;
 
     private const float ToolbarHeight = AnimatorWindowChrome.ToolbarHeight;
     private const float SplitterSize = AnimatorWindowChrome.Splitter;
