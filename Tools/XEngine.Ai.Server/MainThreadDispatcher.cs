@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace XEngine.Ai.Server;
@@ -23,7 +24,33 @@ public sealed class MainThreadDispatcher
             try { completion.TrySetResult(await func().ConfigureAwait(false)); }
             catch (Exception ex) { completion.TrySetException(ex); }
         }, () => completion.TrySetCanceled()));
+        Wake();
         return completion.Task;
+    }
+
+    private void Wake()
+    {
+        lock (_queue) Monitor.Pulse(_queue);
+    }
+
+    /// <summary>Run on the owning thread in a host without a frame loop. Sleep until work or shutdown.</summary>
+    public void RunUntil(Task stopped)
+    {
+        _ = stopped.ContinueWith(_ => Wake(), CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        while (!stopped.IsCompleted)
+        {
+            // Check under the same lock as Pulse so a request cannot arrive between
+            // observing an empty queue and going to sleep. Drain may leave work after 64 calls.
+            lock (_queue)
+            {
+                while (_queue.IsEmpty && !stopped.IsCompleted)
+                    Monitor.Wait(_queue);
+            }
+            if (!stopped.IsCompleted) Drain();
+        }
+        CancelPending();
+        stopped.GetAwaiter().GetResult();
     }
 
     public void Drain()

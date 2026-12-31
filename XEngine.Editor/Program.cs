@@ -108,6 +108,7 @@ public static class Program
     internal static bool StartInBackground { get; private set; }
     public static bool AllowEval { get; private set; }
     public static bool Serve { get; private set; }
+    internal static bool Headless { get; private set; }
 
     /// <summary>Successful Metal toolchain probe details, logged after the editor log starts.</summary>
     internal static string? MetalToolchainDiagnostic { get; private set; }
@@ -317,6 +318,8 @@ public static class Program
         (["--allow-eval"], (_) => AllowEval = true, 0, "Enable runtime_eval on local IPC."),
         (["--serve"], (_) => Serve = true, 0,
             "Starts the in-process MCP server for live editor inspection"),
+        (["--headless"], (_) => Headless = true, 0,
+            "Open --project without a window, graphics or audio. Print a JSON summary and exit, or use --serve for MCP over stdio."),
 
         (["--launcher-settings"], (_) => LauncherSettingsOpen = true, 0,
             "Opens the launcher Settings modal (Platforms page) at startup — deep link for tests/automation"),
@@ -630,7 +633,7 @@ public static class Program
     /// project-less GUI launches; every explicit tool mode stays in the editor.
     /// </summary>
     internal static bool ShouldHandOffToHub() =>
-        !BuildMode && !RefreshAssetsMode && string.IsNullOrWhiteSpace(MaterializePrefabsRecipesPath) && !IsPackageCliMode && !Serve && !HubInfo && !HubCommand &&
+        !Headless && !BuildMode && !RefreshAssetsMode && string.IsNullOrWhiteSpace(MaterializePrefabsRecipesPath) && !IsPackageCliMode && !Serve && !HubInfo && !HubCommand &&
         !VerifyWebToolchain && string.IsNullOrWhiteSpace(PlatformToolchainInstallPlatform) &&
         StartupProjectPath == null &&
         string.IsNullOrEmpty(Environment.GetEnvironmentVariable("XENGINE_NO_HUB_HANDOFF"));
@@ -1054,6 +1057,7 @@ public static class Program
                 arg.Equals("--hub-info", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--project-command", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--hub-command", StringComparison.OrdinalIgnoreCase) ||
+                arg.Equals("--headless", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--refresh-assets", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--materialize-prefabs", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--inspect-package", StringComparison.OrdinalIgnoreCase) ||
@@ -1127,6 +1131,20 @@ public static class Program
             EnsureCliConsole();
 
         ReadArguments(args);
+
+        if (Headless)
+        {
+            if (BuildMode || RefreshAssetsMode || IsPackageCliMode || MaterializePrefabsRecipesPath != null ||
+                HubCommand || HubInfo || Ipc || AllowEval || PlayOnLoad || RunMenuPath != null ||
+                PanelScreenshotType != null || RestoreScenePath != null || LauncherSettingsOpen)
+            {
+                Console.Error.WriteLine("Use --headless --project <path> [--serve] separately from other editor modes.");
+                Environment.ExitCode = 2;
+                return;
+            }
+            Environment.ExitCode = HeadlessEditor.Run(StartupProjectPath, Serve);
+            return;
+        }
 
         if (HubSessionId != null)
             Projects.HubSession.Activate(HubSessionId);

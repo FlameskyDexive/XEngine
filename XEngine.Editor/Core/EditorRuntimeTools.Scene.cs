@@ -14,6 +14,8 @@ using XEngine.Editor.GUI;
 using XEngine.Editor.GUI.Panels;
 using XEngine.Editor.GUI.SceneView;
 using XEngine.Editor.Inspector;
+using XEngine.Editor.Packaging;
+using XEngine.Editor.Prefabs;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Utils;
 using XEngine.Runtime;
@@ -410,11 +412,69 @@ public static partial class EditorRuntimeTools
                     throw new SceneToolException($"'{SceneLocator.RequireScene().Name}' has unsaved changes. Save it first or pass discard.");
                 RunSceneFileAction(project, action, path, overwrite);
             }
-            return new SceneFileResult
+            return CurrentFile();
+        });
+
+    private static SceneFileResult CurrentFile() => new()
+    {
+        Scene = Scene.Current?.Name, Path = EditorSceneManager.CurrentScenePath, IsDirty = EditorSceneManager.IsDirty,
+        IsPlaying = Application.IsPlaying, EditingPrefab = PrefabEditingMode.EditingPrefabPath,
+    };
+
+    /// <summary>Manage an isolated prefab session using the same object and component tools as a scene.</summary>
+    [McpServerTool(Name = "runtime_prefab_file", UseStructuredContent = true)]
+    [Description("Create a new prefab from a scene object (links the object and dirties the scene), or open an existing prefab for isolated editing. Save the scene before opening. Save the prefab before closing.")]
+    public static Task<SceneFileResult> PrefabFile(
+        MainThreadDispatcher dispatcher,
+        [Description("info | create | open | save | close")] string action = "info",
+        [Description("Path below Assets for create or open, e.g. Prefabs/Enemy.prefab.")] string? path = null,
+        [Description("Source object for create. " + TargetHelp)] string? target = null,
+        [Description("Allow close to drop unsaved prefab edits.")] bool discard = false)
+        => OnMainThread(dispatcher, () =>
+        {
+            if (action == "info") return CurrentFile();
+            var project = Project.Current ?? throw new SceneToolException("No project is open.");
+            var assets = EditorAssetBackend.Instance ?? throw new SceneToolException("The asset database is not ready.");
+            if (Application.IsPlaying || Undo.IsContinuous) throw new SceneToolException("Finish Play Mode or the active drag first.");
+            Undo.CommitNumericEdits();
+            Undo.IncrementGroup();
+            if (action is "save" or "close")
             {
-                Scene = Scene.Current?.Name, Path = EditorSceneManager.CurrentScenePath, IsDirty = EditorSceneManager.IsDirty,
-                IsPlaying = Application.IsPlaying, EditingPrefab = PrefabEditingMode.EditingPrefabPath,
-            };
+                if (!PrefabEditingMode.IsEditing) throw new SceneToolException("No prefab is open.");
+                if (action == "save") RunSceneFileAction(project, "save", null, false);
+                else
+                {
+                    if (EditorSceneManager.IsDirty && !discard)
+                        throw new SceneToolException("Save the prefab first or pass discard.");
+                    Guid id = PrefabEditingMode.EditingPrefabGuid;
+                    PrefabEditingMode.Exit();
+                    Selection.Clear();
+                    EditorSceneManager.IsDirty = false;
+                    PrefabUtility.RefreshAllInstances(id);
+                }
+                return CurrentFile();
+            }
+            if (PrefabEditingMode.IsEditing) throw new SceneToolException("Close the open prefab first.");
+            string file = AssetFilePath(project, path, ".prefab");
+            if (action == "create")
+            {
+                if (File.Exists(Path.Combine(project.AssetsPath, file))) throw new SceneToolException($"'{file}' already exists.");
+                GameObject source = SceneLocator.Find(target);
+                if (source.IsPrefabInstance) throw new SceneToolException("The source is already a prefab instance.");
+                if (!PrefabUtility.CreatePrefab(source, file)) throw new SceneToolException($"Could not create '{file}'.");
+                if (assets.ImportFile(file) == Guid.Empty) throw new SceneToolException($"Created '{file}' but import failed.");
+            }
+            else if (action == "open")
+            {
+                if (EditorSceneManager.IsDirty) throw new SceneToolException("Save the scene before opening a prefab.");
+                Guid id = assets.PathToGuid(file);
+                if (id == Guid.Empty) throw new SceneToolException($"Prefab '{file}' not found. Try runtime_refresh.");
+                PrefabEditingMode.Enter(id);
+                if (!PrefabEditingMode.IsEditing) throw new SceneToolException($"Could not open '{file}'.");
+                Selection.Clear();
+            }
+            else throw new SceneToolException("Use info, create, open, save or close.");
+            return CurrentFile();
         });
 
     private static void RunSceneFileAction(Project project, string action, string? path, bool overwrite)
@@ -426,21 +486,27 @@ public static partial class EditorRuntimeTools
                 EditorSceneManager.NewScene();
                 return;
             case "save" when PrefabEditingMode.IsEditing:
+                if (Application.IsHeadless) AssetFilePath(project, PrefabEditingMode.EditingPrefabPath, ".prefab");
+                int roots = 0;
+                foreach (var root in SceneLocator.RequireScene().RootObjects)
+                    if (!root.HideFlags.HasFlag(HideFlags.HideAndDontSave)) roots++;
+                if (roots != 1) throw new SceneToolException("A prefab requires exactly one root. Parent new objects under it.");
                 done = PrefabEditingMode.Save();
                 if (done) EditorSceneManager.IsDirty = false;
                 break;
             case "save":
                 if (EditorSceneManager.CurrentScenePath == null) throw new SceneToolException("The scene has no file yet. Use save_as with a path.");
+                if (Application.IsHeadless) AssetFilePath(project, EditorSceneManager.CurrentScenePath, ".scene");
                 done = EditorSceneManager.Save();
                 break;
             case "save_as":
-                string target = ScenePath(project, path);
+                string target = AssetFilePath(project, path, ".scene");
                 if (!overwrite && target != EditorSceneManager.CurrentScenePath && File.Exists(Path.Combine(project.AssetsPath, target)))
                     throw new SceneToolException($"'{target}' already exists. Pass overwrite to replace it.");
                 done = EditorSceneManager.SaveAs(target);
                 break;
             case "open":
-                string source = ScenePath(project, path);
+                string source = AssetFilePath(project, path, ".scene");
                 if (!File.Exists(Path.Combine(project.AssetsPath, source))) throw new SceneToolException($"Scene '{source}' does not exist.");
                 done = EditorSceneManager.OpenScene(source);
                 break;
@@ -450,15 +516,19 @@ public static partial class EditorRuntimeTools
         if (!done) throw new SceneToolException($"'{action}' failed. See runtime_logs.");
     }
 
-    private static string ScenePath(Project project, string? path)
+    private static string AssetFilePath(Project project, string? path, string extension)
     {
-        if (string.IsNullOrWhiteSpace(path)) throw new SceneToolException("Pass a scene path below Assets.");
+        if (string.IsNullOrWhiteSpace(path)) throw new SceneToolException($"Pass a {extension} path below Assets.");
         path = path.Replace('\\', '/');
         if (path.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase)) path = path["Assets/".Length..];
-        if (!path.EndsWith(".scene", StringComparison.OrdinalIgnoreCase)) path += ".scene";
-        string relative = Path.GetRelativePath(project.AssetsPath, Path.Combine(project.AssetsPath, path)).Replace('\\', '/');
-        return Path.IsPathRooted(relative) || relative.StartsWith("../", StringComparison.Ordinal)
-            ? throw new SceneToolException($"'{path}' is outside the project's Assets folder.") : relative;
+        if (!path.EndsWith(extension, StringComparison.OrdinalIgnoreCase)) path += extension;
+        if (!PackagePathSafety.TryResolveSafeChildPath(project.AssetsPath, path, out string full, out string? error)
+            || !PackagePathSafety.TryResolveSafeChildPath(project.AssetsPath, path + ".meta", out _, out error))
+            throw new SceneToolException(error ?? $"Invalid asset path '{path}'.");
+        string relative = Path.GetRelativePath(project.AssetsPath, full).Replace('\\', '/');
+        if (relative.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase))
+            throw new SceneToolException("Pass a path below Assets, outside Packages.");
+        return relative;
     }
 
     [McpServerTool(Name = "runtime_scene_view", UseStructuredContent = true)]

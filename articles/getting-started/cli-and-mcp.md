@@ -31,8 +31,24 @@ xengine close
 | `xengine serve --editor-mode auto` | 客户端连接时启动或复用编辑器 |
 | `xengine serve --editor-mode attach` | 仅连接已有编辑器 |
 | `xengine serve` | 离线文件工具 |
+| `XEngine.Editor --headless --serve --project ./MoonDemo` | 通过标准输入输出连接无窗口编辑器，直接编辑工程中的场景和 Prefab |
 
 旧版 `XEngine.Editor --serve` 继续支持 stdio。旧代理占用工程时，请先保存并正常退出，再运行 `xengine open`。不要删除工程锁。
+
+## 无头编辑器
+
+先关闭占用同一工程的编辑器。将 MCP 客户端的命令设为编辑器可执行文件的路径，参数依次为
+`--headless`、`--serve`、`--project` 和工程目录或 `.xengine` 文件的绝对路径。
+编辑器会独占工程，编译脚本、导入资源并恢复上次的场景。没有可恢复的场景时会创建默认场景。
+省略 `--serve` 可以单次验证启动，程序将输出一行 JSON 后退出。
+
+1. 调用 `runtime_state` 检查 `isHeadless`。用 `runtime_scene_file` 的 `open` 或 `new` 选择场景。
+2. 用 `runtime_object_create` 创建对象，`runtime_component_add` 和 `runtime_component_set` 编辑组件。用 `runtime_undo` 撤销场景操作。
+3. 用 `runtime_prefab_file` 的 `create` 将 `target` 对象保存为新的 `path`，如 `Prefabs/Lamp.prefab`。原对象会变成实例，需另存场景。编辑已有 Prefab 时先保存场景，再依次使用 `open`、编辑工具、`save` 和 `close`。
+4. 用 `runtime_scene_file` 的 `save_as` 或 `save` 保存场景。关闭标准输入会退出并释放工程锁，**未保存的修改会丢失**。
+
+无头编辑器空闲时休眠，日志写入标准错误和工程的 `Logs/Editor.log`。外部资源变化后调用 `runtime_refresh`，脚本更改需重启会话。
+此模式不启动窗口、图形设备或音频。Play 模式、截图和面板工具需要图形编辑器。要运行已构建的游戏逻辑，可使用 `xengine run-headless`。
 
 ## 版本（edition）
 

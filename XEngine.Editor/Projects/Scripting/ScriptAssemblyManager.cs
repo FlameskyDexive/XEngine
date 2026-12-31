@@ -396,6 +396,7 @@ public static class ScriptAssemblyManager
 
     private static void LoadAssembliesCore(Project project)
     {
+        LastCompileError = null;
         // A freshly created project may have no manifest entry or Assets script, while the Editor
         // distribution still contributes built-in package assemblies (for example XGUI). Compile
         // those package sources before probing DLLs; otherwise the first editor launch silently
@@ -412,6 +413,7 @@ public static class ScriptAssemblyManager
                     Loc.Get("launcher.progress.compiling", new { assembly = p.AssemblyName, index = p.Index + 1, total = p.Total })));
             if (!compile.Success)
             {
+                LastCompileError = CompileError(compile);
                 Runtime.Debug.LogError($"[ScriptAssemblyManager] Initial package compilation failed: {compile.Errors}");
                 return;
             }

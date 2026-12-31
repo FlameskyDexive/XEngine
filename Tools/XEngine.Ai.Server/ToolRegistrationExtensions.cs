@@ -24,12 +24,17 @@ namespace XEngine.Ai.Server;
 public static class ToolRegistrationExtensions
 {
     public static IMcpServerBuilder WithEditionTools(this IMcpServerBuilder builder, Assembly toolsAssembly, AiEdition edition)
+        => builder.WithEditionTools(toolsAssembly, edition, null);
+
+    internal static IMcpServerBuilder WithEditionTools(this IMcpServerBuilder builder, Assembly toolsAssembly,
+        AiEdition edition, Func<string, bool>? toolFilter)
     {
         foreach (Type toolType in ToolTypeCatalog.Collect(toolsAssembly, edition))
         {
             foreach (MethodInfo method in toolType.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance))
             {
-                if (method.GetCustomAttribute<McpServerToolAttribute>() is null) continue;
+                if (method.GetCustomAttribute<McpServerToolAttribute>() is not { } tool) continue;
+                if (toolFilter != null && (tool.Name == null || !toolFilter(tool.Name))) continue;
 
                 builder.Services.AddSingleton((Func<IServiceProvider, McpServerTool>)(method.IsStatic
                     ? services => McpServerTool.Create(method, options: new McpServerToolCreateOptions { Services = services })

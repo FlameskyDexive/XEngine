@@ -521,7 +521,15 @@ public partial class EditorAssetBackend : AssetBackendBase
         // Save updated cache
         SaveMetadataIndex();
 
-        // Start file watching
+        // Headless editors use explicit refresh. No frame loop consumes watcher queues.
+        if (!Runtime.Application.IsHeadless) StartFileWatchers();
+
+        Runtime.Debug.Log($"Asset database initialized: {_guidToEntry.Count} assets tracked.");
+        RefreshResourcesMap();
+    }
+
+    private void StartFileWatchers()
+    {
         _watcher = new AssetWatcher();
         _watcher.Start(_project.AssetsPath);
 
@@ -533,11 +541,6 @@ public partial class EditorAssetBackend : AssetBackendBase
         // removing, or version-bumping a package triggers a PackageManager cache invalidation +
         // recompile, exactly like a changed asmdef would.
         StartPackagesWatcher();
-
-        Runtime.Debug.Log($"Asset database initialized: {_guidToEntry.Count} assets tracked.");
-
-        // Initialize GameResources mapping for editor play mode
-        RefreshResourcesMap();
     }
 
     /// <summary>

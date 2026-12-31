@@ -1269,7 +1269,11 @@ public static partial class EditorRuntimeTools
     public sealed record RuntimeState(
         string SceneName, string? ScenePath, bool IsPlaying, int ObjectCount,
         bool IsOpeningProject, bool IsCompiling, bool IsImporting,
-        IReadOnlyList<RuntimeTaskView> RunningTasks);
+        IReadOnlyList<RuntimeTaskView> RunningTasks)
+    {
+        /// <summary>True for an editor session without a window or graphics device.</summary>
+        public bool IsHeadless { get; } = Application.IsHeadless;
+    }
     public sealed record PlaymodeResult(bool Succeeded, bool IsPlayingNow, string? Error);
     public sealed record RuntimeInputResult(bool Succeeded, string Action, string? Error);
     public sealed record RuntimeWaitResult(bool Succeeded, int Frames, double Seconds, string? Error);
