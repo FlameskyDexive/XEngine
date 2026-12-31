@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 
 using XEngine.Slang;
@@ -48,7 +49,7 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
     private static string? s_glslEsProfile;
     private static int s_sessionCompileCount;
 
-    internal static string CompilerIdentity => $"Slang {GlobalSession.GetBuildTagString()}; XEngine adapter 10";
+    internal static string CompilerIdentity => $"Slang {GlobalSession.GetBuildTagString()}; XEngine adapter 11";
 
     internal static string GetTargetProfile(GraphicsBackend backend)
         => GetTargetProfile(backend, requiresRayQuery: false);
@@ -653,6 +654,10 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
                 vertexBytecode = NormalizeWgslVertexPosition(vertexBytecode);
                 NormalizeWgslInterpolation(fragmentBytecode);
             }
+            else if (request.TargetBackend == GraphicsBackend.Vulkan)
+            {
+                vertexBytecode = NormalizeSpirvVertexPosition(vertexBytecode);
+            }
 
             return new ShaderCompileResult
             {
@@ -676,6 +681,63 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
         {
             return ShaderCompileResult.Fail($"Slang compile exception for {request.TargetBackend}: {ex.Message}");
         }
+    }
+
+    // Equal-depth passes can link against very different fragment interfaces.
+    // Request the same clip-space result even when one pass drops varyings.
+    // Slang emits one vertex entry point per module. Preserve both direct
+    // Position outputs and Position members of a per-vertex interface block.
+    internal static byte[] NormalizeSpirvVertexPosition(byte[] source)
+    {
+        const uint magic = 0x07230203, opDecorate = 71, opMemberDecorate = 72;
+        const uint builtIn = 11, position = 0, invariant = 18;
+        var words = MemoryMarshal.Cast<byte, uint>(source.AsSpan());
+        if ((source.Length & 3) != 0 || words.Length < 5 || words[0] != magic)
+            return source;
+
+        int insertion = -1, prefix = 0;
+        for (int offset = 5; offset < words.Length;)
+        {
+            int length = (int)(words[offset] >> 16);
+            if (length == 0 || length > words.Length - offset) return source;
+            int operands = (words[offset] & 0xffff) switch
+            {
+                opDecorate => 1,
+                opMemberDecorate => 2,
+                _ => 0,
+            };
+            if (operands != 0 && length == operands + 3 &&
+                words[offset + operands + 1] == builtIn && words[offset + operands + 2] == position)
+            {
+                insertion = offset;
+                prefix = operands + 1;
+                break;
+            }
+            offset += length;
+        }
+        if (insertion < 0) return source;
+
+        // Invariant may precede or follow BuiltIn. Only the same variable
+        // (and the same member number, when present) can satisfy it.
+        int size = prefix + 1;
+        uint instruction = ((uint)size << 16) | (words[insertion] & 0xffff);
+        for (int offset = 5; offset < words.Length;)
+        {
+            int length = (int)(words[offset] >> 16);
+            if (length == 0 || length > words.Length - offset) return source;
+            if (words[offset] == instruction && words[offset + prefix] == invariant &&
+                words.Slice(offset + 1, prefix - 1).SequenceEqual(words.Slice(insertion + 1, prefix - 1)))
+                return source;
+            offset += length;
+        }
+
+        byte[] result = new byte[source.Length + size * sizeof(uint)];
+        var output = MemoryMarshal.Cast<byte, uint>(result.AsSpan());
+        words[..(insertion + prefix)].CopyTo(output);
+        output[insertion] = instruction;
+        output[insertion + prefix] = invariant;
+        words[insertion..].CopyTo(output[(insertion + size)..]);
+        return result;
     }
 
     // Depth-primed passes must compute identical clip coordinates. Slang
