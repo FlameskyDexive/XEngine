@@ -89,9 +89,10 @@ public readonly record struct WorldRenderBudget(
 
     public const int MaxGeometrySegments = 4;
     /// <summary>
-    /// Recommended disjoint sets per staged selection on a single-threaded
-    /// browser. Use only if the source mapping remains valid for the entire
-    /// update. A value of one requests normal whole-view publication.
+    /// Number of disjoint sets per staged selection. A worker can process
+    /// a whole set between submissions. Browsers may subdivide the CPU work
+    /// further. Use only with stable instance ordering and pinned source
+    /// pages for the entire update. One requests whole-view publication.
     /// </summary>
     public int GeometryUpdateSegments { get; init; } = 1;
 
@@ -157,9 +158,11 @@ public readonly record struct WorldRenderBudget(
         {
             PreferMappedGeometry = mapped,
             ExpansionBuffers = slots,
-            // Leave room for a set that spans a second index buffer.
-            GeometryUpdateSegments = web && !mobile && !limited
-                ? Math.Clamp(slots / 2, 1, MaxGeometrySegments) : 1,
+            // Browser sets need room to span a second index buffer.
+            // Wide worker views can use three buffers per set. Keep the
+            // last one free of spill to reuse it between raster passes.
+            GeometryUpdateSegments = mobile || limited ? 1 :
+                web ? Math.Clamp(slots / 2, 1, MaxGeometrySegments) : slots >= 6 ? 2 : 1,
             GpuTextureBytes = Math.Max(16L, imagesMiB) * MiB,
             GeometryPixelError = mobile ? (limited ? 2.75f : 1.5f) * (1f + pressure * .25f) : DesktopGeometryPixelError,
             GeometrySliceMilliseconds = (mobile ? 2.25 : web && !limited && slots >= 8 ? 4.65 : 3.25) - .2 * pressure

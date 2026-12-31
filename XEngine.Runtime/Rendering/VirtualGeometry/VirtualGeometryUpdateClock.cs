@@ -83,6 +83,19 @@ public struct VirtualGeometryUpdateClock
     }
 
     /// <summary>
+    /// A worker evaluates one whole set between submissions. Estimate a
+    /// shorter interval than a time-sliced browser walk. Bound prediction
+    /// after pauses and protect the displayed pose on both sides of the
+    /// estimate. This interval uses the same central error sample for each
+    /// set, with the full swept frustum for conservative visibility.
+    /// </summary>
+    public readonly (float Lead, float Radius) PredictWorker()
+    {
+        float period = MathF.Min(.0625f, Period);
+        return (1.08f * period, .05f + period * 1.36f);
+    }
+
+    /// <summary>
     /// Offset in seconds to subtract from the predicted pose for the error
     /// projection of a disjoint set. A set is normally held for one whole
     /// update. Its display interval is shifted one slice earlier than the

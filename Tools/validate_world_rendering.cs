@@ -177,6 +177,9 @@ static void CheckStagedViews()
     Check(clock.Predict(3) == original, "Bad timing changed the motion estimate.");
     clock.Observe(2);
     Check(clock.Period == .44f, "Slow cut was ignored or stalled the clock.");
+    var slowWorker = clock.PredictWorker();
+    Check(slowWorker.Radius >= slowWorker.Lead && slowWorker.Radius < .146f,
+        "Worker coverage must retain the displayed camera without a long lookahead.");
     double catchup = clock.ScheduleSlice(ceiling, frame, frame);
     Check(catchup > steady && catchup <= ceiling, "Backpressure shrank a delayed selection.");
     for (int step = 0; step <= 500; step++)
@@ -188,6 +191,12 @@ static void CheckStagedViews()
     Check(clock.Period < .44f && clock.Period > .1f, "Prediction dropped immediately.");
     for (int i = 0; i < 100; i++) clock.Observe(.005f);
     Check(MathF.Abs(clock.Period - .035f) < 1e-5f, "Fast cuts did not converge.");
+
+    var fastWorker = clock.PredictWorker();
+    Check(fastWorker.Lead > 0 && fastWorker.Lead < slowWorker.Lead && fastWorker.Radius >= fastWorker.Lead &&
+        fastWorker.Radius < slowWorker.Radius && VirtualGeometryUpdateClock.ProjectionLag(fastWorker.Radius, 0, 2) == 0 &&
+        VirtualGeometryUpdateClock.SampleRange(48, slowWorker.Radius, 0, 2) == (0, 48),
+        "Worker camera samples do not enclose both sets.");
 
     int checkedRays = 0;
     var eye = new Float3(23, 10, -18);

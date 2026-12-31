@@ -76,7 +76,11 @@ Check(fastBrowser.GeometrySliceMilliseconds > browserFull.GeometrySliceMilliseco
 Check(browserFull.GeometryUpdateSegments == 2 && busy.GeometryUpdateSegments == 2 &&
     fastBrowser.GeometryUpdateSegments == 4 &&
     WorldRenderBudget.Resolve(browser with { SupportsCompute = false }).GeometryUpdateSegments == 1 &&
-    high.GeometryUpdateSegments == 1 && WorldRenderBudget.Resolve(phone).GeometryUpdateSegments == 1,
+    high.GeometryUpdateSegments == 2 && WorldRenderBudget.Resolve(desktop, 3).GeometryUpdateSegments == 2 &&
+    WorldRenderBudget.Resolve(desktop with { LocalMemoryBytes = 12L << 30 }).GeometryUpdateSegments == 2 &&
+    WorldRenderBudget.Resolve(desktop with { LocalMemoryBytes = 10L << 30 }).GeometryUpdateSegments == 1 &&
+    WorldRenderBudget.Resolve(desktop with { SupportsCompute = false }).GeometryUpdateSegments == 1 &&
+    WorldRenderBudget.Resolve(phone).GeometryUpdateSegments == 1,
     "Geometry update sets do not match the expansion budget");
 Check(browserFull.GeometryPixelError == .36f && busy.GeometryPixelError == .36f && high.GeometryPixelError == .36f &&
     busy.GeometrySliceMilliseconds < browserFull.GeometrySliceMilliseconds, "Browser CPU pacing changed detail");
