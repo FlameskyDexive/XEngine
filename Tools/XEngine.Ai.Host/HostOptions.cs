@@ -282,7 +282,7 @@ internal static class HostCommandParser
             int pathIndex = -1;
             for (int i = index + 2; i < result.Length; i++)
             {
-                if (result[i] is "--open" or "--focus" or "--dry-run" or "--json") continue;
+                if (result[i] is "--open" or "--focus" or "--headless" or "--dry-run" or "--json") continue;
                 if (result[i].StartsWith('-'))
                 {
                     if (result[i] is not ("--project" or "-p" or "--under" or "--edition" or "--engine-root" or

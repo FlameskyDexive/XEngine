@@ -16,26 +16,32 @@ The examples use `xengine` and `xengine-cli` as shorthand. If the command isn't 
 | **Attach** | `xengine serve --editor-mode attach` | Connect to an existing editor without starting one |
 | **Offline Host** | `xengine-cli serve` | No engine needed: read/write `.scene`/`.meta`/log/code files directly |
 | **In-process server** | `XEngine.Editor --serve` | Drive a **running** editor: runtime state, logs, Play mode, live scene |
-| **Headless editor** | `XEngine.Editor --headless --serve --project ./MoonDemo` | Edit scenes and prefabs over stdio without a window, GPU or audio |
+| **Headless editor** | `xengine serve --headless --project ./MoonDemo` | Edit scenes and prefabs over stdio without a window, GPU or audio |
 
 Offline tools edit assets and scenes. A connected editor also provides runtime tools such as
 `runtime_state`, `runtime_logs`, `runtime_playmode` and `runtime_live_scene`.
 
 ## Headless editor
 
-Close any other editor using the project. Configure the MCP client to launch the editor executable
-with `--headless`, `--serve`, `--project` and the absolute path to the project directory or its
-`.xengine` file. The process locks the project, compiles scripts, imports assets and restores the
-last scene or creates a default scene. Omit `--serve` for a one-shot JSON startup report.
+Save your work and close any graphical editor using the project. Run these commands from the parent directory of an existing project. For a new project, start with `xengine create MoonDemo --open --headless`.
 
-1. Check `isHeadless` in `runtime_state`. Use `runtime_scene_file` with `open` or `new`.
-2. Edit with `runtime_object_create`, `runtime_component_add` and `runtime_component_set`. Use `runtime_undo` for scene edits.
-3. Use `runtime_prefab_file` with `create`, a source `target` and a new `path` such as `Prefabs/Lamp.prefab`. This links the object as an instance and changes the scene. Save the scene before opening a prefab. Use `open`, edit, then `save` and `close`.
-4. Use `runtime_scene_file` with `save_as` or `save`. Closing stdin releases the lock and **discards unsaved edits**.
+```bash
+xengine open ./MoonDemo --headless
+cd MoonDemo
+xengine status
+xengine scene new
+xengine object create Lamp
+xengine component add Lamp DirectionalLight Intensity=2.5
+xengine prefab create Lamp Prefabs/Lamp.prefab
+xengine scene save-as Scenes/Lights.scene
+xengine close
+```
 
-The editor sleeps between requests. Diagnostics go to stderr and `Logs/Editor.log`. Call
-`runtime_refresh` after external asset changes. Restart after changing scripts. Play mode, screenshots
-and panel tools require the graphical editor. Use `xengine run-headless` for a built player's simulation.
+Check for `isHeadless: true` in `xengine status`. The editor compiles scripts, imports assets and restores the last scene. Commands reuse the same process, which sleeps between requests. Run `xengine close` to release the project lock. Unsaved changes prevent closing.
+
+Creating a prefab links the source object as an instance, so save the scene afterwards. To edit an existing prefab, save the scene and run `xengine prefab open Prefabs/Lamp.prefab`. After editing, run `xengine prefab save`, `xengine prefab close` and `xengine scene save` in order.
+
+Run `xengine editor refresh` after external asset changes. For script changes, use `xengine restart` to restart in headless mode. The editor creates no window, graphics device or audio device. Play mode, screenshots and panel tools require the graphical editor. Use `xengine run-headless` for a built player's simulation.
 
 ## Editions
 

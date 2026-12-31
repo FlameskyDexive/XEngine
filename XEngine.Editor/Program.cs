@@ -1135,14 +1135,14 @@ public static class Program
         if (Headless)
         {
             if (BuildMode || RefreshAssetsMode || IsPackageCliMode || MaterializePrefabsRecipesPath != null ||
-                HubCommand || HubInfo || Ipc || AllowEval || PlayOnLoad || RunMenuPath != null ||
+                HubCommand || HubInfo || (Ipc && Serve) || AllowEval || PlayOnLoad || RunMenuPath != null ||
                 PanelScreenshotType != null || RestoreScenePath != null || LauncherSettingsOpen)
             {
                 Console.Error.WriteLine("Use --headless --project <path> [--serve] separately from other editor modes.");
                 Environment.ExitCode = 2;
                 return;
             }
-            Environment.ExitCode = HeadlessEditor.Run(StartupProjectPath, Serve);
+            Environment.ExitCode = HeadlessEditor.Run(StartupProjectPath, Serve, Ipc);
             return;
         }
 

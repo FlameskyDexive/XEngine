@@ -21,7 +21,7 @@ internal sealed class EditorFailure(string code, string phase, string message, b
 
 internal sealed record EditorOptions(string Root, string? Editor = null, string? EngineRoot = null,
     string? Graphics = null, string Wait = "ready", int Timeout = 120, bool Focus = false,
-    string Mode = "attach", string IfDirty = "fail")
+    string Mode = "attach", string IfDirty = "fail", bool Headless = false)
 {
     public string ResolveEditor()
     {
@@ -34,6 +34,9 @@ internal sealed record EditorOptions(string Root, string? Editor = null, string?
 
     public void CheckGraphics(EditorInstance state)
     {
+        if ((Headless && !state.IsHeadless) || (Focus && state.IsHeadless))
+            throw new EditorFailure("EDITOR_MODE_MISMATCH", state.Status,
+                "The open editor uses a different mode. Save changes and close it before switching modes.");
         if (Graphics != null && !string.Equals(Graphics, state.GraphicsBackend, StringComparison.OrdinalIgnoreCase))
             throw new EditorFailure("GRAPHICS_MISMATCH", state.Status, $"Running {state.GraphicsBackend}. Use editor restart --graphics {Graphics}.");
     }
@@ -48,7 +51,10 @@ internal sealed record EditorOptions(string Root, string? Editor = null, string?
             return args[i + 1];
         }
         string wait = Get("--wait") ?? Get("--state") ?? "ready";
-        string mode = Get("--editor-mode") ?? (serve ? "off" : "attach");
+        bool headless = args.Contains("--headless");
+        string mode = Get("--editor-mode") ?? (serve ? (headless ? "auto" : "off") : "attach");
+        if (headless && (args.Contains("--focus") || args.Contains("--graphics") || mode == "off"))
+            throw new ArgumentException("--headless cannot be combined with --focus, --graphics or --editor-mode off.");
         string dirty = Get("--if-dirty") ?? "fail";
         if (wait is not ("ready" or "started") || mode is not ("auto" or "attach" or "off")
             || dirty is not ("fail" or "save") || !int.TryParse(Get("--timeout") ?? "120", out int timeout) || timeout is < 1 or > 86400)
@@ -60,7 +66,7 @@ internal sealed record EditorOptions(string Root, string? Editor = null, string?
             "webgpu" or "wgpu" => "WebGPU", "webgl2" or "webgl" or "gles3" or "gles" => "WebGL2",
             _ => throw new ArgumentException("Unknown windowed graphics backend.")
         };
-        return new(root, Get("--editor"), Get("--engine-root"), graphics, wait, timeout, args.Contains("--focus"), mode, dirty);
+        return new(root, Get("--editor"), Get("--engine-root"), graphics, wait, timeout, args.Contains("--focus"), mode, dirty, headless);
     }
 }
 
@@ -228,9 +234,16 @@ internal sealed class EditorConnection(McpClient client, EditorInstance state) :
 
     public static async Task<object> CloseAsync(EditorOptions options, CancellationToken ct)
     {
+        var s = await CloseInstanceAsync(options, ct);
+        return new { status = "closed", s.ProjectRoot, s.InstanceId, s.Pid };
+    }
+
+    internal static async Task<EditorInstance> CloseInstanceAsync(EditorOptions options, CancellationToken ct)
+    {
         var project = ProjectIdentity.RequireProject(options.Root);
         await using var connection = await ConnectAsync(project, ct) ?? throw Offline(project.ProjectRoot);
         var s = connection.State;
+        if (options.Headless) options.CheckGraphics(s);
         try { await connection.ControlAsync(options.IfDirty == "save" ? "_editor_save_close" : "_editor_close", ct); }
         catch (Exception e) when (e is not EditorFailure)
         {
@@ -247,7 +260,7 @@ internal sealed class EditorConnection(McpClient client, EditorInstance state) :
                 throw new EditorFailure("OUTCOME_UNKNOWN", "close", "Check status before retrying.");
             await Task.Delay(100);
         }
-        return new { status = "closed", s.ProjectRoot, s.InstanceId, s.Pid };
+        return s;
     }
 
     private static Process Start(EditorOptions options, string root)
@@ -266,10 +279,17 @@ internal sealed class EditorConnection(McpClient client, EditorInstance state) :
         start.ArgumentList.Add("--project");
         start.ArgumentList.Add(root);
         start.ArgumentList.Add("--ipc");
-        // CreateNoWindow suppresses a console, but cannot prevent GLFW activation.
-        if (!options.Focus) start.ArgumentList.Add("--background");
-        string? graphics = options.Graphics ?? (OperatingSystem.IsMacOS() ? "metal" : null);
-        if (graphics != null) start.ArgumentList.Add($"--graphics={graphics}");
+        if (options.Headless)
+        {
+            start.ArgumentList.Add("--headless");
+        }
+        else
+        {
+            // CreateNoWindow suppresses a console, but cannot prevent GLFW activation.
+            if (!options.Focus) start.ArgumentList.Add("--background");
+            string? graphics = options.Graphics ?? (OperatingSystem.IsMacOS() ? "metal" : null);
+            if (graphics != null) start.ArgumentList.Add($"--graphics={graphics}");
+        }
         return Process.Start(start) ?? throw new IOException("Could not launch editor.");
     }
 }

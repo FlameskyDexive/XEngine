@@ -44,7 +44,34 @@ xengine stop
 xengine close
 ```
 
-从工程外可以直接传目录或工程文件。macOS 默认使用 Metal。使用非标准安装位置时传 `--engine-root DIR` 或 `--editor EXE`。
+### 无头编辑
+
+在工程目录运行以下命令。首次打开会编译脚本并导入资源，不创建窗口、图形设备或音频设备。
+
+```sh
+xengine open --headless
+xengine status
+xengine scene new
+xengine object create Lamp
+xengine component add Lamp DirectionalLight Intensity=2.5
+xengine prefab create Lamp Prefabs/Lamp.prefab
+xengine scene save-as Scenes/Lights.scene
+xengine prefab open Prefabs/Lamp.prefab
+xengine object create Bulb --parent Lamp
+xengine prefab save
+xengine prefab close
+xengine scene save
+xengine close
+```
+
+`xengine status` 中的 `isHeadless` 应为 `true`。同一工程后续命令会连接已有进程。
+脚本修改后用 `xengine restart` 重启，仍保持无头模式。退出终端后进程仍驻留，用 `xengine close` 关闭。未保存的修改会阻止关闭。
+如需切换到图形编辑器，先保存并关闭，再执行 `xengine open`。截图和 Play 模式需要图形编辑器。
+新工程可用 `xengine create MoonDemo --open --headless`。MCP 客户端可用 `xengine serve --headless`。
+
+### 指定工程和编辑器
+
+从工程外可以直接传目录或工程文件。macOS 图形模式默认使用 Metal。使用非标准安装位置时传 `--engine-root DIR` 或 `--editor EXE`。
 
 ```sh
 P="$PWD/MoonDemo"

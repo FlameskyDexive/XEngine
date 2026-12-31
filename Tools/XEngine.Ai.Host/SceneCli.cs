@@ -24,6 +24,12 @@ internal static class SceneCli
         ["scene open"] = new("runtime_scene_file", "path", "discard:flag", """{"action":"open"}"""),
         ["scene new"] = new("runtime_scene_file", "", "discard:flag", """{"action":"new"}"""),
 
+        ["prefab info"] = new("runtime_prefab_file", Fixed: """{"action":"info"}"""),
+        ["prefab create"] = new("runtime_prefab_file", "target path", Fixed: """{"action":"create"}"""),
+        ["prefab open"] = new("runtime_prefab_file", "path", Fixed: """{"action":"open"}"""),
+        ["prefab save"] = new("runtime_prefab_file", Fixed: """{"action":"save"}"""),
+        ["prefab close"] = new("runtime_prefab_file", "", "discard:flag", """{"action":"close"}"""),
+
         ["object get"] = new("runtime_object_get", "target", "component"),
         ["object create"] = new("runtime_object_create", "name?", "shape prefab parent position rotation scale size components:list index:int"),
         ["object set"] = new("runtime_object_modify", "target",

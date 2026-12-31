@@ -1,5 +1,6 @@
 using System;
 using System.Text.Json;
+using System.Threading.Tasks;
 using XEngine.Ai.Protocol;
 using XEngine.Ai.Server;
 using XEngine.Async;
@@ -15,7 +16,7 @@ namespace XEngine.Editor.Core;
 /// <summary>Single-project edit session. No Game.Run, GUI startup, render loop or Play Mode.</summary>
 internal static class HeadlessEditor
 {
-    internal static int Run(string? path, bool serve)
+    internal static int Run(string? path, bool serve, bool ipc)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -46,6 +47,11 @@ internal static class HeadlessEditor
             {
                 assets.Initialize();
                 EditorSceneManager.EnsureSceneLoaded();
+                if (ipc)
+                {
+                    RunCliSession(project);
+                    return 0;
+                }
                 if (!serve)
                 {
                     output.WriteLine(JsonSerializer.Serialize(new
@@ -88,6 +94,39 @@ internal static class HeadlessEditor
             Project.CloseCurrent();
             Application.IsHeadless = false;
             Console.SetOut(output);
+        }
+    }
+
+    // Each CLI invocation has its own connection. Keep the project alive across disconnects
+    // and release the lease only after an explicit, safe close.
+    private static void RunCliSession(Project project)
+    {
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        EditorIpcServer? server = null;
+        void Publish() => server?.Update("ready", EditorSceneManager.CurrentScenePath, false,
+            EditorSceneManager.IsDirty || PrefabEditingMode.IsEditing, false, false, null);
+
+        string? Control(string action)
+        {
+            if (action == "refresh") { Publish(); return null; }
+            if (action == "_editor_focus") return "EDITOR_MODE_MISMATCH";
+            if (action is not ("_editor_close" or "_editor_save_close")) return "UNKNOWN_ACTION";
+            Undo.CommitNumericEdits();
+            if (PrefabEditingMode.IsEditing) return "EDITOR_DIRTY";
+            if (EditorSceneManager.IsDirty &&
+                (action != "_editor_save_close" || !EditorSceneManager.Save() || EditorSceneManager.IsDirty))
+                return "EDITOR_DIRTY";
+            closed.TrySetResult();
+            return null;
+        }
+
+        using (server = new EditorIpcServer(project.RootPath, "Headless",
+            EditorLog.LogPath ?? System.IO.Path.Combine(project.LogsPath, "Editor.log"),
+            AiEditionDetector.Detect(project.RootPath), false, Control))
+        {
+            server.Mount([typeof(EditorRuntimeTools).Assembly], SupportsTool);
+            Publish();
+            server.Dispatcher.RunUntil(closed.Task);
         }
     }
 
