@@ -6,6 +6,7 @@
 // dotnet run --file Tools/validate_source_import_cache.cs
 using XEngine.Async;
 using XEngine.Editor;
+using XEngine.Editor.Build;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Packages;
 
@@ -81,6 +82,31 @@ try
     Check(uid.ImportRevision == previousUid && script.ImportRevision == previousScript, "Unexpected source import after repair");
     db.Reimport(script.Guid);
     Check(script.ImportRevision > previousScript, "Explicit reimport was skipped");
+    const string include = "Resources/Shared.hlsl", companion = "Editor/Keep.bytes", dependency = "Runtime.bytes";
+    Directory.CreateDirectory(Source("Resources"));
+    Directory.CreateDirectory(Source("Editor"));
+    File.WriteAllText(Source(include), "float4 color;");
+    File.WriteAllText(Source(companion), "required even though under Editor/");
+    File.WriteAllText(Source(dependency), "ordinary dependency");
+    db.RefreshAll();
+    var header = Entry(include);
+    var editorAsset = Entry(companion);
+    var runtimeAsset = Entry(dependency);
+    Check(header.ImporterType == "DefaultImporter", "Unexpected header importer");
+    db.Dependencies.SetDependencies(cached.Guid, [header.Guid, runtimeAsset.Guid, editorAsset.Guid]);
+    var closure = AssetCollector.CollectPlayerDependencies(db, [cached.Guid]);
+    Check(!closure.Contains(header.Guid) && closure.Contains(runtimeAsset.Guid) && closure.Contains(editorAsset.Guid),
+        "Bundle closure should exclude reimport-only inputs and preserve runtime dependencies");
+    foreach (bool dependenciesOnly in new[] { true, false })
+    {
+        var player = AssetCollector.Collect([cached.Guid], dependenciesOnly);
+        Check(!player.AllAssets.Contains(header.Guid) && !player.ResourcesMap.ContainsValue(header.Guid),
+            "Compiler input leaked into the player manifest");
+        Check(player.AllAssets.Contains(cached.Guid) && player.AllAssets.Contains(runtimeAsset.Guid)
+            && player.AllAssets.Contains(editorAsset.Guid), "Lost a required player asset");
+    }
+    Check(db.Dependencies.GetDependents(header.Guid).Contains(cached.Guid), "Editor reimport edge was lost");
+    Console.WriteLine("PASS player dependency closure, Resources map and reimport-only include");
     Console.WriteLine("PASS source-only scan, cold reload, changed script, metadata and version, missing runtime cache, explicit import");
 }
 finally

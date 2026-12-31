@@ -312,7 +312,7 @@ public sealed class CollectTask : IBuildTask
     /// bare GUID; it is skipped with a warning instead of being selected as a root.
     /// </summary>
     internal static bool IsTrackedWithoutAsset(AssetEntry entry) =>
-        string.Equals(entry.ImporterType, nameof(DefaultImporter), StringComparison.Ordinal);
+        AssetCollector.IsTrackedWithoutAsset(entry);
 
     private static string MakeName(string packageName, string groupName, string path)
     {
