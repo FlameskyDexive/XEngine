@@ -149,15 +149,17 @@ public sealed partial class TerrainPainter : DockPanel
             return;
         }
 
-        if (paper.IsElementHovered(_boardId) || paper.IsElementHovered(_paletteId)) TileTools.Shortcuts();
+        if (_gesture.Active && Input.GetKeyDown(KeyCode.Escape)) Finish();
+        else if (paper.IsElementHovered(_boardId) || paper.IsElementHovered(_paletteId)) TileTools.Shortcuts();
         using (paper.Row("tile_tools").Width(width).Height(31).ChildLeft(7).RowBetween(5).Enter())
         {
             for (int i = 0; i < TileTools.Names.Length; i++)
             {
                 TileTool tool = (TileTool)i;
-                paper.Box(TileTools.Names[i]).Width(Math.Min(73, (width - 88) / 6)).Height(25).Rounded(5)
+                paper.Box(TileTools.Names[i]).Width(Math.Min(73, (width - 93) / TileTools.Names.Length)).Height(25).Rounded(5)
                     .BackgroundColor(TileTools.Tool == tool ? EditorTheme.Selected : EditorTheme.Hover)
-                    .Text(TileTools.Names[i], EditorTheme.DefaultFont!).FontSize(EditorTheme.FontSize).TextColor(EditorTheme.Ink500)
+                    .Text(tool == TileTool.BoxErase && width < 528 ? Ui("框擦", "Box −") : TileTools.Label(i), EditorTheme.DefaultFont!)
+                    .FontSize(width < 500 ? EditorTheme.FontSizeSmall : EditorTheme.FontSize).TextColor(EditorTheme.Ink500)
                     .Alignment(TextAlignment.MiddleCenter).Tooltip(TileTools.Hints[i]).OnClick(tool, SelectTool);
             }
             Button(paper, "tile_home", "1:1", 44, "Reset zoom and position", Home);
@@ -185,6 +187,9 @@ public sealed partial class TerrainPainter : DockPanel
             _map is { AtlasColumns: 1, AtlasRows: 1 } && _checkedTexture != null && _suggested != (1, 1) ?
                 Ui("当前整张图只有一格。点上方蓝色切片按钮拆成图块", "One tile covers the image. Click the blue Slice button to split it.") :
             _atlas && _expanded ? "Drag to select a stamp    ·    Wheel scrolls    ·    Shift + wheel moves across" :
+            TileTools.Tool == TileTool.BoxErase ? Ui("拖出红框，松开擦除当前层框内的图块。Esc 取消", "Drag a red box to erase on release. Esc cancels.") :
+            TileTools.Tool == TileTool.Erase ? Ui("拖动擦除，Shift 拖框擦除。在上方图集中拖选可改橡皮大小", "Drag to erase. Shift + drag erases a box. Drag on atlas to resize.") :
+            TileTools.Tool == TileTool.Box ? Ui("拖动框填，按住 Shift 松开鼠标可框擦", "Drag to fill a box. Hold Shift on release to erase.") :
             _atlas && _map is { CellCount: 0 } ?
                 Ui("选图块后在下方方格里画，或点「自动地形」选接边画笔", "Pick a tile and paint on the grid, or choose Terrains for auto-tiling.") :
             width >= 570 ? "B  Paint      U  Box      I  Pick      D  Erase      G  Fill          Shift  Erase      Ctrl / Cmd  Pick" :
@@ -279,6 +284,7 @@ public sealed partial class TerrainPainter : DockPanel
     private void Single(Float2 position, TileTool tool)
     {
         if (_map is not { IsDisposed: false }) return;
+        if (!Selection.IsSelected(_map.GameObject)) Activate(_map);
         var (x, y) = Cell(position);
         _gesture.Begin(_map, tool, x, y);
         _gesture.End(x, y);
@@ -290,6 +296,7 @@ public sealed partial class TerrainPainter : DockPanel
         Finish();
         _panning = TileTools.Tool == TileTool.Pan;
         if (_panning) return;
+        if (!Selection.IsSelected(_map.GameObject)) Activate(_map);
         var (x, y) = Cell(e.RelativePosition - e.TotalDelta);
         _gesture.Begin(_map, TileTools.Effective, x, y);
     }
@@ -306,7 +313,9 @@ public sealed partial class TerrainPainter : DockPanel
 
     private void EndDrag(DragEvent e)
     {
-        var (x, y) = Cell(e.RelativePosition);
+        var p = e.RelativePosition;
+        if (p.X < 0 || p.Y < 0 || p.X >= _extent.X || p.Y >= _extent.Y) { Finish(); return; }
+        var (x, y) = Cell(p);
         _gesture.End(x, y);
         _panning = false;
     }
@@ -318,11 +327,11 @@ public sealed partial class TerrainPainter : DockPanel
 
         private readonly string _description;
 
-        internal Stroke(TerrainTilemap map, TileTool tool = TileTool.Paint, bool erasing = false)
+        internal Stroke(TerrainTilemap map, TileTool tool = TileTool.Paint)
         {
             _description = tool switch
             {
-                TileTool.Box when erasing => Ui("框选擦除", "Erase tile rectangle"),
+                TileTool.BoxErase => Ui("框选擦除", "Erase tile rectangle"),
                 TileTool.Box => Ui("矩形填充", "Fill tile rectangle"),
                 TileTool.Fill => Ui("连通填充", "Flood fill"),
                 TileTool.Erase => Ui("擦除图块", "Erase tiles"),

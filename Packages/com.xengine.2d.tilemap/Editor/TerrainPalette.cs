@@ -192,7 +192,7 @@ public sealed partial class TerrainPainter
         var (x, y) = At(e.RelativePosition);
         if (x - _firstCol >= _perRow || y - _firstRow >= _visibleRows) return;
         Activate(_map);
-        if (_atlas) TileTools.Atlas(_map, x, y, x, y);
+        if (_atlas) TileTools.Atlas(_map, x, y, x, y, fromPalette: true);
         else if (x < _perRow && y * _perRow + x < _map.Brushes.Count)
             TileTools.Terrain(_map.Brushes[y * _perRow + x]?.Id ?? 0);
     }
@@ -217,7 +217,7 @@ public sealed partial class TerrainPainter
         if (!_selecting || _map is not { IsDisposed: false }) return;
         PaletteDrag(e);
         Activate(_map);
-        TileTools.Atlas(_map, _from.x, _from.y, _to.x, _to.y);
+        TileTools.Atlas(_map, _from.x, _from.y, _to.x, _to.y, fromPalette: true);
     }
 
     private void DrawPalette(Canvas canvas, Rect r)

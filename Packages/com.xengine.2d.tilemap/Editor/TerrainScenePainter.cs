@@ -23,7 +23,7 @@ public sealed class TerrainScenePainter : ISceneViewEditor
     private Rect _viewport;
     private Float4x4 _mvp;
     private static readonly string[] Icons =
-        [EditorIcons.Paintbrush, EditorIcons.VectorSquare, EditorIcons.EyeDropper, EditorIcons.Eraser, EditorIcons.FillDrip];
+        [EditorIcons.Paintbrush, EditorIcons.VectorSquare, EditorIcons.EyeDropper, EditorIcons.Eraser, EditorIcons.SquareMinus, EditorIcons.FillDrip];
 
     /// <inheritdoc/>
     public bool SuppressesTransformGizmo => TileTools.Enabled && !Application.IsPlaying
@@ -76,24 +76,37 @@ public sealed class TerrainScenePainter : ISceneViewEditor
         Float2 mousePos, bool viewportHovered)
     {
         _visible = false;
+        // SceneView dispatches Click and marquee selection from Paper after this callback.
+        // Claim the release even if the gesture was cancelled or runtime input missed the press.
+        var paper = Origami.ActivePaper;
+        bool pressed = Input.GetMouseButtonDown(0) || paper?.IsPointerPressed(PaperMouseBtn.Left) == true;
+        bool held = Input.GetMouseButton(0) || paper?.IsPointerDown(PaperMouseBtn.Left) == true;
+        bool released = Input.GetMouseButtonUp(0) || paper?.IsPointerReleased(PaperMouseBtn.Left) == true;
+        bool captured = _gesture.Active;
+        if (captured && Input.GetKeyDown(KeyCode.Escape))
+        {
+            _gesture.Finish();
+            return true;
+        }
         if (viewportHovered && !Application.IsPlaying && _map is { IsDisposed: false } && !TileTools.NeedsAtlas(_map))
             TileTools.Shortcuts();
-        if (!SuppressesTransformGizmo || _map is not { IsDisposed: false } || !viewportHovered ||
+        bool editing = SuppressesTransformGizmo;
+        bool consumed = captured || (editing && (pressed || held || released));
+        if (!editing || _map is not { IsDisposed: false } || !viewportHovered ||
             Input.IsAltPressed || Input.GetMouseButton(1) || Input.GetMouseButton(2) ||
             DragDrop.IsDragging || DragDrop.IsDropFrame || Modal.IsOpen || viewport.Size.Y <= 0 ||
             !TryCell(_map, mouseRay, out int x, out int y))
         {
             _gesture.Finish();
-            return false;
+            return consumed;
         }
 
         if (!TileTools.SameSheet(_map)) TileTools.SelectLayer(_map);
-        if (Input.GetMouseButtonDown(0)) _gesture.Begin(_map, TileTools.Effective, x, y);
-        bool consumed = _gesture.Active;
-        if (consumed)
+        if (pressed && !captured) _gesture.Begin(_map, TileTools.Effective, x, y);
+        if (_gesture.Active)
         {
-            if (Input.GetMouseButtonUp(0)) _gesture.End(x, y);
-            else if (!Input.GetMouseButton(0)) _gesture.Finish();
+            if (released) _gesture.End(x, y);
+            else if (!held) _gesture.Finish();
             else _gesture.Drag(x, y);
         }
         _mvp = camera.NonJitteredProjectionMatrix * camera.GetViewMatrix() * _map.Transform.LocalToWorldMatrix;

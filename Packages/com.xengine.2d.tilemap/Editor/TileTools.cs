@@ -8,19 +8,25 @@ using XEngine.Runtime;
 
 namespace XEngine.Tilemaps.Editor;
 
-internal enum TileTool { Paint, Box, Pick, Erase, Fill, Pan }
+internal enum TileTool { Paint, Box, Pick, Erase, BoxErase, Fill, Pan }
 
 // Both the palette and the scene anchor a stamp at its top left. Store logical
 // cells (including terrain IDs), so a picked shape reconnects at its destination.
 internal static class TileTools
 {
-    internal static readonly string[] Names = ["Paint", "Box", "Pick", "Erase", "Fill", "Pan"];
+    internal static readonly string[] Names = ["Paint", "Box", "Pick", "Erase", "Box Erase", "Fill", "Pan"];
+    private static readonly string[] ChineseNames = ["画笔", "框填", "取样", "橡皮", "框擦", "填充", "平移"];
+    internal static string Label(int index) => TerrainPainter.Ui(ChineseNames[index], Names[index]);
     internal static readonly string[] Hints =
     [
-        "Paint (B)   Shift: erase   Ctrl / Cmd: pick", "Box fill (U)", "Pick a tile or rectangle (I)",
-        "Erase (D)", "Flood fill (G)", "Pan the board"
+        "Paint (B)   Shift: erase   Ctrl / Cmd: pick", "Box fill (U)   Shift: erase rectangle", "Pick a tile or rectangle (I)",
+        "Erase (D)   Shift: erase rectangle", "Erase a rectangle on release", "Flood fill (G)", "Pan the board"
     ];
-    private static readonly KeyCode[] Keys = [KeyCode.B, KeyCode.U, KeyCode.I, KeyCode.D, KeyCode.G];
+    private static readonly (KeyCode key, TileTool tool)[] Keys =
+    [
+        (KeyCode.B, TileTool.Paint), (KeyCode.U, TileTool.Box), (KeyCode.I, TileTool.Pick),
+        (KeyCode.D, TileTool.Erase), (KeyCode.G, TileTool.Fill)
+    ];
     private static int[] _cells = [1];
     internal static int Width { get; private set; } = 1;
     internal static int Height { get; private set; } = 1;
@@ -36,7 +42,8 @@ internal static class TileTools
     private static bool PickHeld => Input.IsCtrlPressed || Input.GetKey(KeyCode.SuperLeft) || Input.GetKey(KeyCode.SuperRight);
     internal static TileTool Effective => Tool switch
     {
-        TileTool.Paint or TileTool.Box when PickHeld => TileTool.Pick,
+        not TileTool.Pan when PickHeld => TileTool.Pick,
+        TileTool.Erase when Input.IsShiftPressed => TileTool.BoxErase,
         TileTool.Paint when Input.IsShiftPressed => TileTool.Erase,
         _ => Tool
     };
@@ -74,7 +81,7 @@ internal static class TileTools
         if (Input.GetKeyDown(KeyCode.Escape)) { Enabled = false; return; }
         if (Input.GetMouseButton(0)) return;
         for (int i = 0; i < Keys.Length; i++)
-            if (Input.GetKeyDown(Keys[i])) { Choose((TileTool)i); return; }
+            if (Input.GetKeyDown(Keys[i].key)) { Choose(Keys[i].tool); return; }
     }
 
     // Existing scenes and scripts can still use the procedural atlas. A fresh
@@ -122,7 +129,7 @@ internal static class TileTools
         Arm();
     }
 
-    internal static void Atlas(TerrainTilemap map, int x0, int y0, int x1, int y1)
+    internal static void Atlas(TerrainTilemap map, int x0, int y0, int x1, int y1, bool fromPalette = false)
     {
         if (Math.Min(x0, x1) < 0 || Math.Min(y0, y1) < 0 ||
             Math.Max(x0, x1) >= map.AtlasColumns || Math.Max(y0, y1) >= map.AtlasRows) return;
@@ -132,7 +139,9 @@ internal static class TileTools
         for (int row = 0; row < Height; row++)
             for (int col = 0; col < Width; col++)
                 _cells[row * Width + col] = ~((Top + row) * map.AtlasColumns + Left + col);
-        Arm();
+        // Selecting an area in the palette sets the eraser footprint, too.
+        if (fromPalette && Tool == TileTool.Erase) Choose(TileTool.Erase);
+        else Arm();
     }
 
     internal static void Pick(TerrainTilemap map, TileArea area)
@@ -165,7 +174,7 @@ internal static class TileTools
 
     private static void Arm()
     {
-        if (Tool is TileTool.Pan or TileTool.Pick or TileTool.Erase || (Tool == TileTool.Fill && Width * Height > 1))
+        if (Tool is TileTool.Pan or TileTool.Pick or TileTool.Erase or TileTool.BoxErase || (Tool == TileTool.Fill && Width * Height > 1))
             Choose(TileTool.Paint);
         Enabled = true;
         Hint = "";
@@ -188,10 +197,10 @@ internal sealed class TileGesture
     private int _x, _y, _lastX, _lastY;
     internal TileTool Tool { get; private set; }
     internal bool Active => _map is { IsDisposed: false };
-    internal bool Erasing { get; private set; }
+    internal bool Erasing => Tool is TileTool.Erase or TileTool.BoxErase || (Tool == TileTool.Box && Input.IsShiftPressed);
     internal TileArea Area(int x, int y)
     {
-        if (Active && Tool is TileTool.Pick or TileTool.Box) return TileArea.Between(_x, _y, x, y);
+        if (Active && Tool is TileTool.Pick or TileTool.Box or TileTool.BoxErase) return TileArea.Between(_x, _y, x, y);
         if (Active && Tool is TileTool.Paint or TileTool.Erase) (x, y) = (_lastX, _lastY);
         return new TileArea(x, y, TileTools.Width, TileTools.Height);
     }
@@ -200,13 +209,13 @@ internal sealed class TileGesture
     {
         Finish();
         Tool = tool;
-        Erasing = tool == TileTool.Erase || (tool == TileTool.Box && Input.IsShiftPressed);
         _map = map;
         _x = _lastX = x;
         _y = _lastY = y;
         TileTools.Hint = "";
         if (tool == TileTool.Pick) return;
-        _undo = new TerrainPainter.Stroke(map, tool, Erasing);
+        if (tool is TileTool.Box or TileTool.BoxErase) return;
+        _undo = new TerrainPainter.Stroke(map, tool);
         if (tool is TileTool.Paint or TileTool.Erase) Stamp(x, y);
         if (tool == TileTool.Fill)
         {
@@ -244,11 +253,12 @@ internal sealed class TileGesture
     private void Apply(TileArea area)
     {
         if (area.Count > 65536) { TileTools.Hint = "Box limit is 65,536 cells."; return; }
+        bool erase = Erasing;
         for (int row = 0; row < area.Height; row++)
             for (int col = 0; col < area.Width; col++)
             {
-                int value = Erasing ? 0 : TileTools.At(col, row);
-                if (value != 0 || Erasing) _map!.SetCell(area.X + col, area.Y - row, value);
+                int value = erase ? 0 : TileTools.At(col, row);
+                if (value != 0 || erase) _map!.SetCell(area.X + col, area.Y - row, value);
             }
     }
 
@@ -257,7 +267,12 @@ internal sealed class TileGesture
         if (_map is { IsDisposed: false })
         {
             if (Tool == TileTool.Pick) TileTools.Pick(_map, Area(x, y));
-            else if (Tool == TileTool.Box) Apply(Area(x, y));
+            else if (Tool is TileTool.Box or TileTool.BoxErase)
+            {
+                // Like Unity's Box tool, the modifier on release decides which operation to commit.
+                _undo = new TerrainPainter.Stroke(_map, Erasing ? TileTool.BoxErase : TileTool.Box);
+                Apply(Area(x, y));
+            }
             else Drag(x, y);
         }
         Finish();

@@ -124,8 +124,32 @@ public sealed class PainterChecks : MonoBehaviour
         Frame(-6, 0, KeyCode.ShiftLeft, true);
         Frame(-4, -2, KeyCode.ShiftLeft);
         Expect(map.GetCell(-6, 0) == 0 && map.GetCell(-4, -2) == 0, "Shift box erase");
+        // Unity applies Shift to Box at release, even when it was pressed mid-drag.
+        Frame(30, 3, hold: true);
+        Frame(31, 2, KeyCode.ShiftLeft);
+        Expect(map.GetCell(30, 3) == 0 && map.GetCell(32, 3) != 0, "late Shift box erase");
+        Frame(3, 0, KeyCode.D);
+        TileTools.Atlas(map, 0, 0, 1, 1, fromPalette: true);
+        Expect(TileTools.Tool == TileTool.Erase, "palette switched off eraser");
+        Frame(4, -1, KeyCode.ShiftLeft, true);
+        Frame(3, 1, KeyCode.ShiftLeft, true);
+        Expect(map.GetCell(4, -1) == 2, "premature erase");
+        Expect(Frame(3, 1) && TileTools.Tool == TileTool.Erase && map.GetCell(4, -1) == 0 &&
+            map.GetCell(3, 0) == 0 && map.GetCell(2, 1) == 2, "reverse eraser box");
+        TileTools.Choose(TileTool.BoxErase);
+        Frame(2, 1, hold: true);
+        Frame(2, -1, KeyCode.Escape, true);
+        Expect(Frame(2, -1) && map.GetCell(2, 1) == 2, "cancel leaked selection click");
+        Frame(2, 1, hold: true);
+        Frame(2, -1, hold: true, hover: false);
+        Expect(Frame(2, -1) && map.GetCell(2, 1) == 2, "viewport re-entry leaked selection click");
+        Frame(2, 1, hold: true);
+        Expect(Frame(2, -1) && map.GetCell(2, 1) == 0 && map.GetCell(2, -1) == 0, "explicit box eraser");
+        Frame(32, 3, KeyCode.D);
+        Frame(32, 3, hold: true);
+        Expect(Frame(32, 3) && map.GetCell(33, 2) == 0, "eraser footprint");
         Frame(0, 0, KeyCode.Escape);
-        Expect(!editor.SuppressesTransformGizmo, "Esc");
+        Expect(!editor.SuppressesTransformGizmo && !Frame(2, 1, hold: true) && !Frame(2, 1), "Esc");
         editor.OnDeactivate();
 
         var settings = new SpriteImportSettings();

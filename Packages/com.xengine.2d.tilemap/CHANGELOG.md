@@ -2,9 +2,9 @@
 
 ## Unreleased
 
+- Added Box Erase, palette-sized erasers and Shift-drag erasing. Keep the target layer selected when a stroke ends or is cancelled.
 - Added Undo and Redo to Tile Painter with shared editor history, separate atlas edits, named strokes, and a macOS Shift+Cmd+Z shortcut over painting surfaces.
 - Empty layers now show a texture picker and a large drop target. Reapply detected slices to a single-tile atlas with one click.
-
 - Shared Paint, Box, Pick, Erase and Fill between Scene and Tile Painter with B/U/I/D/G shortcuts.
 - Added rectangular stamps, predicted terrain edges, a layer selector and texture drop with grid slicing.
 - Added Terrain Tilemap layers, the dockable Tile Painter and a Scene brush with stroke undo.

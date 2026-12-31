@@ -32,9 +32,10 @@ internal sealed class TilePreview
         _edits.Clear();
         _tiles.Clear();
         _tool = gesture.Active ? gesture.Tool : TileTools.Effective;
-        _bounds = !gesture.Active && _tool is TileTool.Pick or TileTool.Box or TileTool.Fill
+        _bounds = !gesture.Active && _tool is TileTool.Pick or TileTool.Box or TileTool.BoxErase or TileTool.Fill
             ? new TileArea(x, y, 1, 1) : gesture.Area(x, y);
-        if (gesture.Active ? gesture.Erasing : _tool == TileTool.Box && Input.IsShiftPressed) _tool = TileTool.Erase;
+        if (gesture.Active ? gesture.Erasing : _tool == TileTool.BoxErase || (_tool == TileTool.Box && Input.IsShiftPressed))
+            _tool = TileTool.Erase;
         if (_tool is TileTool.Pick or TileTool.Pan || _bounds.Count > Budget) return;
         if (_tool == TileTool.Fill)
         {
