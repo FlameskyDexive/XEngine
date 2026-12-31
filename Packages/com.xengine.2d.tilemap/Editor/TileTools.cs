@@ -48,11 +48,29 @@ internal static class TileTools
         Hint = "";
     }
 
+    private static long _lastRedoFrame = -1;
+
     internal static void Shortcuts()
     {
-        if (PickHeld || Input.IsAltPressed || Input.IsShiftPressed || Input.GetMouseButton(1) ||
-            Input.GetMouseButton(2) || ShortcutManager.IsRebinding || ContextMenu.IsOpen || Modal.IsOpen ||
+        if (Input.IsAltPressed || Input.GetMouseButton(1) || Input.GetMouseButton(2) ||
+            ShortcutManager.IsRebinding || ContextMenu.IsOpen || Modal.IsOpen ||
             Origami.ActivePaper?.WantsCaptureKeyboard == true) return;
+        // The editor already handles Cmd+Z and Cmd+Y globally. Offer the Mac redo
+        // chord only over a drawing surface and leave custom bindings in charge.
+        if (Input.IsShiftPressed)
+        {
+            if ((Input.GetKey(KeyCode.SuperLeft) || Input.GetKey(KeyCode.SuperRight)) &&
+                !Input.IsCtrlPressed && !Input.GetMouseButton(0) && Input.GetKeyDown(KeyCode.Z) &&
+                RuntimeUtils.IsMac() && _lastRedoFrame != Time.FrameCount && !Undo.IsContinuous &&
+                ReferenceEquals(ShortcutManager.GetBinding("Global/Redo"), ShortcutManager.GetDefault("Global/Redo")) &&
+                ShortcutManager.FindConflicts("", new ShortcutBinding(KeyCode.Z, ctrl: true, shift: true)).Count == 0)
+            {
+                _lastRedoFrame = Time.FrameCount;
+                if (Undo.CanRedo) Undo.PerformRedo();
+            }
+            return;
+        }
+        if (PickHeld) return;
         if (Input.GetKeyDown(KeyCode.Escape)) { Enabled = false; return; }
         if (Input.GetMouseButton(0)) return;
         for (int i = 0; i < Keys.Length; i++)
@@ -188,7 +206,7 @@ internal sealed class TileGesture
         _y = _lastY = y;
         TileTools.Hint = "";
         if (tool == TileTool.Pick) return;
-        _undo = new TerrainPainter.Stroke(map);
+        _undo = new TerrainPainter.Stroke(map, tool, Erasing);
         if (tool is TileTool.Paint or TileTool.Erase) Stamp(x, y);
         if (tool == TileTool.Fill)
         {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added Undo and Redo to Tile Painter with shared editor history, separate atlas edits, named strokes, and a macOS Shift+Cmd+Z shortcut over painting surfaces.
 - Empty layers now show a texture picker and a large drop target. Reapply detected slices to a single-tile atlas with one click.
 
 - Shared Paint, Box, Pick, Erase and Fill between Scene and Tile Painter with B/U/I/D/G shortcuts.

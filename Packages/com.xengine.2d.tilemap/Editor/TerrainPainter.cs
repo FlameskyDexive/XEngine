@@ -63,6 +63,28 @@ public sealed partial class TerrainPainter : DockPanel
             .Tooltip(tip).OnClick(action, static (callback, _) => callback());
     }
 
+    private void HistoryButton(Paper paper, bool redo, float width)
+    {
+        bool enabled = (redo ? Undo.CanRedo : Undo.CanUndo) && !_gesture.Active && !Undo.IsContinuous;
+        string label = redo ? Ui("重做", "Redo") : Ui("撤销", "Undo");
+        var button = paper.Box(redo ? "tile_redo" : "tile_undo").Size(width, 25).Rounded(4)
+            .BackgroundColor(enabled ? EditorTheme.Hover : EditorTheme.Glass)
+            .Text(label, EditorTheme.DefaultFont!).FontSize(EditorTheme.FontSizeSmall)
+            .TextColor(enabled ? EditorTheme.Ink500 : EditorTheme.Ink300).Alignment(TextAlignment.MiddleCenter);
+        if (enabled) button.OnClick(redo, static (forward, e) =>
+        {
+            if (e.Button != PaperMouseBtn.Left || Application.IsPlaying || Undo.IsContinuous) return;
+            if (forward) Undo.PerformRedo();
+            else Undo.PerformUndo();
+        });
+        if (paper.IsElementHovered(button._handle.Data.ID))
+        {
+            var binding = ShortcutManager.GetBinding(redo ? "Global/Redo" : "Global/Undo");
+            string keys = ShortcutManager.GetDisplayString(binding);
+            button.Tooltip(label + "   " + keys, redo ? Undo.RedoDescription : Undo.UndoDescription);
+        }
+    }
+
     /// <inheritdoc/>
     public override void OnGUI(Paper paper, float width, float height)
     {
@@ -98,14 +120,20 @@ public sealed partial class TerrainPainter : DockPanel
         }
         using (paper.Row("tile_layers").Width(width).Height(37).ChildTop(6).ChildLeft(7).RowBetween(6).Enter())
         {
-            string? file = width >= 570 && !string.IsNullOrEmpty(_atlasFile) ? "    ·    " + _atlasFile : null;
+            bool narrow = width < 550;
+            float historyWidth = narrow ? 41 : 51;
+            float layerWidth = narrow ? 64 : 83, atlasWidth = narrow ? 98 : 114;
+            float targetWidth = width - layerWidth - (map == null ? 0 : atlasWidth + 6) - 2 * historyWidth - 32;
+            string? file = width >= 640 && !string.IsNullOrEmpty(_atlasFile) ? "    ·    " + _atlasFile : null;
             Button(paper, "tile_target", map is null ? Ui("选择图层…", "Select Tilemap...") :
-                Ui("图层    /    ", "Layer    /    ") + map.GameObject.Name + file + "    ...",
-                width - (map == null ? 103 : 223), Ui("切换图层", "Change active layer"), OpenLayers);
-            Button(paper, "tile_new", Ui("+ 图层", "+ Layer"), 83, Ui("在上方新建图层", "Create a layer above this one"), NewLayer);
+                (narrow ? "" : Ui("图层    /    ", "Layer    /    ")) + map.GameObject.Name + file + "    ...",
+                targetWidth, Ui("切换图层", "Change active layer"), OpenLayers);
+            Button(paper, "tile_new", Ui("+ 图层", "+ Layer"), layerWidth, Ui("在上方新建图层", "Create a layer above this one"), NewLayer);
             if (map != null)
-                Button(paper, "tile_choose", Ui("选择图集…", "Choose atlas..."), 114,
+                Button(paper, "tile_choose", Ui("选择图集…", "Choose atlas..."), atlasWidth,
                     _atlasFile ?? Ui("选择 Project 里的纹理", "Pick a texture from Project"), ChooseTexture);
+            HistoryButton(paper, false, historyWidth);
+            HistoryButton(paper, true, historyWidth);
         }
         if (map is null)
         {
@@ -193,7 +221,8 @@ public sealed partial class TerrainPainter : DockPanel
         if (Scene.Current is null) return;
         int order = _map is { IsDisposed: false } ? _map.SortingOrder + 1 : 0;
         var go = XEngine.Editor.GUI.Panels.HierarchyPanel.CreateGameObject($"Terrain {order}",
-            _map is { IsDisposed: false } ? _map.GameObject.Parent : null, beginRename: false);
+            _map is { IsDisposed: false } ? _map.GameObject.Parent : null, beginRename: false, registerUndo: false);
+        Undo.RegisterCreatedObject(go, Ui("新建地形图层", "Create terrain layer"));
         var map = go.AddComponent<TerrainTilemap>();
         map.SortingOrder = order;
         if (_map is { IsDisposed: false })
@@ -287,8 +316,18 @@ public sealed partial class TerrainPainter : DockPanel
         private readonly Guid _id;
         private readonly List<(int x, int y, int before, int after)> _changes = [];
 
-        internal Stroke(TerrainTilemap map)
+        private readonly string _description;
+
+        internal Stroke(TerrainTilemap map, TileTool tool = TileTool.Paint, bool erasing = false)
         {
+            _description = tool switch
+            {
+                TileTool.Box when erasing => Ui("框选擦除", "Erase tile rectangle"),
+                TileTool.Box => Ui("矩形填充", "Fill tile rectangle"),
+                TileTool.Fill => Ui("连通填充", "Flood fill"),
+                TileTool.Erase => Ui("擦除图块", "Erase tiles"),
+                _ => Ui("绘制图块", "Paint Terrain")
+            };
             _id = map.Identifier;
             map.CellChanged += Record;
         }
@@ -299,7 +338,7 @@ public sealed partial class TerrainPainter : DockPanel
         {
             map.CellChanged -= Record;
             if (_changes.Count == 0) return;
-            Undo.RegisterAction("Paint Terrain", () => Replay(false), () => Replay(true));
+            Undo.RegisterAction(_description, () => Replay(false), () => Replay(true));
             EditorSceneManager.MarkDirty();
         }
 

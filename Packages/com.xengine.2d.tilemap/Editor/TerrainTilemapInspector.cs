@@ -22,7 +22,8 @@ public sealed class TerrainTilemapInspector : CustomEditor
     [MenuItem("GameObject/2D/Terrain Tilemap", priority: 42)]
     private static void Create()
     {
-        GameObject go = HierarchyPanel.CreateGameObject("Terrain Tilemap", MenuContext.ActiveGameObject);
+        GameObject go = HierarchyPanel.CreateGameObject("Terrain Tilemap", MenuContext.ActiveGameObject, registerUndo: false);
+        Undo.RegisterCreatedObject(go, TerrainPainter.Ui("新建地形图层", "Create terrain layer"));
         go.AddComponent<TerrainTilemap>();
         Selection.Select(go);
         TerrainPainter.Open();
@@ -40,10 +41,8 @@ public sealed class TerrainTilemapInspector : CustomEditor
                 typeof(AssetRef<Texture2D>), map.Atlas, value =>
                 {
                     if (map.IsDisposed || Application.IsPlaying || value is not AssetRef<Texture2D> atlas || atlas.IsExplicitNull) return;
-                    Undo.Snapshot(map);
-                    map.Atlas = atlas;
-                    MatchGrid(map);
-                    Changed(map);
+                    var (cols, rows) = MatchGrid(atlas);
+                    TerrainPainter.ChangeSheet(map, atlas, cols, rows);
                 });
             return;
         }
@@ -52,7 +51,8 @@ public sealed class TerrainTilemapInspector : CustomEditor
         var previous = map.Atlas.AssetID;
         PropertyGridUtils.Draw(paper, id + "_settings", target, _ =>
         {
-            if (map.Atlas.AssetID != previous && map.CellCount == 0) MatchGrid(map);
+            if (map.Atlas.AssetID != previous && map.CellCount == 0 && !map.Atlas.IsExplicitNull)
+                (map.Columns, map.Rows) = MatchGrid(map.Atlas);
             Changed(map);
         });
         Origami.Label(paper, id + "_rules", "Overrides   ·   + Match    − Exclude    · Any").Show();
@@ -109,12 +109,12 @@ public sealed class TerrainTilemapInspector : CustomEditor
         Neighbours.SouthWest, Neighbours.South, Neighbours.SouthEast
     ];
 
-    private static void MatchGrid(TerrainTilemap map)
+    private static (int cols, int rows) MatchGrid(AssetRef<Texture2D> atlas)
     {
-        if (map.Atlas.IsExplicitNull) return;
-        map.Atlas.EnsureLoaded();
-        if (map.Atlas.Res is { IsDisposed: false } texture)
-            (map.Columns, map.Rows) = TerrainPainter.Slice((int)texture.Width, (int)texture.Height, TextureSpriteMeta.Load(map.Atlas.AssetID));
+        atlas.EnsureLoaded();
+        return atlas.Res is { IsDisposed: false } texture
+            ? TerrainPainter.Slice((int)texture.Width, (int)texture.Height, TextureSpriteMeta.Load(atlas.AssetID))
+            : (1, 1);
     }
 
     private static void Changed(TerrainTilemap map)

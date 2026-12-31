@@ -293,7 +293,7 @@ public sealed partial class TerrainPainter
             {
                 NewLayer();
                 if (Selection.ActiveObject is GameObject go && go.GetComponent<TerrainTilemap>() is { } layer)
-                    SetAtlas(layer, asset, cols, rows);
+                    SetAtlas(layer, asset, cols, rows, created: true);
             });
             menu.Item(Ui("替换当前图集 · ", "Replace atlas on ") + map.GameObject.Name, () => SetAtlas(map, asset, cols, rows));
         });
@@ -314,16 +314,47 @@ public sealed partial class TerrainPainter
             () => SetAtlas(map, default, 8, 18));
     }
 
-    private void SetAtlas(TerrainTilemap map, AssetRef<Texture2D> atlas, int cols, int rows)
+    // Keep only the atlas and grid in history. A full component snapshot would copy
+    // every painted cell and coalesce unrelated slice clicks into one property edit.
+    private readonly record struct Sheet(AssetRef<Texture2D> Atlas, int Columns, int Rows)
+    {
+        internal void Apply(TerrainTilemap map)
+        {
+            map.Atlas = Atlas;
+            map.Columns = Columns;
+            map.Rows = Rows;
+            map.Refresh();
+        }
+
+        internal void Restore(Guid id)
+        {
+            if (Undo.FindComponent(id) is TerrainTilemap map) Apply(map);
+        }
+    }
+
+    internal static void ChangeSheet(TerrainTilemap map, AssetRef<Texture2D> atlas, int cols, int rows, bool created = false)
+    {
+        var before = new Sheet(map.Atlas, map.Columns, map.Rows);
+        var after = new Sheet(atlas, cols, rows);
+        if (before == after) return;
+        // RegisterCreatedObject already captures the finished layer at the end of this frame.
+        if (!created)
+        {
+            Guid id = map.Identifier;
+            string action = map.Atlas == atlas ? Ui("图集切片", "Slice atlas")
+                : atlas.IsExplicitNull ? Ui("移除图集", "Remove atlas")
+                : map.Atlas.IsExplicitNull ? Ui("导入图集", "Assign atlas") : Ui("替换图集", "Replace atlas");
+            Undo.RegisterAction(action, () => before.Restore(id), () => after.Restore(id));
+        }
+        after.Apply(map);
+        EditorSceneManager.MarkDirty();
+    }
+
+    private void SetAtlas(TerrainTilemap map, AssetRef<Texture2D> atlas, int cols, int rows, bool created = false)
     {
         if (map.IsDisposed || Application.IsPlaying || !ReferenceEquals(map.GameObject.Scene, Scene.Current)) return;
         Activate(map);
-        Undo.Snapshot(map);
-        map.Atlas = atlas;
-        map.Columns = cols;
-        map.Rows = rows;
-        map.Refresh();
-        EditorSceneManager.MarkDirty();
+        ChangeSheet(map, atlas, cols, rows, created);
         TileTools.SelectLayer(map);
         Source(!atlas.IsExplicitNull);
         if (_atlas) TileTools.Atlas(map, 0, 0, 0, 0);

@@ -63,6 +63,9 @@ public sealed class StrokeProbe : MonoBehaviour
             Result = "Ray picked the wrong cell";
             return;
         }
+        // The sample uses the procedural atlas, so its rendered grid stays 8 × 18.
+        // Include an explicit slice edit to check both settings and cells on replay.
+        TerrainPainter.ChangeSheet(map, map.Atlas, 4, 9);
         var stroke = new TerrainPainter.Stroke(map);
         map.PaintLine(-2, 2, 2, 2, 2);
         map.SetCell(0, 2, 3);

@@ -27,6 +27,11 @@ def check(root, graphics, output):
             raise RuntimeError((args, proc.stdout, proc.stderr))
         return json.loads(proc.stdout)
 
+    def island_grid():
+        components = cli("component", "get", "Island", "TerrainTilemap")["object"]["components"]
+        values = next(c["values"] for c in components if c["type"] == "TerrainTilemap")
+        return values["Columns"], values["Rows"]
+
     def capture():
         shot = Path(cli("screenshot")["path"])
         data = shot.read_bytes()
@@ -60,14 +65,18 @@ def check(root, graphics, output):
         expected = capture()
         cli("restart")
         assert capture() == expected, "scene or palette did not round-trip"
+        original_grid = island_grid()
         cli("component", "add", "Island", "StrokeProbe")
+        assert island_grid() == (4, 9) and original_grid != (4, 9), "slice edit"
         components = cli("component", "get", "Island", "StrokeProbe")["object"]["components"]
         assert next(v["values"]["Result"] for v in components if v["type"] == "StrokeProbe") == "PASS"
         painted = capture()
         assert painted != expected, "brush did not update previously rendered chunks"
         cli("undo")
+        assert island_grid() == original_grid, "undo slice edit"
         assert capture() == expected, "undo"
         cli("redo")
+        assert island_grid() == (4, 9), "redo slice edit"
         assert capture() == painted, "redo"
         cli("undo")
         cli("play")
