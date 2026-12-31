@@ -29,8 +29,8 @@ public readonly struct VerticalOccluder(Float2 startXZ, Float2 endXZ, float bott
 /// </summary>
 public sealed class VirtualGeometryOcclusion
 {
-    private const int Columns = 512;
-    private const int Rows = 64;
+    private const int Columns = 1024;
+    private const int Rows = 128;
     private const float PerRadian = Columns / (2f * MathF.PI);
     private static readonly Float2[] s_directions = Directions();
     private readonly float[] _depth = new float[Columns * Rows];
@@ -104,8 +104,29 @@ public sealed class VirtualGeometryOcclusion
         BuildDepth(reflected, walls, maxDistance, margin, height, additionalEyes);
     }
 
+    /// <summary>
+    /// Visibility for a planar image sampled with ripples, a roughness kernel or
+    /// other UV offsets. The ray to a neighbouring texel need not pass through
+    /// the visible receiver. Only opaque panels in the reflected render survive
+    /// this test. Supply world eyes before reflection and the shader's minimum
+    /// height above the plane. An empty path represents a stationary camera.
+    /// </summary>
+    public void BuildDistortedReflection(in Float3 eye, float height, ReadOnlySpan<VerticalOccluder> walls,
+        ReadOnlySpan<Float3> additionalEyes, float maxDistance = 180f, float margin = .6f,
+        float clipOffset = 0)
+    {
+        _valid = false;
+        if (!(eye.Y > height) || !float.IsFinite(height) ||
+            !(clipOffset >= 0) || !float.IsFinite(height + clipOffset)) return;
+        foreach (ref readonly var sample in additionalEyes)
+            if (!(sample.Y > height)) return;
+        var reflected = new Float3(eye.X, 2f * height - eye.Y, eye.Z);
+        BuildDepth(reflected, walls, maxDistance, margin, height, additionalEyes, height + clipOffset);
+    }
+
     private void BuildDepth(in Float3 eye, ReadOnlySpan<VerticalOccluder> walls,
-        float maxDistance, float margin, float? reflector, ReadOnlySpan<Float3> additionalEyes = default)
+        float maxDistance, float margin, float? reflector, ReadOnlySpan<Float3> additionalEyes = default,
+        float? clipAt = null)
     {
         _eye = eye;
         _margin = MathF.Max(0f, margin);
@@ -137,7 +158,9 @@ public sealed class VirtualGeometryOcclusion
             // Keep only the solid portion above the reflector. If it reaches
             // the surface, the two intervals meet without an artificial seam.
             float low = wall.Bottom;
-            if (reflector is { } h)
+            if (clipAt.HasValue)
+                low = MathF.Max(low, clipAt.Value);
+            else if (reflector is { } h)
             {
                 if (!(wall.Top > h)) continue;
                 if (low <= h) low = 2 * h - wall.Top;
@@ -146,7 +169,7 @@ public sealed class VirtualGeometryOcclusion
             float top = wall.Top - eye.Y - _margin;
             if (!(top > bottom)) continue;
             var normal = new Float2(-dz * invLength, dx * invLength);
-            bool gap = reflector is { } level && wall.Bottom > level;
+            bool gap = !clipAt.HasValue && reflector is { } level && wall.Bottom > level;
             float secondLow = gap ? 2 * reflector.GetValueOrDefault() - wall.Top - eye.Y + _margin : 0;
             float secondHigh = gap ? 2 * reflector.GetValueOrDefault() - wall.Bottom - eye.Y - _margin : 0;
             if (!additionalEyes.IsEmpty)

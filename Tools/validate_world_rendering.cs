@@ -447,6 +447,20 @@ static void CheckReflection()
         field.BuildReflection(eye, 2, [raised], margin:.1f);
         field.BuildReflection(new(0, 3, 0), 2, [raised], margin:.1f);
         Check(!field.IsOccluded(target, .1f), "Stale visibility for an invalid reflected eye.");
+
+        var observer = new Float3(0, 8, 0);
+        var visible = new Float3(0, 34, 80 * sign);
+        field.BuildDistortedReflection(observer, 2, [raised], [], margin: .1f);
+        Check(!field.IsOccluded(target, .1f), "An offset sample inherited a foreground silhouette.");
+        Check(field.IsOccluded(visible, .1f), "A post-reflection blocker should still cull geometry.");
+        field.BuildDistortedReflection(observer, 2, [raised], [], margin: .1f, clipOffset: 4);
+        Check(!field.IsOccluded(visible, .1f), "A clipped wall hid a sample in the reflection pass.");
+        field.BuildDistortedReflection(observer, 2, [raised], [new(14, 8, 0)], margin: .1f);
+        Check(!field.IsOccluded(visible, .1f), "A moving reflection lost the view past a corner.");
+        field.BuildDistortedReflection(observer, 2, [raised], [new(0, 1, 0)], margin: .1f);
+        Check(!field.IsOccluded(visible, .1f), "Stale distorted visibility below the plane.");
+        field.BuildDistortedReflection(observer, 2, [raised], [], clipOffset: float.NaN);
+        Check(!field.IsOccluded(visible, .1f), "Invalid clipping must retain the candidate.");
     }
 }
 
