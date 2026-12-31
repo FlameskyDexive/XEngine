@@ -341,6 +341,16 @@ Depth visualization can use `cut.RangesByDepth(filter)` and
 visible clusters of equal depth while preserving the individual colors on
 both sides of each depth transition.
 
+The occlusion field stores 1024 azimuth columns of 256 elevation bins.
+Each view needs about 1 MiB of reusable CPU scratch. A bin must be fully
+covered before it can hide anything. To query a cluster, the field
+projects its bounding sphere using the upper and lower tangent slopes,
+rounds the projection outwards and checks the nearest face of the sphere
+against all overlapping bins. A camera inside or too close to a bound
+keeps the cluster. The four-lane and scalar paths use the same depth
+comparisons. Validate both with `Tools/validate_world_rendering.cs`,
+running the scalar case with `DOTNET_EnableHWIntrinsic=0`.
+
 For large instances that pass the coarse visibility test, call
 `occlusion.MayHideCenters(center, radius)` before enabling per-cluster
 occlusion. Use the world position of `mesh.Low + mesh.Extent * 0.5f` and

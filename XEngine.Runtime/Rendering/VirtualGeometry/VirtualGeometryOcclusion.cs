@@ -4,6 +4,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 using XEngine.Vector;
 
@@ -30,7 +31,7 @@ public readonly struct VerticalOccluder(Float2 startXZ, Float2 endXZ, float bott
 public sealed class VirtualGeometryOcclusion
 {
     private const int Columns = 1024;
-    private const int Rows = 128;
+    private const int Rows = 256;
     private const float PerRadian = Columns / (2f * MathF.PI);
     private static readonly Float2[] s_directions = Directions();
     private readonly float[] _depth = new float[Columns * Rows];
@@ -301,7 +302,21 @@ public sealed class VirtualGeometryOcclusion
             if (row0 >= row1) continue;
             ref float nearest = ref _nearest[(i & (Columns - 1)) >> Shift];
             nearest = MathF.Min(nearest, zFar);
-            for (int row = row0; row < row1; row++)
+            // Both bounds come from Row and the interval is half-open.
+            // Vector loads stay inside the column. Keep the scalar tail.
+            int row = row0;
+            if (Vector128.IsHardwareAccelerated && row1 - row >= 4)
+            {
+                var value = Vector128.Create(zFar);
+                ref float rowBase = ref _depth[column];
+                for (; row + 4 <= row1; row += 4)
+                {
+                    var depths = Vector128.LoadUnsafe(ref rowBase, (nuint)row);
+                    Vector128.StoreUnsafe(Vector128.Min(value, depths),
+                        ref rowBase, (nuint)row);
+                }
+            }
+            for (; row < row1; row++)
             {
                 ref float depth = ref _depth[column + row];
                 depth = MathF.Min(depth, zFar);
@@ -343,16 +358,45 @@ public sealed class VirtualGeometryOcclusion
         Float3 v = center - _eye;
         float r = radius + _margin;
         float d2 = v.X * v.X + v.Z * v.Z;
-        if (!(d2 > 9f * r * r) || !float.IsFinite(d2) || !float.IsFinite(v.Y)) return false;
+        if (!(d2 > 1.125f * r * r) || !float.IsFinite(d2) || !float.IsFinite(v.Y)) return false;
         float d = MathF.Sqrt(d2);
-        float front = d - r, back = d + r;
-        float lo = v.Y - r, hi = v.Y + r;
-        int row0 = Math.Clamp((int)Row(lo / (lo > 0 ? back : front)), 0, Rows-1);
-        int row1 = Math.Clamp((int)Row(hi / (hi > 0 ? front : back)), 0, Rows-1);
+        float front = d - r;
+        // Tangents to the sphere in a vertical plane through its center.
+        // Bounding a sphere by its axial box overestimates the occupied
+        // rows, especially for high angles looking down on a building.
+        float q = d2 - r * r;
+        float middle = v.Y * d;
+        float delta = r * MathF.Sqrt(q + v.Y * v.Y);
+        float low = (middle - delta) / q;
+        float high = (middle + delta) / q;
+        if (!float.IsFinite(low) || !float.IsFinite(high)) return false;
+        // Round towards visibility at a bin boundary.
+        int row0 = Math.Clamp((int)(Row(low) - .002f), 0, Rows-1);
+        int row1 = Math.Clamp((int)(Row(high) + .002f), 0, Rows-1);
         float angle = MathF.Atan2(v.X, v.Z) * PerRadian;
-        float extent = PerRadian * r / front; // upper bound for asin(r/d)
+        float extent = PerRadian * r / MathF.Sqrt(q) + .002f; // tan(asin(r/d)) >= asin(r/d)
         int start = (int)MathF.Floor(angle - extent);
         int end = (int)MathF.Floor(angle + extent);
+        // Reject a visible upper corner before scanning the interior.
+        int right = (end & (Columns - 1)) * Rows;
+        if (_depth[right + row1] >= front) return false;
+        // For spans of at least four rows the final vector ends on row1.
+        // Overlapping a prior vector is harmless for this read-only maximum.
+        if (Vector128.IsHardwareAccelerated && row1 - row0 >= 3)
+        {
+            var nearest = Vector128.Create(front);
+            for (int col = start; col <= end; ++col)
+            {
+                int index = (col & (Columns - 1)) * Rows;
+                ref float rowBase = ref _depth[index];
+                for (int row = row0; row < row1 - 3; row += 4)
+                    if (Vector128.GreaterThanOrEqualAny(
+                        Vector128.LoadUnsafe(ref rowBase, (nuint)row), nearest)) return false;
+                if (Vector128.GreaterThanOrEqualAny(
+                    Vector128.LoadUnsafe(ref rowBase, (nuint)(row1 - 3)), nearest)) return false;
+            }
+            return true;
+        }
         for (int col = start; col <= end; ++col)
         {
             int index = (col & (Columns - 1)) * Rows;

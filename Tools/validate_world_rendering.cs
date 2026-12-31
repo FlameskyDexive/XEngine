@@ -20,6 +20,7 @@ CheckWorkingSet();
 CheckValidation();
 CheckFrameLifetime();
 CheckOcclusion();
+CheckOccludedSphereSilhouettes();
 CheckSweptOcclusion();
 CheckWallGather();
 CheckReflection();
@@ -539,6 +540,56 @@ static void CheckSweptOcclusion()
         Check(hidden > 20, $"Only {hidden} occlusions at z={z} reflection={mirror} base={bottom}");
     }
     Console.WriteLine($"PASS {rays} exact moving-eye wall intersections including mirrors");
+}
+
+static void CheckOccludedSphereSilhouettes()
+{
+    // Check the full angular projection of each reported hidden sphere, not
+    // just its center. Test all four edge planes from several moving eyes
+    // against a single known wall at high, low and near-horizontal angles.
+    var field = new VirtualGeometryOcclusion();
+    var random = new Random(256092);
+    int hidden = 0, outside = 0;
+    float Rand(float a, float b) => a + random.NextSingle() * (b - a);
+    for (int i = 0; i < 110; i++)
+    {
+        var (sin, cos) = MathF.SinCos(i * MathF.Tau / 110);
+        var normal = new Float3(sin, 0, cos);
+        var along = new Float3(cos, 0, -sin);
+        var up = new Float3(0, 1, 0);
+        float distance = Rand(4, 65), width = Rand(4, 33), height = Rand(3, 18);
+        float center = Rand(-1.15f, 1.15f) * distance;
+        var left = normal * distance - along * width;
+        var right = normal * distance + along * width;
+        var wall = new VerticalOccluder(new(left.X, left.Z), new(right.X, right.Z), center - height, center + height);
+        Float3[] eyes = [default, new(-.84f, .51f, -.33f), new(.46f, -.27f, .32f)];
+        field.BuildSwept(default, [wall], eyes, margin: 0);
+        for (int j = 0; j < 1600; j++)
+        {
+            float z = Rand(.92f, 6f) * distance;
+            float r = MathF.Pow(Rand(0, 1), 3) * (j % 4 == 0 ? z * .85f : 15f);
+            var c = normal * z + along * (Rand(-1.4f, 1.4f) * width * z / distance)
+                + up * ((center + Rand(-1.35f, 1.35f) * height) * z / distance);
+            if (!field.IsOccluded(c, r)) { outside++; continue; }
+            hidden++;
+            foreach (var eye in eyes)
+            {
+                var d = c - eye;
+                double plane = distance - Float3.Dot(eye, normal);
+                double depth = Float3.Dot(d, normal);
+                double x = Float3.Dot(d, along), y = d.Y;
+                double u = Float3.Dot(eye, along);
+                Check(depth - r >= plane - .0002, "Sphere in front of a wall was culled.");
+                Check(Covers(width + u, x) && Covers(width - u, -x) &&
+                      Covers(height + eye.Y - center, y) && Covers(height - eye.Y + center, -y),
+                      "Occluded sphere protrudes through an edge of the blocker.");
+                bool Covers(double edge, double side) =>
+                    edge * depth + side * plane + .0005 >= r * Math.Sqrt(edge * edge + plane * plane);
+            }
+        }
+    }
+    Check(hidden > 16000 && outside > 16000, "Trivial projected sphere test.");
+    Console.WriteLine($"PASS exact moving wall silhouettes, {hidden} occluded spheres and {outside} retained.");
 }
 
 static void CheckOcclusion()
