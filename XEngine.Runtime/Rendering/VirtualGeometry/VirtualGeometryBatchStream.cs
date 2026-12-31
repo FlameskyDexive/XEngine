@@ -63,7 +63,7 @@ public sealed class VirtualGeometryBatchStream : IDisposable
     private struct Demand
     {
         public int Priority;
-        public bool Drawn;
+        public bool Drawn, Anticipated;
     }
 
     /// <summary>Reusable set of levels visible from one or more predicted cameras.</summary>
@@ -225,6 +225,15 @@ public sealed class VirtualGeometryBatchStream : IDisposable
 
     public void BeginSelection() => Array.Clear(_pending);
 
+    // While outside a refinement boundary, warm the incoming pages with
+    // spare capacity. Neither current draws nor recorded camera plans change.
+    internal bool CanAnticipate => _admitted != null || ReadyGroups < GroupCount;
+
+    internal void Anticipate(Level level)
+    {
+        if (level.Group >= 0) _pending[level.Group].Anticipated = true;
+    }
+
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     internal bool RequestGroup(Level level, int priority)
     {
@@ -320,7 +329,13 @@ public sealed class VirtualGeometryBatchStream : IDisposable
     }
 
     private int Priority(int i)
-        => _visible[i].Priority > 0 ? _visible[i].Priority + int.MaxValue / 2 : _prefetch[i];
+    {
+        // Ranks are bounded by int.MaxValue / 2. Reserve 1 for speculative
+        // requests so even the lowest explicit camera hint always wins.
+        if (_visible[i].Priority > 0) return _visible[i].Priority + int.MaxValue / 2 + 1;
+        if (_prefetch[i] > 0) return _prefetch[i] + 1;
+        return _visible[i].Anticipated ? 1 : 0;
+    }
 
     private long Score(int i)
     {
@@ -328,7 +343,7 @@ public sealed class VirtualGeometryBatchStream : IDisposable
         // Keep already mapped addresses through small changes in screen area.
         // The residency margin must never put a prediction ahead of a live view.
         long rank = _visible[i].Priority;
-        return rank == 0 ? _prefetch[i] : (1L << 34) + rank * (_groups[i].VertexBase >= 0 ? 9 : 8);
+        return rank == 0 ? Priority(i) : (1L << 34) + rank * (_groups[i].VertexBase >= 0 ? 9 : 8);
     }
 
     private void Prioritize()
@@ -394,16 +409,24 @@ public sealed class VirtualGeometryBatchStream : IDisposable
                 return true;
             }
 
+            // Speculation may consume spare storage only. Never evict a
+            // resident address just to get closer to a future threshold.
+            if (Priority(index) == 1) return false;
             int victim = -1;
             for (int j = 0; j < _groups.Length; j++)
             {
                 var other = _groups[j];
-                if (other.VertexBase < 0 || _visible[j].Drawn || other.Touched >= frame) continue;
+                if (other.VertexBase < 0 || _visible[j].Drawn) continue;
+                // A warm, unreferenced page can fragment either arena even
+                // when all admitted requests fit in total. Reclaim hints first.
+                if (Priority(j) == 1) { victim = j; break; }
+                if (other.Touched >= frame) continue;
                 if (_admitted != null ? _admitted[j] : _visible[j].Priority > 0 || Priority(j) >= Priority(index))
                     continue;
                 if (victim == -1 || other.Touched < _groups[victim].Touched) victim = j;
             }
             if (victim < 0) return false;
+            if (_admitted != null) _admitted[victim] = false;
             Release(_groups[victim]);
         }
     }

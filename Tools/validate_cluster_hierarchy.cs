@@ -481,8 +481,71 @@ static void CheckFilter(Batch source)
     Require(visible > 0 && hidden > 0, "No visibility changes");
 }
 
+static void CheckAnticipation(byte[] bytes, bool handheld, bool limited)
+{
+    var data = new Batch(BatchGeometryPageBuilder.Cook(bytes, handheld));
+    var limits = WorldRenderBudget.Resolve(WorldDeviceProfile.Detect(handheld));
+    // Leave space for a coarse dependency page but not the whole sheet.
+    // The desktop page alone can exceed the mobile fixture's working set.
+    long required = 0;
+    foreach (var group in data.Groups)
+        required += group.Vertices * 16L + (group.Indices + 1) / 2 * 4L;
+    var pool = limited ? limits with { GeometryBytes = required - 16 } : limits;
+    using var stream = new VirtualGeometryBatchStream(data, in pool);
+    Require((stream.CapacityBytes < required) == limited, "Fixture has the wrong admission mode");
+    using var cache = new WorldPageCache(limits);
+    var part = data.Meshes[0].Parts[0];
+    var history = new byte[part.Levels.Length];
+    var eye = part.Levels[^1].Center + new Float3(0, 0, 60);
+    float threshold = 0;
+    foreach (var level in part.Levels)
+    {
+        if (level.Group < 0) continue;
+        Float3 delta = eye - level.Center;
+        float distance = MathF.Sqrt(Float3.Dot(delta, delta)) - level.Radius;
+        threshold = MathF.Max(threshold, level.Error / MathF.Max(.01f, distance));
+    }
+    Require(threshold > 0, "No projected transition in the fixture");
+
+    int Select(float units)
+    {
+        stream.BeginSelection();
+        var projection = new VirtualGeometryProjection(eye, Float3.Zero, Quaternion.Identity,
+            new Float3(1, 1, 1), units * threshold, 1f, .01f);
+        var cut = new VirtualGeometryClusterCut(part, projection, history, stream);
+        int active = 0;
+        for (int i = 0; i + 1 < cut.Count; i++)
+            if (cut.Active(i)) active++;
+        stream.PublishSelection();
+        return active;
+    }
+
+    Require(Select(1.3f) == 0 && stream.PendingGroups == 0, "Requested pages outside the approach band");
+    Require(Select(1.08f) == 0 && stream.MissingGroups == 0 && stream.PendingGroups > 0,
+        "Approach hints changed the visible cut or failed to schedule IO");
+    Require(Select(1.3f) == 0 && stream.PendingGroups == 0,
+        "A cancelled approach leaked into visible requests");
+    Select(1.08f);
+    for (int i = 0; i < 2000 && stream.PendingGroups > 0; i++)
+    {
+        cache.BeginFrame(limits);
+        Require(!stream.Advance(cache), "A speculative upload caused a visible recut");
+        Thread.Sleep(1);
+    }
+    Require(stream.ReadyGroups > 0 && stream.PendingGroups == 0 && stream.Evictions == 0 &&
+        stream.MappedBytes <= stream.CapacityBytes, "Speculative residency violated the pool");
+    Require(Select(1.08f) == 0, "Early residency moved the visible threshold");
+    int refined = Select(.995f);
+    Require(refined > 0 && stream.MissingGroups == 0, "Missed the first frame crossing the boundary");
+    Require(Select(1.08f) == refined, "Retreat inside the hysteresis band flickered");
+    Require(Select(1.3f) == 0, "Retained detail beyond hysteresis");
+    Console.WriteLine($"PASS handheld={handheld} limited={limited} staged approach and retreat, {refined} refinements on crossing.");
+}
+
 static void CheckGpu(Batch source, byte[] bytes, bool handheld)
 {
+    CheckAnticipation(bytes, handheld, limited: false);
+    CheckAnticipation(bytes, handheld, limited: true);
     var paged = new Batch(BatchGeometryPageBuilder.Cook(bytes, handheld));
     var limits = WorldRenderBudget.Resolve(WorldDeviceProfile.Detect(handheld));
     using var stream = new VirtualGeometryBatchStream(paged, in limits);

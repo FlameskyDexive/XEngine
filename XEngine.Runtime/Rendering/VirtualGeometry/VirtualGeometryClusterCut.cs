@@ -145,10 +145,15 @@ public readonly ref struct VirtualGeometryClusterCut
         history[levels.Length - 1] = 1;
         _first = projection.InactivePrefix(part);
         if (_first != 0) history[.._first].Clear();
+        bool anticipate = stream is { CanAnticipate: true };
         for (int i = levels.Length - 2; i >= _first; i--)
         {
             Level level = levels[i];
             bool wanted = projection.Wants(level, history[i] == 1);
+            // Reuse the same conservative projection and hysteresis band as
+            // retreat. Warm pages on approach without moving the cut early.
+            if (anticipate && !wanted && projection.Wants(level, true))
+                stream!.Anticipate(level);
             // Request the full path concurrently. Rendering still waits for
             // every parent that carries a piece of this group's approximation.
             bool available = wanted && (stream != null ? stream.RequestGroup(level, priority) : level.Ready);
