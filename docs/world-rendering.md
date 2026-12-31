@@ -130,6 +130,11 @@ Each camera exposes `WorldBudget`. Its governor uses available device limits,
 reported memory and frame intervals. A zero memory reading means unknown.
 Desktop browsers use the desktop quality target. On handheld devices pressure
 can reduce the GI update quota, relax geometric error and reduce render scale.
+The last handheld step requires a two-second mean above 33.33 ms with
+more than one fifth of the frames above that interval, after the ordinary
+steps and their hold periods. It can halve the native dimensions subject
+to a 540-pixel short-side floor. The final step recovers after five stable
+windows below 21.5 ms. Frame sampling stays off during deterministic capture.
 Pressure clears gradually after frame times recover. Both device classes
 respect actual storage and upload limits. Compare missing groups and sets
 with `BudgetLimitedGroups` and `BudgetLimitedSets` when diagnosing a soft
@@ -352,7 +357,11 @@ budget's `PreferSectionFiltering`. Native desktop profiles with compute,
 floating point targets and at least six expansion slots qualify. At three
 selected triangles per target pixel the camera starts using coverage and
 keeps it until the density falls below two. This compares the total cut
-to the whole render target. Browsers and handheld profiles favor direct
+to the whole render target. On Android WebGPU adapter 5143:44050A31,
+same-frame compaction lost color while preserving the prepass. Both main
+and reflected passes retain the GPU-expanded indices on that adapter,
+including for explicit requests. This workaround does not disable compute,
+hierarchy selection or page streaming. Browsers and handheld profiles favor direct
 indexed draws. To test all compatible views, use `SectionFilter.Enabled`.
 The default is `SectionFilter.Disabled`. All three modes run the same
 cluster selection, prefetch and residency policy.

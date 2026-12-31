@@ -116,7 +116,7 @@ public readonly record struct WorldRenderBudget(
     {
         bool mobile = device.IsHandheld;
         bool web = device.IsBrowser;
-        pressure = Math.Clamp(pressure, 0, 3);
+        pressure = Math.Clamp(pressure, 0, mobile ? 4 : 3);
         long gpuMiB = device.LocalMemoryBytes / MiB;
         long systemMiB = device.SystemMemoryBytes / MiB;
         bool limited = !device.SupportsCompute || !device.SupportsFloatTargets
@@ -160,7 +160,7 @@ public readonly record struct WorldRenderBudget(
         int updates = mobile ? Math.Max(6, (limited ? 16 : 32) >> Math.Min(pressure, 2)) : int.MaxValue;
         return new WorldRenderBudget(
             geometryMiB * MiB, (poolMiB - geometryMiB) * MiB, stagingMiB * MiB,
-            Math.Max(1, uploadMiB >> Math.Min(pressure, 2)) * MiB, Math.Max(1, maxReads - pressure),
+            Math.Max(1, uploadMiB >> Math.Min(pressure, 2)) * MiB, Math.Max(1, maxReads - Math.Min(pressure, 3)),
             updates, mobile ? (limited ? GiQuality.Low : GiQuality.High) : GiQuality.Custom,
             1f - scaleSteps * .125f, mobile ? 1f + pressure * .25f : 1f, pressure)
         {
@@ -199,7 +199,7 @@ public readonly record struct WorldRenderBudget(
 public sealed class WorldRenderGovernor
 {
     private double _elapsed;
-    private int _count, _slow, _stable, _pressure, _hold;
+    private int _count, _slow, _overThirty, _stable, _pressure, _hold;
     private long _lastFrame = -1;
     private double _warmup;
     private int _shortSide;
@@ -276,7 +276,7 @@ public sealed class WorldRenderGovernor
     public void ResetPressure()
     {
         _warmup = _elapsed = 0;
-        _count = _slow = _stable = _pressure = _hold = _shortSide = 0;
+        _count = _slow = _overThirty = _stable = _pressure = _hold = _shortSide = 0;
         Current = WorldRenderBudget.Resolve(Device);
     }
 
@@ -300,7 +300,7 @@ public sealed class WorldRenderGovernor
     {
         if (!(milliseconds > 0 && milliseconds <= 250) || nativeShortSide <= 0)
         {
-            _elapsed = _count = _slow = _stable = 0;
+            _elapsed = _count = _slow = _overThirty = _stable = 0;
             return false;
         }
 
@@ -309,7 +309,7 @@ public sealed class WorldRenderGovernor
             _shortSide = nativeShortSide;
             if (Current.RenderScale < 1f && Current.RenderScale * nativeShortSide < 540)
             {
-                _elapsed = _count = _slow = _stable = 0;
+                _elapsed = _count = _slow = _overThirty = _stable = 0;
                 _hold = 1;
                 Current = WorldRenderBudget.Resolve(Device, _pressure, nativeShortSide);
                 return true;
@@ -319,18 +319,22 @@ public sealed class WorldRenderGovernor
         _elapsed += milliseconds;
         _count++;
         if (milliseconds > 19) _slow++;
+        if (milliseconds > 1000.0 / 30) _overThirty++;
         if (_elapsed < 2000) return false;
         double mean = _elapsed / _count;
         bool constrained = mean > 19.25 && _slow * 5 > _count;
-        bool spare = mean < 17.4 && _slow * 12 < _count;
-        _elapsed = _count = _slow = 0;
+        // Reserve the final handheld step for sustained sub-30 fps. A few
+        // long page uploads should not lower resolution on a healthy GPU.
+        bool severe = Device.IsHandheld && mean > 1000.0 / 30 && _overThirty * 5 > _count;
+        bool spare = _pressure == 4 ? mean < 21.5 : mean < 17.4 && _slow * 12 < _count;
+        _elapsed = _count = _slow = _overThirty = 0;
         if (_hold > 0) { _hold--; return false; }
 
         int prior = _pressure;
-        if (constrained)
+        if ((constrained && _pressure < 3) || severe)
         {
             _stable = 0;
-            _pressure = Math.Min(3, _pressure + 1);
+            _pressure = Math.Min(4, _pressure + 1);
         }
         else
         {

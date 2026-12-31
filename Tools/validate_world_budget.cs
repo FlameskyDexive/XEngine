@@ -159,6 +159,32 @@ Sample(g, 26, 1200, 720);
 Check(g.Current.RenderScale == .75f, "Dropped below the handheld resolution floor");
 g.Observe(20, 512);
 Check(g.Current.RenderScale == 1, "Window resize left the short side below the floor");
+// Sustained 20 fps, recovery and a high-refresh panel with rare stalls.
+var hot = new WorldRenderGovernor(phone with { IsBrowser = false });
+Sample(hot, 50, 400, 1216);
+Check(hot.Current.Pressure == 4 && hot.Current.RenderScale == .5f &&
+      hot.Current.GeometryPixelError == 3 && hot.Current.MaxGiUpdates > 0, "Sub-30 fps handheld did not adapt");
+Sample(hot, 25, 480, 1216);
+Check(hot.Current.Pressure == 4, "Unstable handheld recovery");
+Sample(hot, 20, 600, 1216);
+Check(hot.Current.Pressure == 3 && hot.Current.RenderScale == .625f, "Handheld did not leave the last step");
+for (int k = 0; k < 80; k++)
+{
+    Sample(hot, 24, 9, 1216);
+    Sample(hot, 145, 1, 1216);
+}
+Check(hot.Current.Pressure == 3, "Isolated stalls triggered emergency pressure");
+Sample(hot, 50, 200, 800);
+Check(hot.Current.Pressure == 4 && hot.Current.RenderScale == .75f, "Lost 540 pixel floor");
+Sample(hot, 16, 4000, 800);
+Check(hot.Current.Pressure == 0 && hot.Current.RenderScale == 1, "Long warm run failed to recover");
+foreach (var pc in new[] { desktop, browser })
+{
+    var full = new WorldRenderGovernor(pc);
+    Sample(full, 65, 500, 2160);
+    Check(full.Current.Pressure == 3 && full.Current.RenderScale == 1 &&
+        full.Current.GeometryPixelError == .36f, "Handheld pressure leaked to desktop");
+}
 var heldPages = g.Pages;
 Check(g.ClaimAtlas(1024), "Atlas reservation failed");
 g.AutomaticFrameSampling = false;
