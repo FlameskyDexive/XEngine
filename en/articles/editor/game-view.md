@@ -49,7 +49,9 @@ With View Mode switched to **Simulator**, the picture is placed inside a device 
 
 ## Frame capture
 
-The Game view is the source for screenshots and recorded data: `xengine-cli` and the in-editor AI tools grab frames through the active Game view (see [xengine-cli and MCP](../getting-started/cli-and-mcp.md)). While the Frame Debugger is open, it borrows the Game view's render target for its per-event replay preview.
+In the graphical editor, `xengine screenshot` and the MCP tool `runtime_screenshot` capture a frame from the Game view. The Frame Debugger also uses the Game view's render target for its per-event replay preview.
+
+In the headless editor, both tools render a frame on demand without opening the Game view. OpenGL requires a window and does not support [headless screenshots](../getting-started/cli-and-mcp.md#headless-screenshots).
 
 ## Related pages
 

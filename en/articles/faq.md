@@ -9,6 +9,10 @@ auto-select an available backend; pass `--graphics=vulkan|d3d12|opengl` at start
 explicitly. When you hit rendering problems, switching backends first is the common
 troubleshooting step. See [Installation & requirements](getting-started/installation.md).
 
+## Why does the headless editor return `invalid_arguments` for OpenGL?
+
+XEngine’s OpenGL backend requires a window and cannot capture headless screenshots. In the project directory, run `xengine open --headless` followed by `xengine screenshot`. Windows defaults to Vulkan and also accepts `--graphics d3d11` or `--graphics d3d12`. See [Headless screenshots](getting-started/cli-and-mcp.md#headless-screenshots) for other platforms and how to switch backends.
+
 ## What does "Invalid value found while reading" mean when opening a `.asset` file?
 
 Check the path first: source assets under `Assets/` are in Echo **text** format and can be read

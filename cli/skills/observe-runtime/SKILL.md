@@ -10,8 +10,9 @@ offline file edits. This is the "AI can see" layer — closes the blind-edit gap
 running with `--serve`.
 
 ## Screenshot (see the game view)
-- `runtime_screenshot` — captures the live GameView as a PNG. Returns `{path, width, height}`. Read
-  the PNG path to observe what the game currently looks like. **The key tool for visual verification.**
+- `runtime_screenshot` captures a PNG and returns `{path, width, height}`. Open the returned path to inspect the frame.
+- In the graphical editor, the tool opens Game View if needed. With `xengine open --headless`, it renders a 1920×1080 frame on demand without a panel.
+- **OpenGL requires a window and cannot capture headless frames.** Omit `--graphics` for the default (Metal on macOS, Vulkan on Windows and Linux). Windows also supports `--graphics d3d11` and `--graphics d3d12`. On macOS, `--graphics vulkan` uses MoltenVK.
 
 ## Performance counters
 - `runtime_stats` — live rendering counters from RenderStats.Last: draw calls, triangles, pass
@@ -68,6 +69,6 @@ into the project's `.xengine/workflows/` to chain parameter/state/transition/val
 
 ## Notes
 - All `runtime_*` tools run on the editor main thread (safe for live state).
-- `runtime_screenshot` requires a GameView panel open; returns a clear error if none.
+- `runtime_panel_screenshot` requires the graphical editor. Use `runtime_screenshot` for headless game captures.
 - `runtime_eval` compilation takes a few seconds on first call (Roslyn JIT); subsequent calls are
   faster. Wrap in try/catch mentally — compilation errors return as `Error` in the result.
