@@ -159,6 +159,15 @@ groups across meshlets and protects borders at material splits. The optional
 resident error controls the coarsest fallback in model space. Use the same
 hierarchy for every device. Page sizes and working sets can vary independently.
 
+For a reference view, set `allowedPixels` to exactly zero on each
+`VirtualGeometryProjection` and use the same tolerance for footprint tests.
+The cut requests every terminal cluster, including flat patches with no
+measured displacement. The regular page, dependency and visibility checks
+still apply. Verify full residency and no budget-limited groups before
+comparing to a source image. Use separate history buffers for the reference
+and production views so hysteresis remains independent. Positive tolerances
+retain automatic refinement.
+
 The host compiler checks the directed edge balance between the two patches
 before accepting a simplification. It can constrain the affected vertices
 and retry locally. If the patch still fails, its original clusters can join

@@ -18,6 +18,11 @@ public readonly struct VirtualGeometryProjection
     private readonly float _edgeScale;
     private readonly float _stretch, _pixels, _near;
 
+    /// <summary>Zero allowed pixels requests the original triangles, including
+    /// topological changes with zero measured error. Page availability still
+    /// applies. For a reference render, first verify full residency.</summary>
+    public bool RequestsOriginal { get; }
+
     public VirtualGeometryProjection(Float3 camera, Float3 translation, Quaternion rotation, Float3 scale,
         float unitsPerPixelAtUnitDepth, float allowedPixels, float nearPlane)
         : this(camera, translation, rotation, scale, unitsPerPixelAtUnitDepth, allowedPixels, nearPlane, default, 0, 0)
@@ -38,6 +43,7 @@ public readonly struct VirtualGeometryProjection
         _edgeScale = 1f + tanHalfWidth * tanHalfWidth + tanHalfHeight * tanHalfHeight;
         _scale = scale;
         _stretch = MathF.Max(MathF.Abs(scale.X), MathF.Max(MathF.Abs(scale.Y), MathF.Abs(scale.Z)));
+        RequestsOriginal = allowedPixels == 0;
         _pixels = _stretch / MathF.Max(1e-10f, unitsPerPixelAtUnitDepth * allowedPixels);
         _near = MathF.Max(0, nearPlane);
     }
@@ -158,13 +164,14 @@ public readonly ref struct VirtualGeometryClusterCut
         _levels = levels;
         _active = history[..levels.Length];
         history[levels.Length - 1] = 1;
-        _first = projection.InactivePrefix(part);
+        bool original = projection.RequestsOriginal;
+        _first = original ? 0 : projection.InactivePrefix(part);
         if (_first != 0) history[.._first].Clear();
         bool anticipate = stream is { CanAnticipate: true };
         for (int i = levels.Length - 2; i >= _first; i--)
         {
             Level level = levels[i];
-            bool wanted = projection.Wants(level, history[i] == 1);
+            bool wanted = original || projection.Wants(level, history[i] == 1);
             // Reuse the same conservative projection and hysteresis band as
             // retreat. Warm pages on approach without moving the cut early.
             if (anticipate && !wanted && projection.Wants(level, true))

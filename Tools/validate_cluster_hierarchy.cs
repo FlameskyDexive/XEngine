@@ -199,7 +199,24 @@ for (int m = 0; m < dag.Meshes.Length; m++)
         int root = levels.Length - 1;
         var history = new byte[levels.Length];
         var exhaustive = new byte[levels.Length];
+        // At astronomical distance even a tiny positive threshold may
+        // simplify flat regions. Zero must still expose every terminal.
+        var referenceView = new VirtualGeometryProjection(new Float3(1e12f,0,1e12f),
+            Float3.Zero, Quaternion.Identity, new Float3(-1,1.5f,1), .001f, 0, .01f);
+        var originalCut = new VirtualGeometryClusterCut(part, referenceView, history);
+        int sourceIndices = 0;
+        foreach (var range in originalCut.Ranges(true))
+        {
+            Require(range.Level.Refines[range.FirstCluster] < 0, "Source mode included a simplified cluster");
+            sourceIndices += range.IndexCount;
+        }
+        Require(sourceIndices == src.Count && history.AsSpan().IndexOfAnyExcept((byte)1) < 0,
+            "Source mode omitted triangles");
         if (root == 0) continue;
+        levels[0].Page = missing;
+        var incomplete = new VirtualGeometryClusterCut(part, referenceView, history);
+        Require(!incomplete.Active(0) && incomplete.Active(root), "Reference draw ignored missing page");
+        levels[0].Page = null;
         for (int pass = 0; pass < 4; pass++)
         {
             Array.Clear(history);
