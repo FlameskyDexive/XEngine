@@ -333,6 +333,7 @@ if (fixture)
     // Fault injection changes the mapped addresses on its test copy.
     CheckSheet(new Batch(encoded));
     CheckFilter(dag);
+    int reducedSlots = CheckPackedAddresses(new Batch(encoded), encoded);
     if (args.Length == 3)
     {
         GraphicsBackendSelection.Preferred = Enum.Parse<GraphicsBackend>(args[2], true);
@@ -341,6 +342,7 @@ if (fixture)
         {
             CheckGpu(dag, encoded, false);
             CheckGpu(dag, encoded, true);
+            CheckGpu(dag, encoded, true, reducedSlots);
         }
         finally { Graphics.Dispose(); }
     }
@@ -604,11 +606,59 @@ static void CheckAnticipation(byte[] bytes, bool handheld, bool limited)
     Console.WriteLine($"PASS handheld={handheld} limited={limited} staged approach and retreat, {refined} refinements on crossing.");
 }
 
-static void CheckGpu(Batch source, byte[] bytes, bool handheld)
+static int CheckPackedAddresses(Batch source, byte[] bytes)
 {
-    CheckAnticipation(bytes, handheld, limited: false);
-    CheckAnticipation(bytes, handheld, limited: true);
-    var paged = new Batch(BatchGeometryPageBuilder.Cook(bytes, handheld));
+    const int page = 128 << 10, small = page / 3;
+    const int words = VirtualGeometryBatchStream.IndexWordsLimit;
+    static (int Vertices, int Words) Size(Batch b)
+    {
+        int v = b.Vertices.Length, w = (b.Indices.Length + 1) / 2;
+        foreach (var g in b.Groups)
+        {
+            v += g.Vertices;
+            w += (g.Indices + 1) / 2;
+        }
+        return (v, w);
+    }
+    var normal = new Batch(BatchGeometryPageBuilder.Cook(bytes, true));
+    var size = Size(normal);
+    Require(BatchGeometryPageBuilder.Fits(source, page, small, size.Vertices, size.Words) &&
+        !BatchGeometryPageBuilder.Fits(source, page, small, size.Vertices - 1, size.Words) &&
+        !BatchGeometryPageBuilder.Fits(source, page, small, size.Vertices, size.Words - 1),
+        "Address estimate must include resident data and per-group index padding");
+    Require(BatchGeometryPageBuilder.SelectTarget(source, true, page, size.Vertices, words) == small &&
+        BatchGeometryPageBuilder.SelectTarget(source, true, page, 1, words) == small &&
+        BatchGeometryPageBuilder.SelectTarget(source, true, page, size.Vertices, 1) == small,
+        "Keep short transfers when they fit or no regrouping can help");
+    int slots = size.Vertices - 1;
+    int selected = BatchGeometryPageBuilder.SelectTarget(source, true, page, slots, words);
+    var compact = new Batch(BatchGeometryPageBuilder.Cook(bytes, true, slots, words));
+    var after = Size(compact);
+    Require(selected > small && after.Vertices <= slots && after.Words <= words &&
+        compact.Groups.Length < normal.Groups.Length && compact.ClusterCount == normal.ClusterCount &&
+        compact.SourceTriangleCount == normal.SourceTriangleCount, "Regrouping changed geometry or did not fit");
+    Require(BatchGeometryPageBuilder.Fits(source, page, selected, after.Vertices, after.Words) &&
+        !BatchGeometryPageBuilder.Fits(source, page, selected, after.Vertices - 1, after.Words),
+        "Repeated vertex estimate does not match actual encoding");
+    int wideSlots = after.Vertices - 1;
+    var wide = new Batch(BatchGeometryPageBuilder.Cook(bytes, true, wideSlots, words));
+    var wideSize = Size(wide);
+    Require(wide.PageCount > wide.Groups.Length && wideSize.Vertices <= wideSlots &&
+        BatchGeometryPageBuilder.SelectTarget(source, true, page, wideSlots, words) == page * 7 / 4 &&
+        BatchGeometryPageBuilder.Fits(source, page, page * 7 / 4, wideSize.Vertices, wideSize.Words),
+        "A multi-page handheld group must still use bounded page reads and fit the vertex address space");
+    Console.WriteLine($"PASS handheld groups {normal.Groups.Length} -> {compact.Groups.Length} -> {wide.Groups.Length}, vertices {size.Vertices} -> {after.Vertices} -> {wideSize.Vertices}.");
+    return wideSlots;
+}
+
+static void CheckGpu(Batch source, byte[] bytes, bool handheld, int slots = VirtualGeometryBatchStream.VertexSlots)
+{
+    if (slots == VirtualGeometryBatchStream.VertexSlots)
+    {
+        CheckAnticipation(bytes, handheld, limited: false);
+        CheckAnticipation(bytes, handheld, limited: true);
+    }
+    var paged = new Batch(BatchGeometryPageBuilder.Cook(bytes, handheld, slots, VirtualGeometryBatchStream.IndexWordsLimit));
     var limits = WorldRenderBudget.Resolve(WorldDeviceProfile.Detect(handheld));
     using var stream = new VirtualGeometryBatchStream(paged, in limits);
     using var cache = new WorldPageCache(limits);

@@ -50,7 +50,8 @@ internal static class WorldPageArtifacts
         {
             key = PlatformVariantKey.Create(guid, kind, PlatformVariantKey.ComputeBytesSha256(source), "",
                 handheld ? BuildTarget.Android : BuildTarget.Windows, target,
-                source.AsSpan().StartsWith(VirtualGeometryBatchData.HierarchySignature) ? "world-regions-v2" :
+                source.AsSpan().StartsWith(VirtualGeometryBatchData.HierarchySignature) ?
+                    (handheld ? "world-regions-v3" : "world-regions-v2") :
                 etc != null ? $"world-atlas-etc2-v2:{etc.Version}:{etc.Sha256}" : Encoder);
             if (store.TryGetEntry(target, guid, out var entry) && entry.VariantKey == key &&
                 entry.EntryKind == PlatformArtifactEntryKind.Blob)

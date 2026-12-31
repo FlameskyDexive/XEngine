@@ -19,6 +19,11 @@ namespace XEngine.Runtime.Rendering.VirtualGeometry;
 /// is never exposed to the renderer.</summary>
 public sealed class VirtualGeometryBatchStream : IDisposable
 {
+    // One storage binding per pool. The cooker uses the same address bounds
+    // when estimating the effect of page-local vertex duplication.
+    internal const int VertexSlots = 1 << 23;
+    internal const int IndexWordsLimit = 1 << 25;
+
     private readonly record struct Range(int First, int Count);
     private readonly int _expansionBuffers;
     private readonly WorldRenderGovernor? _reservation;
@@ -160,15 +165,15 @@ public sealed class VirtualGeometryBatchStream : IDisposable
         }
         int rootV = data.Vertices.Length, rootI = IndexWords(data.Indices.Length);
         int maxWidth = Graphics.BackendDevice?.Capabilities.MaxTextureSize ?? 0;
-        int limitV = textureStorage ? (int)Math.Min(1L << 23, (long)maxWidth * MapWidth / 2) : 1 << 23;
-        if (rootV > (1 << 23) || rootI > (1 << 25))
+        int limitV = textureStorage ? (int)Math.Min(VertexSlots, (long)maxWidth * MapWidth / 2) : VertexSlots;
+        if (rootV > VertexSlots || rootI > IndexWordsLimit)
             throw new InvalidDataException("Pack the authoring hierarchy into streaming pages before GPU upload.");
         if (textureStorage && (maxWidth < MapWidth || rootV > limitV))
             throw new InvalidDataException("The permanent mesh cut exceeds this device's vertex texture limit");
         int stride = textureStorage ? 32 : 16;
         long desired = vertices * stride + indices * 4;
         long available = textureStorage ? budget.GeometryBytes : budget.BatchGeometryBytes;
-        if (_packed && desired > available && vertices <= limitV - rootV && indices <= (1 << 25) - rootI &&
+        if (_packed && desired > available && vertices <= limitV - rootV && indices <= IndexWordsLimit - rootI &&
             governor?.TryReserveMappedGeometry(desired - available, atlasBytes) == true)
         {
             _reservation = governor;
@@ -178,7 +183,7 @@ public sealed class VirtualGeometryBatchStream : IDisposable
         {
             double ratio = Math.Clamp((double)available / Math.Max(1L, desired), 0, 1);
             _detailVertices = (int)Math.Min(limitV - rootV, vertices * ratio);
-            _detailIndices = (int)Math.Min((1 << 25) - rootI, indices * ratio);
+            _detailIndices = (int)Math.Min(IndexWordsLimit - rootI, indices * ratio);
             if (_detailVertices < vertices || _detailIndices < indices)
                 _admitted = new bool[_groups.Length];
             _vertices = new Arena(rootV, _detailVertices);

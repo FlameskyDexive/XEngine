@@ -10,6 +10,7 @@ using System.Text;
 using XEngine.Runtime.AssetStreaming;
 using XEngine.Vector;
 using Batch = XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryBatchData;
+using BatchStream = XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryBatchStream;
 
 namespace XEngine.Editor.Build.Profiles;
 
@@ -42,13 +43,120 @@ internal static class BatchGeometryPageBuilder
         }
     }
 
-    internal static byte[] Cook(byte[] source, bool handheld)
+    // Estimation and encoding walk exactly the same graph. A node with
+    // several parents must only contribute to the address calculation once.
+    private static void Visit(Batch batch, Action<Batch.Part, Batch.Level, bool> add)
+    {
+        foreach (var mesh in batch.Meshes)
+        {
+            int levels = 0;
+            foreach (var part in mesh.Parts)
+            {
+                add(part, part.Levels[^1], true);
+                levels = Math.Max(levels, part.Levels.Length);
+            }
+            if (batch.HasHierarchy)
+            {
+                // Visit neighbours in the refinement graph together. Shared
+                // children have a single placement even with several parents.
+                foreach (var part in mesh.Parts)
+                {
+                    int root = part.Levels.Length - 1;
+                    var placed = new bool[root + 1];
+                    var todo = new Stack<int>();
+                    todo.Push(root);
+                    while (todo.TryPop(out int id))
+                    {
+                        if (placed[id]) continue;
+                        placed[id] = true;
+                        var group = part.Levels[id];
+                        if (id != root) add(part, group, false);
+                        for (int i = group.Refines.Length - 1; i >= 0; i--)
+                        {
+                            int child = group.Refines[i];
+                            if (child >= 0 && !placed[child]) todo.Push(child);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            // Keep the submeshes of one LOD adjacent. The highest-detail cut is
+            // independent from the others, so a close camera can request it directly.
+            for (int k = 0; k < levels - 1; k++)
+                foreach (var part in mesh.Parts)
+                    if (k + 1 < part.Levels.Length) add(part, part.Levels[k], false);
+        }
+    }
+
+    private static bool Split(int bytes, int indices, int targetSize, int pageSize) =>
+        bytes != 0 && (bytes >= targetSize || indices * 2 >= pageSize / 2);
+
+    // Estimate storage addresses before allocating page payloads. The same
+    // source vertex is counted again at a block boundary. Resident parts
+    // have private vertex remaps but share the initial index word stream.
+    internal static bool Fits(Batch batch, int pageSize, int targetSize, int vertices, int words)
+    {
+        var seen = new int[65536];
+        int epoch = 0, bytes = 0, indices = 0;
+        long totalVertices = 0, rootIndices = 0, completeWords = 0;
+        Batch.Part? previous = null;
+        Visit(batch, (part, level, resident) =>
+        {
+            if (totalVertices > vertices || completeWords > words) return;
+            if (!resident && Split(bytes, level.Count, targetSize, pageSize))
+            {
+                completeWords += (indices + 1L) / 2;
+                bytes = indices = 0;
+                previous = null;
+            }
+            if (resident || !batch.HasHierarchy || previous != part)
+            {
+                epoch++;
+                previous = resident ? null : part;
+            }
+            long start = totalVertices;
+            foreach (uint local in batch.Indices.AsSpan(level.First, level.Count))
+            {
+                if (seen[local] == epoch) continue;
+                seen[local] = epoch;
+                totalVertices++;
+            }
+            if (resident) rootIndices += level.Count;
+            else
+            {
+                bytes += checked((int)(totalVertices - start) * 16 + level.Count * 2);
+                indices += level.Count;
+            }
+        });
+        return totalVertices <= vertices &&
+            completeWords + (rootIndices + 1) / 2 + (indices + 1L) / 2 <= words;
+    }
+
+    internal static int SelectTarget(Batch batch, bool handheld, int pageSize, int vertices, int words)
+    {
+        int small = pageSize / 3;
+        if (!batch.HasHierarchy) return small;
+        int full = pageSize * 7 / 8;
+        if (!handheld) return full;
+        // Use the shortest bursts that can address the full hierarchy. If
+        // even a two-page group cannot help, preserve fine-grained eviction.
+        long count = batch.Indices.LongLength;
+        if (count <= Math.Min(vertices, words) || count > words * 2L ||
+            Fits(batch, pageSize, small, vertices, words)) return small;
+        if (Fits(batch, pageSize, full, vertices, words)) return full;
+        if (Fits(batch, pageSize, 2 * full, vertices, words)) return 2 * full;
+        return small;
+    }
+
+    internal static byte[] Cook(byte[] source, bool handheld) =>
+        Cook(source, handheld, BatchStream.VertexSlots, BatchStream.IndexWordsLimit);
+
+    internal static byte[] Cook(byte[] source, bool handheld, int vertices, int words)
     {
         var batch = new Batch(source);
         int pageSize = handheld ? 128 << 10 : 384 << 10;
-        // Wide desktop pages amortize duplicated seam vertices. Leave headroom
-        // for the last group and retain short bursts on mobile devices.
-        int targetSize = batch.HasHierarchy && !handheld ? pageSize * 7 / 8 : pageSize / 3;
+        int targetSize = SelectTarget(batch, handheld, pageSize, vertices, words);
         var roots = new Block();
         var placements = new Dictionary<Batch.Level, Placement>();
         var sizes = new Dictionary<Batch.Part, int>();
@@ -69,7 +177,7 @@ internal static class BatchGeometryPageBuilder
 
         void Add(Batch.Part part, Batch.Level level, bool resident)
         {
-            if (!resident && block.Size != 0 && (block.Size >= targetSize || level.Count * 2 >= pageSize / 2))
+            if (!resident && Split(block.Size, level.Count, targetSize, pageSize))
                 Flush();
             var destination = resident ? roots : block;
             // Share identical source addresses across neighbouring regions
@@ -94,46 +202,7 @@ internal static class BatchGeometryPageBuilder
             if (resident) sizes.Add(part, destination.Vertices.Count - vertex);
         }
 
-        foreach (var mesh in batch.Meshes)
-        {
-            int levels = 0;
-            foreach (var part in mesh.Parts)
-            {
-                Add(part, part.Levels[^1], true);
-                levels = Math.Max(levels, part.Levels.Length);
-            }
-            if (batch.HasHierarchy)
-            {
-                // Visit neighbours in the refinement graph together. Shared
-                // children have a single placement even with several parents.
-                foreach (var part in mesh.Parts)
-                {
-                    int root = part.Levels.Length - 1;
-                    var placed = new bool[root + 1];
-                    var todo = new Stack<int>();
-                    todo.Push(root);
-                    while (todo.TryPop(out int id))
-                    {
-                        if (placed[id]) continue;
-                        placed[id] = true;
-                        var group = part.Levels[id];
-                        if (id != root) Add(part, group, false);
-                        for (int i = group.Refines.Length - 1; i >= 0; i--)
-                        {
-                            int child = group.Refines[i];
-                            if (child >= 0 && !placed[child]) todo.Push(child);
-                        }
-                    }
-                }
-                continue;
-            }
-
-            // Keep the submeshes of one LOD adjacent. The highest-detail cut is
-            // independent from the others, so a close camera can request it directly.
-            for (int k = 0; k < levels - 1; k++)
-                foreach (var part in mesh.Parts)
-                    if (k + 1 < part.Levels.Length) Add(part, part.Levels[k], false);
-        }
+        Visit(batch, Add);
         Flush();
 
         using var tables = new MemoryStream();

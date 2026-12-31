@@ -100,6 +100,18 @@ and requests pages on demand while preserving the original text asset bytes.
 Building reuses matching artifacts and exports separate binary pages.
 Ordinary static models use the importer workflow above without a custom batch.
 
+For handheld `XVBATCH2` builds the editor estimates the vertex slots and
+packed index words the hierarchy will occupy after remapping. A vertex
+crossing two groups has to be stored in both. Short groups improve eviction
+granularity. If duplicates would overflow a storage binding, the builder
+tries a group targeting seven eighths of one page, then seven eighths of two
+pages. A wider grouping is accepted only when all addresses fit. Individual
+transfers are still bounded to 128 KiB and the previous cut stays visible
+until every page of a replacement is resident. This changes the packing,
+never the vertices, the hierarchy or the screen error target. Devices with
+smaller budgets can still stream a subset. The handheld cache key for this
+layout is `world-regions-v3`. The desktop layout has not changed.
+
 For atlases with different-sized regions, call `RequestRegion(set,
 diameterPixels, regionFraction, viewWeight)` between selection and publication.
 Use the projected diameter of the object in pixels and the smaller normalized
