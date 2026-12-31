@@ -126,6 +126,7 @@ try
         previous = bindings;
         foreach (var r in renderers)
         {
+            Check(r.PixelError == 0, "Imported geometry should use the automatic camera budget.");
             Check(r.Materials.Count == 1 && !r.Materials[0].IsExplicitNull, "Lost render material");
             var id = r.Geometry.AssetID;
             Check(ctx.Dependencies.Contains(id), "Missing player dependency");

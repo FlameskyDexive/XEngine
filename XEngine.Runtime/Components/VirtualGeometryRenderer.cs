@@ -42,9 +42,11 @@ public class VirtualGeometryRenderer : MonoBehaviour
     /// <summary>Which rendering layers this renderer belongs to.</summary>
     public RenderingLayerMask RenderingLayers = RenderingLayerMask.Everything;
 
-    /// <summary>Maximum screen-space error in pixels a rendered cluster may deviate by.</summary>
-    [Range(0.25f, 8f)]
-    public float PixelError = 1f;
+    /// <summary>Zero selects the same screen-space error as paged world
+    /// batches. A positive value preserves an authored per-renderer override.</summary>
+    [Tooltip("Zero uses the camera's automatic geometry budget. Set a positive pixel error to override it.")]
+    [Range(0f, 8f)]
+    public float PixelError;
 
     /// <summary>Shadow passes relax the error threshold by this factor (coarse shadow proxy).</summary>
     [Range(1f, 32f)]
@@ -99,7 +101,6 @@ public class VirtualGeometryRenderer : MonoBehaviour
     private float _selProj00;
     private float _selProj33;
     private float _selThreshold;
-    private float _viewErrorScale = 1f;
     private ulong _selTransformVersion = ulong.MaxValue;
     private bool _hasSelection;
 
@@ -345,7 +346,6 @@ public class VirtualGeometryRenderer : MonoBehaviour
     {
         if (!ResolveData()) return;
         var budget = ViewBudget = camera.WorldBudget;
-        _viewErrorScale = budget.Current.PixelErrorScale;
         _geometryBudget = budget.Current.GeometryBytes / 4;
         var pages = _data!.Stream == null ? null : budget.Pages;
         if (!ReferenceEquals(_detail, pages))
@@ -456,5 +456,15 @@ public class VirtualGeometryRenderer : MonoBehaviour
 
     /// <summary>Threshold for this pass: shadow passes relax by <see cref="ShadowPixelErrorScale"/>.</summary>
     internal float ThresholdFor(string? tagValue)
-        => PixelError * _viewErrorScale * (tagValue == "ShadowCaster" ? ShadowPixelErrorScale : 1f);
+    {
+        float pixels = ResolvePixelError(PixelError, ViewBudget);
+        return tagValue == "ShadowCaster" ? pixels * ShadowPixelErrorScale : pixels;
+    }
+
+    // GeometryPixelError already incorporates handheld pressure. Apply the
+    // relative scale only to legacy authored values, never twice to auto.
+    internal static float ResolvePixelError(float pixels, WorldRenderGovernor? budget)
+        => pixels > 0 && float.IsFinite(pixels)
+            ? pixels * (budget?.Current.PixelErrorScale ?? 1f)
+            : budget?.Current.GeometryPixelError ?? WorldRenderBudget.DesktopGeometryPixelError;
 }

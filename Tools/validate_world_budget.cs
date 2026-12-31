@@ -84,6 +84,17 @@ Check(low.GeometryPixelError > WorldRenderBudget.Resolve(phone).GeometryPixelErr
     WorldRenderBudget.Resolve(phone, 3).GeometryPixelError > WorldRenderBudget.Resolve(phone).GeometryPixelError,
     "Handheld detail budget ignores hardware or sustained load");
 var g = new WorldRenderGovernor(phone);
+using var testOwner = new GameObject("Budget test");
+var standalone = testOwner.AddComponent<VirtualGeometryRenderer>();
+Check(standalone.PixelError == 0 && standalone.ThresholdFor(null) == high.GeometryPixelError &&
+    standalone.ThresholdFor("ShadowCaster") == high.GeometryPixelError * standalone.ShadowPixelErrorScale,
+    "A new renderer did not inherit the automatic target.");
+standalone.PixelError = 1.125f;
+Check(standalone.ThresholdFor("Opaque") == 1.125f &&
+    VirtualGeometryRenderer.ResolvePixelError(float.NaN, g) == g.Current.GeometryPixelError,
+    "Explicit or invalid renderer overrides changed automatic policy.");
+Check(VirtualGeometryRenderer.ResolvePixelError(0, new WorldRenderGovernor(desktop)) == high.GeometryPixelError,
+    "Standalone desktop and batch thresholds differ.");
 Check(g.Current.GpuTextureBytes == 384 * MiB && low.GpuTextureBytes <= 128 * MiB &&
     WorldRenderBudget.Resolve(phone with { SystemMemoryBytes = 0 }).GpuTextureBytes == 256 * MiB,
     "Browser atlas budget should scale with known device capacity");
@@ -94,6 +105,9 @@ Sample(g, 1100, 1);
 Sample(g, double.NaN, 1);
 Check(g.Current.Pressure == 0, "A single stall lowered quality");
 Sample(g, 29, 540);
+Check(VirtualGeometryRenderer.ResolvePixelError(0, g) == g.Current.GeometryPixelError &&
+    VirtualGeometryRenderer.ResolvePixelError(1.125f, g) == 1.125f * g.Current.PixelErrorScale,
+    "Handheld pressure was ignored or applied twice.");
 Check(g.Current.RenderScale == .625f && g.Current.MaxGiUpdates < 24, "Overload failed to settle");
 Sample(g, 16.67, 500);
 Check(g.Current.RenderScale == .625f, "Recovery hysteresis failed");
