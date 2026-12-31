@@ -167,7 +167,7 @@ internal sealed class EditorChromeIcon : IStableOrigamiIcon
         return this;
     }
 
-    public object? PaintDependency => null;
+    public object? PaintDependency => _artwork?.PaintDependency;
 
     /// <summary>Draw the glyph. <paramref name="color"/> contributes only its alpha, so hosts keep
     /// their disabled/fade behaviour; the hue itself follows the editor theme.</summary>

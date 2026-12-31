@@ -27,7 +27,7 @@ public enum GlyphWeight
 /// </summary>
 public sealed class EditorGlyphIcon : IStableOrigamiIcon
 {
-    public object? PaintDependency => _artwork ?? (object?)ResolveFont();
+    public object? PaintDependency => _artwork?.PaintDependency ?? _artwork ?? (object?)ResolveFont();
     private readonly EditorRasterIcon? _artwork;
     private readonly string _glyph;
     private readonly float _scale;

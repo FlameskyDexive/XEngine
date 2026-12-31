@@ -27,9 +27,11 @@ internal static class EditorIconBindings
     internal const string PlatformDesktop = "\ue90f";
     internal const string LockInspector = "\ue910";
     internal const string AudioLoop = "\ue911";
+    internal const string CSharpScript = "\ue912";
 
     internal static string? ForGlyph(string glyph) => glyph switch
     {
+        CSharpScript => "Types.Script",
         EditorIcons.AlignCenter => "Chrome.AlignCenter",
         EditorIcons.AlignLeft => "Chrome.AlignLeft",
         EditorIcons.AlignRight => "Chrome.AlignRight",

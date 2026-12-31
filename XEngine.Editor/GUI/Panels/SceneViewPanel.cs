@@ -1246,7 +1246,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                 DragDrop.SetVisualMode(paper, handler == null && !isScript ? DragVisualMode.Rejected
                     : (dragPayload.AssetType == typeof(Material) || isScript) ? DragVisualMode.Link : DragVisualMode.Copy);
 
-                string? hint = handler?.DropHint ?? (isScript ? $"{EditorIcons.FileCode}  Drop on object to attach script" : null);
+                string? hint = handler?.DropHint ?? (isScript ? $"{EditorIconBindings.CSharpScript}  Drop on object to attach script" : null);
                 if (hint != null)
                 {
                     paper.Box("sv_drop_indicator")

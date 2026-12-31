@@ -356,7 +356,7 @@ public static class NewScriptDialog
 
     [ScriptTemplate("MonoBehaviour",
         "A basic component with Start and Update lifecycle hooks. Start where most scripts begin.",
-        EditorIcons.FileCode, Order = 0)]
+        EditorIconBindings.CSharpScript, Order = 0)]
     private static string BasicMonoBehaviour(string className)
     {
         return EditorApplication.GetEmbeddedResourceText("NewMonoBehaviour.cstemplate")

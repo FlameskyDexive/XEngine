@@ -756,7 +756,8 @@ public static class EditorRegistries
 
     private static void RegisterBuiltInFileIcons()
     {
-        RegisterFileIcons(EditorIcons.FileCode, ".cs", ".js", ".ts", ".py", ".lua");
+        RegisterFileIcon(".cs", EditorIconBindings.CSharpScript);
+        RegisterFileIcons(EditorIcons.FileCode, ".js", ".ts", ".py", ".lua");
         RegisterFileIcons(EditorIcons.WandMagicSparkles, ".shader", ".glsl", ".hlsl", ".shadergraph", ".vfx");
         RegisterFileIcons(EditorIcons.FileImage, ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tga", ".psd", ".hdr");
         RegisterFileIcons(EditorIcons.FileAudio, ".mp3", ".wav", ".ogg", ".flac");

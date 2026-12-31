@@ -29,17 +29,24 @@ public sealed class EditorRasterIcon : IStableOrigamiIcon
 
     private readonly bool _monochrome;
     private readonly string _name;
+    private readonly EditorRasterIcon? _light;
     private Texture2D? _small, _medium, _large, _extraLarge, _master;
 
     private EditorRasterIcon(string name)
     {
         _name = name;
         _monochrome = name.StartsWith("Chrome.", StringComparison.Ordinal);
+        // Alternate artwork has its own lazy DPI slots. Most icons share a single image set.
+        if (name.StartsWith("Types.", StringComparison.Ordinal))
+        {
+            string alternate = "Light." + name;
+            if (typeof(EditorRasterIcon).Assembly.GetManifestResourceInfo(ResourcePrefix + alternate + ".png") != null)
+                _light = new EditorRasterIcon(alternate);
+        }
     }
 
-    // Only immutable assembly data contributes to the glyph. The icon itself
-    // supplies the paint identity regardless of which DPI bucket is resident.
-    public object? PaintDependency => null;
+    public object? PaintDependency => _light == null ? null : ForTheme(Theming.EditorTheme.IsLight);
+    internal EditorRasterIcon ForTheme(bool light) => light && _light != null ? _light : this;
     internal string ResourceName => _name;
 
     public static EditorRasterIcon? TryLoad(string name)
@@ -62,7 +69,7 @@ public sealed class EditorRasterIcon : IStableOrigamiIcon
         if (color.A == 0) return;
         float size = Math.Min(width, height);
         int target = SelectSize(size * canvas.FramebufferScale);
-        Texture2D? texture = SelectTexture(target);
+        Texture2D? texture = ForTheme(Theming.EditorTheme.IsLight).SelectTexture(target);
         if (texture == null) return;
 
         byte alpha = color.A;
