@@ -13,4 +13,11 @@ internal static class DiagnosticIds
     public const string EngineObjectNullCoalescing = "PR0009";
     public const string MonoBehaviourCtorMissing = "PR0011";
     public const string MonoBehaviourCtor = "PR0010";
+
+    // DOTS / Burst static safety gates (DOTS0001-DOTS0005).
+    public const string DotsComponentUnmanaged = "DOTS0001";
+    public const string DotsBurstManagedAlloc = "DOTS0002";
+    public const string DotsBurstForbiddenConstruct = "DOTS0003";
+    public const string DotsJobManagedField = "DOTS0004";
+    public const string DotsSystemUnchainedDependency = "DOTS0005";
 }
