@@ -27,6 +27,13 @@ var browser = desktop with { IsBrowser = true, LocalMemoryBytes = 0, SystemMemor
 var phone = browser with { IsHandheld = true, MaxTextureSize = 8192, SystemMemoryBytes = 6144 * MiB };
 var limited = phone with { SystemMemoryBytes = 1024 * MiB, MaxTextureSize = 4096, SupportsCompute = false };
 Check(WorldRenderBudget.Resolve(desktop).ExpansionBuffers == 8, "Desktop expansion cache");
+Check(WorldRenderBudget.Resolve(desktop).PreferSectionFiltering &&
+    WorldRenderBudget.Resolve(desktop with { LocalMemoryBytes = 12L << 30 }).PreferSectionFiltering &&
+    !WorldRenderBudget.Resolve(desktop with { LocalMemoryBytes = 8L << 30 }).PreferSectionFiltering &&
+    !WorldRenderBudget.Resolve(desktop with { IsBrowser = true }).PreferSectionFiltering &&
+    !WorldRenderBudget.Resolve(desktop with { SupportsCompute = false }).PreferSectionFiltering &&
+    !WorldRenderBudget.Resolve(phone).PreferSectionFiltering,
+    "Same-frame filtering must respect spare index memory and device capabilities.");
 Check(WorldRenderBudget.Resolve(browser).ExpansionBuffers == 4, "Unknown browser expansion cache");
 Check(WorldRenderBudget.Resolve(phone).ExpansionBuffers == 3, "Handheld expansion cache");
 Check(WorldRenderBudget.Resolve(phone with { LocalMemoryBytes = 1L << 30 }).ExpansionBuffers == 1, "GPU-limited cache");

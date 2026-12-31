@@ -1,4 +1,4 @@
-﻿// This file is part of the XEngine Game Engine
+// This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
@@ -95,6 +95,12 @@ internal sealed class StandardRenderPipeline : RenderPipeline
     [
         TextureImageFormat.Color4b,
         TextureImageFormat.Short4,
+    ];
+    private static readonly TextureImageFormat[] s_visibilityFormats =
+    [
+        TextureImageFormat.Color4b,
+        TextureImageFormat.Short4,
+        TextureImageFormat.Color4b,
     ];
     private static readonly TextureImageFormat[] s_prepassNormalsOnlyFormats =
     [
@@ -1976,10 +1982,14 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         ShaderWarmup.RecordCameraTarget(colorRT);
 
         bool needsMotionVectors = (ctx.RequiredFeatures & RenderFeatureRequirements.MotionVectors) != 0;
+        VirtualGeometryBatch? coverage = requiresPrepass && needsMotionVectors && !data.StackShareColor &&
+            !colorRT.IsMultisampled && data.DebugView is not (DebugViewMode.Overdraw or DebugViewMode.Wireframe)
+            ? VirtualGeometryBatch.VisibilityOwner(renderables, culledRenderableIndices, camera, colorRT.Width, colorRT.Height)
+            : null;
         RenderTexture? prepass;
         if (requiresPrepass)
-            prepass = _rtHandles.AllocCameraPrepass(needsMotionVectors && Graphics.MaxFramebufferColorAttachments >= 2
-                ? s_prepassFormats : s_prepassNormalsOnlyFormats);
+            prepass = _rtHandles.AllocCameraPrepass(coverage != null ? s_visibilityFormats :
+                needsMotionVectors && Graphics.MaxFramebufferColorAttachments >= 2 ? s_prepassFormats : s_prepassNormalsOnlyFormats);
         else
         {
             _rtHandles.ReleasePrepass();
@@ -2001,10 +2011,12 @@ internal sealed class StandardRenderPipeline : RenderPipeline
 
         if (prepass != null)
         {
+            coverage?.PrepareCoverage(mainCmd);
             mainCmd.SetRenderTarget(prepass.frameBuffer);
             mainCmd.SetViewport(0, 0, (uint)prepass.Width, (uint)prepass.Height);
             mainCmd.ClearRenderTarget(ClearFlags.Color | ClearFlags.Depth, new Color(0, 0, 0, 0));
-            DrawRenderables(mainCmd, opaqueOrder, "LightMode", "Prepass", new ViewerData(css), null, needsMotionVectors);
+            DrawRenderables(mainCmd, opaqueOrder, "LightMode", "Prepass", new ViewerData(css), null, needsMotionVectors,
+                visibilityOwner: coverage);
 
             mainCmd.SetGlobalTexture("_CameraDepthTexture", prepass.InternalDepth);
             mainCmd.SetGlobalTexture("_CameraNormalsTexture", prepass.InternalTextures[0]);
@@ -2072,6 +2084,9 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             }
         }
 
+        if (coverage != null)
+            coverage.CompactVisible(mainCmd, prepass!.InternalTextures[2]);
+
         mainCmd.SetRenderTarget(colorRT.frameBuffer);
         mainCmd.SetViewport(0, 0, (uint)colorRT.Width, (uint)colorRT.Height);
 
@@ -2138,7 +2153,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         mainCmd.ForceWireframeFill = data.DebugView == DebugViewMode.Wireframe;
         mainCmd.ForceAdditiveNoDepth = overdraw;
         DrawRenderables(mainCmd, opaqueOrder, "RenderOrder", "Opaque", new ViewerData(css), null, false, colorRT,
-            overrideMaterial: overdraw ? OverdrawMaterial : null, depthPriming: depthPriming);
+            overrideMaterial: overdraw ? OverdrawMaterial : null, depthPriming: depthPriming, visibilityOwner: coverage);
         mainCmd.ForceWireframeFill = false;
         mainCmd.ForceAdditiveNoDepth = false;
 

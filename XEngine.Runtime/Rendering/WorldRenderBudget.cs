@@ -64,6 +64,11 @@ public readonly record struct WorldRenderBudget(
     /// Zero on a custom budget lets the batch detect the hardware profile.</summary>
     public int ExpansionBuffers { get; init; }
 
+    /// <summary>Recommendation for large opaque batches with an ID prepass.
+    /// Opt in through Storage.FilterVisibleSections only with a compatible
+    /// shader. The cut and projected error are independent of this choice.</summary>
+    public bool PreferSectionFiltering { get; init; }
+
     internal static int ExpansionLimit(in WorldDeviceProfile device)
     {
         long local = device.LocalMemoryBytes, system = device.SystemMemoryBytes;
@@ -158,6 +163,10 @@ public readonly record struct WorldRenderBudget(
         {
             PreferMappedGeometry = mapped,
             ExpansionBuffers = slots,
+            // Indirect validation and the extra compute dispatches can cost
+            // more than regular indexed draws in a browser. Keep the same
+            // geometry, with a separate policy for color pass scheduling.
+            PreferSectionFiltering = !mobile && !web && !limited && slots >= 6,
             // Browser sets need room to span a second index buffer.
             // Wide worker views can use three buffers per set. Keep the
             // last one free of spill to reuse it between raster passes.

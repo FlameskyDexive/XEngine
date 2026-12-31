@@ -40,6 +40,17 @@ public sealed partial class VirtualGeometryBatch : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct Cluster(uint Source, uint Destination, uint Count, uint SectionId);
 
+    /// <summary>Control the color pass only. Selection, residency and projected error do not change.</summary>
+    public enum SectionFilter
+    {
+        /// <summary>Draw all indices selected by the visibility and detail traversal.</summary>
+        Disabled,
+        /// <summary>Use the device recommendation and current geometry density.</summary>
+        Automatic,
+        /// <summary>Request coverage on every compatible view, for testing or profiling.</summary>
+        Enabled
+    }
+
     /// <summary>GPU data is caller-owned. Source indices must be page-local, range 0..65535.</summary>
     public readonly record struct Storage(GraphicsBuffer Vertices, GraphicsBuffer Indices,
         GraphicsBuffer Instances, GraphicsBuffer Surfaces, int IndexCount)
@@ -52,6 +63,11 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         /// Preserves order within a material and each complete instance set.
         /// Leave off when different materials have ordering dependencies.</summary>
         public bool GroupOpaqueByMaterial { get; init; }
+
+        /// <summary>Allow same-frame prepass IDs to compact the opaque draw.
+        /// Requires a VisibleSections pass matching Prepass and Opaque coverage.
+        /// Only enable for order-independent opaque and cutout materials.</summary>
+        public SectionFilter FilterVisibleSections { get; init; }
     }
 
     private readonly Storage _storage;
@@ -75,6 +91,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         public GraphicsBuffer? Buffer;
         public GraphicsVertexArray? Array;
         public VirtualGeometryBatch? Contents;
+        public bool Filtered;
 
         public void Reserve(int indices, VirtualGeometryBatch batch)
         {
@@ -209,6 +226,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             throw new NotSupportedException("An indexed storage-buffer graphics backend is required.");
         _root = parent?._root ?? this;
         _storage = storage;
+        _partition = parent == null ? 0 : parent._partition + 1;
         _textures = textures;
         // Texture-backed index updates are issued by the CPU. They need
         // separate storage until submitted, independently of compute slots.
@@ -217,7 +235,6 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             WorldRenderBudget.ExpansionLimit(WorldDeviceProfile.Detect());
         _ownsSlot = slots > 0;
         _remainingSlots = Math.Max(0, slots - 1);
-        _slot = _ownsSlot ? new IndexSlot() : parent!._slot;
         _writing = _first = partition ?? new Cut(materials.Length);
         _owner = owner;
         _bounds = worldBounds;
@@ -238,6 +255,9 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         // The backend VAO contract requires one stream. Vertex pulling has no live inputs.
         _emptyStream = Graphics.CreateBuffer(BufferType.VertexBuffer, new float[3]);
         _properties.SetInt("_ObjectID", owner.InstanceID);
+        _slot = _ownsSlot ? ClaimExpansionSlot() : parent!._slot;
+        if (parent == null && DrawBoundaries != 0)
+            System.Threading.Interlocked.Increment(ref s_visibilityOwners);
         if (_rays.Length != 0) owner.Scene?.BumpStructureVersion();
     }
 
@@ -472,13 +492,13 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         if (_clusterCapacity < cut.Workgroups)
         {
             _clusterCapacity = Grow(cut.Workgroups, MaxSections + MaxIndices / WorkIndices);
-            _clusterTable = new Cluster[_clusterCapacity + 1];
+            _clusterTable = new Cluster[_clusterCapacity + 1 + DrawBoundaries];
             if (_clusters != null) Graphics.DeferDispose(_clusters);
             if (_textureExpansion == null)
                 _clusters = Graphics.CreateBuffer(BufferType.StructuredBuffer, _clusterTable, dynamic: true);
         }
         _slot.Reserve(cut.Indices, this);
-        long bytes = 16L * (_textureExpansion != null ? 65536 : _sectionCapacity + _clusterCapacity + 1);
+        long bytes = 16L * (_textureExpansion != null ? 65536 : _sectionCapacity + _clusterTable.Length);
         VirtualGeometrySystem.TrackPageBytes(bytes - _resident);
         _resident = bytes;
 
@@ -487,6 +507,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         {
             BatchDraw draw = _draws[i];
             draw.First = index;
+            int startCluster = cluster;
             // Keep the inner loop on value arrays. Iterating a generic
             // collection here crosses the WASM interpreter for each section.
             ref readonly var runs = ref cut.Runs[i];
@@ -503,6 +524,8 @@ public sealed partial class VirtualGeometryBatch : IDisposable
                 section++;
             }
             draw.Count = index - draw.First;
+            if (DrawBoundaries != 0)
+                _clusterTable[1 + cut.Workgroups + i] = new Cluster((uint)startCluster, (uint)cluster, 0, 0);
         }
         PublishedSections = section;
         PublishedClusters = cut.Clusters;
@@ -536,7 +559,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
     // sorting starts with a later partition. Do not interrupt the graphics
     // pass at every page boundary. Spill partitions still stream through
     // their one shared buffer in actual draw order.
-    private bool NeedsExpansion => PublishedIndices != 0 && (_dirty || _slot.Contents != this);
+    private bool NeedsExpansion => PublishedIndices != 0 && (_dirty || _slot.Contents != this || _slot.Filtered);
     private VirtualGeometryBatch? NextExclusive =>
         _hasNext && _next is { _ownsSlot: true } next && (next._remainingSlots > 0 || !next._hasNext)
         ? next : null;
@@ -554,8 +577,9 @@ public sealed partial class VirtualGeometryBatch : IDisposable
 
     internal void Expand(CommandBuffer cmd)
     {
+        if (_secondary != null) _secondary.Filtered = false;
         if (_root._pendingExpansion) _root.PrepareExpansion(cmd);
-        if (PublishedIndices == 0 || (!_dirty && (_textureExpansion != null || _slot.Contents == this))) return;
+        if (PublishedIndices == 0 || (!_dirty && (_textureExpansion != null || (_slot.Contents == this && !_slot.Filtered)))) return;
         if (_textureExpansion != null)
         {
             _textureExpansion.Publish(cmd, this);
@@ -572,9 +596,9 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         if (_dirty)
         {
             var grid = ExpansionGrid(PublishedWorkgroups);
-            _clusterTable[0] = new Cluster((uint)PublishedWorkgroups, grid.X, _storage.PackedIndices ? 1u : 0u, 0);
+            _clusterTable[0] = new Cluster((uint)PublishedWorkgroups, grid.X, _storage.PackedIndices ? 1u : 0u, VisibilityHeader);
             cmd.UpdateBuffer<Section>(_sections!, _sectionTable.AsSpan(0, PublishedSections));
-            cmd.UpdateBuffer<Cluster>(_clusters!, _clusterTable.AsSpan(0, PublishedWorkgroups + 1));
+            cmd.UpdateBuffer<Cluster>(_clusters!, _clusterTable.AsSpan(0, PublishedWorkgroups + 1 + DrawBoundaries));
         }
         if (_slot.Contents != null) cmd.ResourceBarrier(GpuBarrierKind.VertexToCompute, _indices!);
     }
@@ -592,8 +616,9 @@ public sealed partial class VirtualGeometryBatch : IDisposable
     private void FinishExpansion(CommandBuffer cmd)
     {
         cmd.ResourceBarrier(GpuBarrierKind.ComputeToVertex, _indices!);
-        RenderStats.RecordVirtualGeometryPages(PublishedClusters, _dirty ? 16L * (PublishedSections + PublishedWorkgroups + 1) : 0L);
+        RenderStats.RecordVirtualGeometryPages(PublishedClusters, _dirty ? 16L * (PublishedSections + PublishedWorkgroups + 1 + DrawBoundaries) : 0L);
         _slot.Contents = this;
+        _slot.Filtered = false;
         _dirty = false;
     }
 
@@ -708,6 +733,9 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         if (_ownsSlot) _slot.Retire();
         if (_sections != null) Graphics.DeferDispose(_sections);
         if (_clusters != null) Graphics.DeferDispose(_clusters);
+        if (_root == this && DrawBoundaries != 0)
+            System.Threading.Interlocked.Decrement(ref s_visibilityOwners);
+        ReleaseVisibility();
         _textureExpansion?.Retire();
         Graphics.DeferDispose(_emptyStream);
         VirtualGeometrySystem.TrackPageBytes(-_resident);

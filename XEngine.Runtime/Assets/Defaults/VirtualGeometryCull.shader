@@ -283,3 +283,251 @@ Variants
         }
         ENDSLANG
     }
+
+    // Use this frame's depth prepass to identify visible sections for
+    // stable compaction of the subsequent color draw.
+    Pass "ClearVisibleSections"
+    {
+        SLANGPROGRAM
+        Compute
+        {
+            #if defined(XENGINE_D3D11)
+            RWStructuredBuffer<uint> _VgVisible : register(u0);
+            #else
+            [[vk::binding(8, 1)]] RWStructuredBuffer<uint> _VgVisible : register(u8);
+            #endif
+
+            [numthreads(256, 1, 1)]
+            void main(uint3 tid : SV_DispatchThreadID)
+            {
+                _VgVisible[tid.x] = 0u;
+            }
+        }
+        ENDSLANG
+    }
+
+    Pass "MarkVisibleSections"
+    {
+        SLANGPROGRAM
+        Compute
+        {
+            Texture2D<float4> _VgCoverage : register(t0);
+            #if defined(XENGINE_WEBGPU)
+            RWStructuredBuffer<Atomic<uint>> _VgVisible : register(u8);
+            #elif defined(XENGINE_D3D11)
+            RWStructuredBuffer<uint> _VgVisible : register(u0);
+            #else
+            [[vk::binding(8, 1)]] RWStructuredBuffer<uint> _VgVisible : register(u8);
+            #endif
+
+            // The prepass stores low byte, high byte, partition + 1 in linear RGBA8.
+            // Use four exact texel loads, including the last odd row and column.
+            uint keyAt(uint2 p)
+            {
+                uint3 rgb = uint3(_VgCoverage.Load(int3(p, 0)).rgb * 255.0 + 0.5);
+                return rgb.x | (rgb.y << 8) | (rgb.z << 16);
+            }
+            void markSection(uint id)
+            {
+                // A zero blue channel is the background. Non-participating draws
+                // cannot index beyond the sixteen allocated physical partitions.
+                if (id < 65536u || id >= 17u * 65536u) return;
+                #if defined(XENGINE_WEBGPU)
+                _VgVisible[id - 65536u].store(1u);
+                #else
+                uint previous;
+                InterlockedExchange(_VgVisible[id - 65536u], 1u, previous);
+                #endif
+            }
+            [numthreads(8, 8, 1)]
+            void main(uint3 tid : SV_DispatchThreadID)
+            {
+                uint2 p = tid.xy * 2u;
+                uint w, h;
+                _VgCoverage.GetDimensions(w,h);
+                if (p.x >= w || p.y >= h) return;
+                uint2 hi = min(p + 1u, uint2(w,h) - 1u);
+                uint a = keyAt(p);
+                uint b = keyAt(uint2(hi.x,p.y));
+                uint c = keyAt(uint2(p.x,hi.y));
+                uint d = keyAt(hi);
+                markSection(a);
+                if (b != a) markSection(b);
+                if (c != a && c != b) markSection(c);
+                if (d != a && d != b && d != c) markSection(d);
+            }
+        }
+        ENDSLANG
+    }
+
+    Pass "ScanVisibleSections"
+    {
+        SLANGPROGRAM
+        Compute
+        {
+            [[vk::binding(0, 1)]] StructuredBuffer<uint4> _PageClusters : register(t0);
+            [[vk::binding(1, 1)]] StructuredBuffer<uint> _VgVisible : register(t1);
+            #if defined(XENGINE_D3D11)
+            RWStructuredBuffer<uint> _VgAddresses : register(u0);
+            #else
+            [[vk::binding(8, 1)]] RWStructuredBuffer<uint> _VgAddresses : register(u8);
+            #endif
+            groupshared uint vgScan[256];
+
+            // Inclusive scan in one workgroup. Tail lanes contribute zero.
+            uint scanSum(uint lane, uint x)
+            {
+                vgScan[lane] = x;
+                GroupMemoryBarrierWithGroupSync();
+                for (uint stride = 1u; stride < 256u; stride *= 2u)
+                {
+                    uint step = vgScan[lane >= stride ? lane - stride : 0u];
+                    GroupMemoryBarrierWithGroupSync();
+                    x += lane >= stride ? step : 0u;
+                    vgScan[lane] = x;
+                    GroupMemoryBarrierWithGroupSync();
+                }
+                return x;
+            }
+
+            // One descriptor covers at most 1536 indices. Offsets are exclusive.
+            // The sign bit marks a rejected descriptor for the parallel expansion.
+            [numthreads(256, 1, 1)]
+            void main(uint3 group : SV_GroupID, uint3 tid : SV_DispatchThreadID, uint3 l : SV_GroupThreadID)
+            {
+                uint4 header = _PageClusters[0];
+                uint n = header.x;
+                uint k = tid.x;
+                uint size = 0u;
+                if (k < n)
+                {
+                    uint4 run = _PageClusters[k + 1u];
+                    uint pageStart = (header.w & 0xffff0000u) - 65536u;
+                    if (_VgVisible[pageStart + run.w] != 0u) size = run.z;
+                }
+                uint sum = scanSum(l.x, size);
+                if (k < n)
+                    _VgAddresses[k] = (sum - size) | (size == 0u ? 0x80000000u : 0u);
+                if (l.x == 255u)
+                    _VgAddresses[n + group.x] = sum;
+            }
+        }
+        ENDSLANG
+    }
+
+    Pass "VisibleSectionArgs"
+    {
+        SLANGPROGRAM
+        Compute
+        {
+            [[vk::binding(0, 1)]] StructuredBuffer<uint4> _PageClusters : register(t0);
+            #if defined(XENGINE_D3D11)
+            RWStructuredBuffer<uint> _VgAddresses : register(u0);
+            #else
+            [[vk::binding(8, 1)]] RWStructuredBuffer<uint> _VgAddresses : register(u8);
+            #endif
+            #if defined(XENGINE_D3D11)
+            RWStructuredBuffer<uint> _VgArguments : register(u1);
+            #else
+            [[vk::binding(9, 1)]] RWStructuredBuffer<uint> _VgArguments : register(u9);
+            #endif
+            groupshared uint vgScan[256];
+
+            // Inclusive scan in one workgroup. Tail lanes contribute zero.
+            uint scanSum(uint lane, uint x)
+            {
+                vgScan[lane] = x;
+                GroupMemoryBarrierWithGroupSync();
+                for (uint stride = 1u; stride < 256u; stride *= 2u)
+                {
+                    uint step = vgScan[lane >= stride ? lane - stride : 0u];
+                    GroupMemoryBarrierWithGroupSync();
+                    x += lane >= stride ? step : 0u;
+                    vgScan[lane] = x;
+                    GroupMemoryBarrierWithGroupSync();
+                }
+                return x;
+            }
+
+            // With 65535 sections and 32 Mi indices each partition has at most
+            // 87381 descriptors, well below 512 * 256. Scan two tiles per lane.
+            groupshared uint vgTiles[512];
+
+            uint boundary(uint k, uint n, uint total)
+            {
+                if (k >= n) return total;
+                return vgTiles[k / 256u] + (_VgAddresses[k] & 0x7fffffffu);
+            }
+
+            [numthreads(256, 1, 1)]
+            void main(uint3 l : SV_GroupThreadID)
+            {
+                uint4 header = _PageClusters[0];
+                uint n = header.x;
+                uint m = header.w & 65535u;
+                uint tiles = (n + 255u) / 256u;
+                uint lo = 2u * l.x;
+                uint a = 0u;
+                uint b = 0u;
+                if (lo < tiles) a = _VgAddresses[n + lo];
+                if (lo + 1u < tiles) b = _VgAddresses[n + lo + 1u];
+                uint end = scanSum(l.x, a + b);
+                vgTiles[lo] = end - a - b;
+                vgTiles[lo + 1u] = end - b;
+                if (lo < tiles) _VgAddresses[n + lo] = end - a - b;
+                if (lo + 1u < tiles) _VgAddresses[n + lo + 1u] = end - b;
+                GroupMemoryBarrierWithGroupSync();
+                uint total = vgScan[255];
+                // One indexed indirect command per material. Scan boundaries stay
+                // valid even for empty or fully occluded material ranges.
+                for (uint i = l.x; i < m; i += 256u)
+                {
+                    uint2 range = _PageClusters[1u + n + i].xy;
+                    uint start = boundary(range.x, n, total);
+                    uint stop = boundary(range.y, n, total);
+                    _VgArguments[i * 5u] = stop - start;
+                    _VgArguments[i * 5u + 1u] = 1u;
+                    _VgArguments[i * 5u + 2u] = start;
+                    _VgArguments[i * 5u + 3u] = 0u;
+                    _VgArguments[i * 5u + 4u] = 0u;
+                }
+            }
+        }
+        ENDSLANG
+    }
+
+    Pass "ExpandVisibleSections"
+    {
+        SLANGPROGRAM
+        Compute
+        {
+            [[vk::binding(0, 1)]] StructuredBuffer<uint4> _PageClusters : register(t0);
+            [[vk::binding(1, 1)]] StructuredBuffer<uint> _PageIndices : register(t1);
+            [[vk::binding(2, 1)]] StructuredBuffer<uint> _VgAddresses : register(t2);
+            #if defined(XENGINE_D3D11)
+            RWStructuredBuffer<uint> _ExpandedIndices : register(u0);
+            #else
+            [[vk::binding(8, 1)]] RWStructuredBuffer<uint> _ExpandedIndices : register(u8);
+            #endif
+
+            [numthreads(64, 1, 1)]
+            void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
+            {
+                uint4 header = _PageClusters[0];
+                uint k = group.x + group.y * header.y;
+                if (k >= header.x) return;
+                uint local = _VgAddresses[k];
+                if ((local & 0x80000000u) != 0u) return;
+                uint4 run = _PageClusters[k + 1u];
+                uint first = local + _VgAddresses[header.x + k / 256u];
+                for (uint i = lane.x; i < run.z; i += 64u)
+                {
+                    uint address = run.x + i;
+                    uint word = _PageIndices[address >> header.z];
+                    uint value = word >> ((address & header.z) * 16u);
+                    _ExpandedIndices[first + i] = (run.w << 16) | (value & 65535u);
+                }
+            }
+        }
+        ENDSLANG
+    }

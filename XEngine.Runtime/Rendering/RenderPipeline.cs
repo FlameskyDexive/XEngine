@@ -1128,7 +1128,8 @@ public abstract class RenderPipeline : EngineObject
     /// pass in this batch will request a grab texture.</param>
     /// <param name="skipGBufferMaterials">When true, skip shaders that already wrote a GBuffer pass
     /// (Deferred hybrid: Lit deferred, Unlit/Terrain stay Forward).</param>
-    internal void DrawRenderables(CommandBuffer cmd, IReadOnlyList<IRenderable> renderables, string shaderTag, string tagValue, ViewerData viewer, bool[] culledRenderableIndices, bool updatePreviousMatrices, RenderTexture? currentRT = null, bool skipGBufferMaterials = false, Material? overrideMaterial = null, bool depthPriming = false)
+    internal void DrawRenderables(CommandBuffer cmd, IReadOnlyList<IRenderable> renderables, string shaderTag, string tagValue, ViewerData viewer, bool[] culledRenderableIndices, bool updatePreviousMatrices, RenderTexture? currentRT = null, bool skipGBufferMaterials = false, Material? overrideMaterial = null, bool depthPriming = false,
+        VirtualGeometryBatch? visibilityOwner = null)
     {
         bool hasRenderOrder = !string.IsNullOrWhiteSpace(shaderTag);
         bool hasSortOffsets = false;
@@ -1942,7 +1943,7 @@ public abstract class RenderPipeline : EngineObject
                 VgBatch batch = _vgBatches[i];
                 DrawVirtualGeometryBatch(cmd, renderables[batch.RenderIndex], batch.Material, batch.PassIndex,
                     viewer, needsWorldToObject, updatePreviousMatrices, tagValue, batch.ForceTwoSidedCull,
-                    depthPriming && overrideMaterial == null);
+                    depthPriming && overrideMaterial == null, visibilityOwner);
             }
         }
     }
@@ -2045,14 +2046,17 @@ public abstract class RenderPipeline : EngineObject
     /// </summary>
     private void DrawVirtualGeometryBatch(CommandBuffer cmd, IRenderable renderable, Material material, int passIndex,
         ViewerData viewer, bool needsWorldToObject, bool updatePreviousMatrices, string? tagValue,
-        bool forceTwoSidedCull, bool depthPriming)
+        bool forceTwoSidedCull, bool depthPriming, VirtualGeometryBatch? visibilityOwner)
     {
         if (renderable is VirtualGeometryBatch.BatchDraw draw)
         {
             if (draw.Count == 0) return;
+            bool coverage = tagValue == "Prepass" && draw.Batch.CapturesSections(visibilityOwner);
+            if (coverage) passIndex = material.Shader.GetPassIndex("VisibleSections");
+            bool compacted = depthPriming && draw.Batch.CanDrawVisible(visibilityOwner);
             ShaderPass batchPass = material.Shader.GetPass(passIndex);
             if (!batchPass.TryGetMaterialVariant(material, out ShaderVariant? shader) || shader == null) return;
-            draw.Batch.Expand(cmd);
+            if (!compacted) draw.Batch.Expand(cmd);
             draw.GetRenderingData(viewer, out var state, out _, out var identity, out _);
             cmd.SetShader(shader);
             RasterizerState raster = ResolveRasterStateForModel(batchPass.ResolveState(material), viewer.ProjectionFlipsWinding, in identity);
@@ -2067,9 +2071,11 @@ public abstract class RenderPipeline : EngineObject
             cmd.SetInstanceProperties(state);
             cmd.SetMatrix("xengine_ObjectToWorld", in identity);
             draw.Batch.Bind(cmd);
+            if (coverage) draw.Batch.BindVisibility(cmd);
             if (FrameDebugger.IsCapturing)
                 FrameDebugger.RecordDrawAnnotation(cmd, null, material, passIndex, DescribeRenderableForDebug(renderable));
-            cmd.DrawIndexed(draw.VertexArray, Topology.Triangles, (uint)draw.Count, (uint)draw.First, 0, true);
+            if (compacted) draw.Batch.DrawVisible(cmd, draw);
+            else cmd.DrawIndexed(draw.VertexArray, Topology.Triangles, (uint)draw.Count, (uint)draw.First, 0, true);
             RenderStats.RecordVirtualGeometryDraw(0);
             if (draw.First == 0)
                 RenderStats.RecordVirtualGeometry(draw.Batch.PublishedClusters, draw.Batch.PublishedIndices / 3);

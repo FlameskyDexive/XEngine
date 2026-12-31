@@ -285,6 +285,70 @@ submission order. The ranges inside each material retain their original
 order. Keep the default for blending or passes that rely on the order of
 different materials, including coplanar surfaces that depend on depth ties.
 
+### Test opaque visibility against the current frame
+
+Set `VirtualGeometryBatch.Storage.FilterVisibleSections` to
+`VirtualGeometryBatch.SectionFilter.Automatic` to opt in. The
+depth prepass draws the complete cut. A third attachment records the
+winning section for each covered pixel. A compute pass marks the IDs.
+Two prefix scans preserve the order of the selected ranges and produce one
+indexed indirect draw per material and partition. This affects the opaque
+color pass only. A camera never reuses the IDs of another frame. There is
+no visibility readback or GPU wait in the player.
+
+Use an opaque shader with exactly one matching `Prepass` and one matching
+`Opaque` pass. Add a pass named `VisibleSections` with
+`LightMode = VisibleSections`. It replaces the prepass for eligible batches.
+Match the original positions, clipping, discard, depth state, normal and
+motion outputs exactly. Reserve `t14` for
+`StructuredBuffer<uint4> _VgPageHeader`. Carry this value without
+interpolation from the vertex stage and output the three bytes to
+`SV_Target2` (linear RGBA8):
+
+```hlsl
+uint id = (_VgPageHeader[0].w & 0xffff0000u) | (vertexId >> 16);
+// In the fragment stage, with id as a nointerpolation input
+float4 ids = float4(float3(id & 255u, (id >> 8) & 255u, id >> 16) / 255.0, 1.0);
+```
+
+The blue byte encodes partition 1 through 16. Zero means no hit. The
+other two bytes identify the section within the partition. The shader
+contract excludes transparency, order-dependent coverage and mismatched
+depth ties. See [the test material](../Tools/VirtualGeometry/VisibleSections.shader).
+Views with incompatible active batches, a missing variant, multiple roots,
+MSAA, a shared color stack, or no motion prepass use regular draws. Only
+Vulkan and WebGPU participate. Partitions sharing one scratch buffer use
+regular draws. Dedicated partitions can keep their full indices in a spare
+slot from the same view budget. As the cut grows, ordinary partitions
+reclaim those slots. Without a spare slot, the next unfiltered pass
+regenerates the original indices. Published ranges and streamed pages
+remain unchanged.
+
+For large scenes with compatible shaders, automatic mode reads the camera
+budget's `PreferSectionFiltering`. Native desktop profiles with compute,
+floating point targets and at least six expansion slots qualify. At three
+selected triangles per target pixel the camera starts using coverage and
+keeps it until the density falls below two. This compares the total cut
+to the whole render target. Browsers and handheld profiles favor direct
+indexed draws. To test all compatible views, use `SectionFilter.Enabled`.
+The default is `SectionFilter.Disabled`. All three modes run the same
+cluster selection, prefetch and residency policy.
+
+To profile, switch `batch.SectionFilteringEnabled` between frames without
+altering the cut. Compare frame times on the intended adapter. Tiny batches
+and many short material ranges may cost more to compact than to shade.
+`VisibleTriangles` and render counters report the submitted cut before
+this GPU filter. The validation reads the actual indirect arguments and
+checks the rendered pixels, including a masked foreground, resuming after a
+bypass, packed and unpacked indices, and changing buffer pressure.
+
+```sh
+dotnet run --file Tools/validate_visible_sections.cs -- WebGPU
+dotnet run --file Tools/validate_visible_sections.cs -- Vulkan --threaded
+```
+
+### Scheduling regional updates
+
 A single-threaded client can spread visibility changes over several frames.
 The standard budget allows up to four disjoint sets on a desktop browser
 with eight expansion slots. `GeometrySliceMilliseconds` is the CPU time to
@@ -480,6 +544,25 @@ This path uses CPU selection and GPU indexed draws. An error threshold and
 hysteresis reduce visible changes. Missing pages, extreme magnification or
 a tight memory budget can still expose a transition. For a legacy XVBATCH1
 asset, `HasHierarchy` is false and a separate legacy selector is required.
+
+### Verify a packaged hierarchy
+
+Use the unpaged `XVBATCH2` asset and its adjacent `.meta` file as the reference.
+Pass any number of player `Content` directories or Android APKs. The reference
+and each player must use the same asset GUID.
+
+```powershell
+dotnet run --file Tools/validate_batch_delivery.cs -- path/to/scene.bytes path/to/Content path/to/player.apk
+```
+
+The check opens the bundle or packaged asset, then reads every external page
+through the runtime archive, including the files embedded in an APK. It allows
+different page sizes and vertex remaps. It checks each mesh's bounds, material
+slots, cluster metadata, group links, errors, application payload and ordered
+triangle corners. Positions, texture coordinates and normals must match the packed
+reference bit for bit. The output distinguishes residency groups from IO pages.
+The byte totals include the directory and encoded page data before any outer
+container compression.
 
 ## Cost and limits
 
