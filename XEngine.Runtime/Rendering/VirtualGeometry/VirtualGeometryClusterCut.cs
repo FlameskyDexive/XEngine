@@ -77,16 +77,31 @@ public readonly struct VirtualGeometryProjection
         if (distanceSq < radial * radial) return true;
         if (_edgeScale <= 1f) return false;
 
-        // The largest singular value of the perspective projection at p
-        // (in focal-length units) is |p| / z^2. The sphere gives an upper
-        // bound (|center| + radius) / (center.z - radius)^2. Outside the
-        // frustum, clamp to sec^2 of the corner angle to bound extra work.
-        // Both comparisons avoid square roots in the per-group loop.
+        // The largest singular value of perspective projection at p in
+        // focal-length units is |p| / z^2. Clip the bound at the corner of
+        // the visible lens and reject obviously distant spheres first.
         float corner = reach * _edgeScale + radius;
         if (distanceSq >= corner * corner) return false;
-        float depth = MathF.Max(_near, Float3.Dot(_forward, delta) - radius);
+        float axial = Float3.Dot(_forward, delta);
+        float depth = MathF.Max(_near, axial - radius);
         float test = depth * depth - reach * radius;
-        return test <= 0 || test * test < reach * reach * distanceSq;
+        if (test > 0 && test * test >= reach * reach * distanceSq) return false;
+        if (depth <= reach || radius <= 0) return true;
+
+        // The nearest and most distant points of a sphere cannot coincide.
+        // For p = c + v, |v| <= r, refine if |p|^2 - z^4 / reach^2 > 0.
+        // A tangent to z^4 at depth is a global lower bound. Maximizing
+        // the remaining linear term over v costs one support test against
+        // c - u * forward. No square root is needed, even off-axis.
+        float ratio = depth / reach;
+        float u = 2f * depth * ratio * ratio;
+        float margin = (2f * axial - 1.5f * depth) * u - (distanceSq + radius * radius);
+        // Inflate the support slightly for rounding in large world coordinates.
+        margin -= 2e-5f * (distanceSq + u * u + radius * radius);
+        if (!(margin > 0) || !float.IsFinite(margin)) return true;
+        Float3 axis = delta - u * _forward;
+        float limit = 4f * radius * radius * Float3.Dot(axis, axis);
+        return !(margin * margin > limit);
     }
 
     // Use the same radial, angular and depth bounds as Wants, enclosing

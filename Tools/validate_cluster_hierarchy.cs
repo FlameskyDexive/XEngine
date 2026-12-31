@@ -48,6 +48,51 @@ static ulong Key(uint a, uint b, uint c)
     Require(!projection.Wants(outside, false), "Unbounded off-camera refinement");
 }
 
+// Probe the perspective differential at the extremal azimuth of each
+// sphere slice. The closer point and the widest ray need not coincide.
+// For a fixed depth, this azimuth maximizes length(p) / depth^2.
+{
+    const float pixel = 1f / 2048f, near = .1f;
+    var view = new VirtualGeometryProjection(Float3.Zero, Float3.Zero, Quaternion.Identity,
+        new Float3(1,1,1), pixel, 1, near, Float3.UnitZ, 1.5f, .8f);
+    int checkedRays = 0, tighter = 0;
+    foreach (float z in new[] { .08f, .2f, 1f, 10f, 300f, 4800f })
+    foreach (float slope in new[] { 0f, .01f, .2f, .45f, .8f, 1.2f, 1.5f })
+    foreach (float ratio in new[] { 0f, .003f, .05f, .15f, .3f, .6f, .92f, 1.1f })
+    {
+        float r = z * ratio, x = slope * z;
+        Batch.Level At(float error) => new() { Center = new(x, 0, z), Radius = r, Error = error };
+        double peak = 0;
+        for (int slice = 0; slice <= 512; ++slice)
+        {
+            double offset = (slice - 256) / 256.0;
+            double d = z + r * offset;
+            if (d < near) continue;
+            double side = x + r * Math.Sqrt(1 - offset * offset);
+            // If the point lies beyond the camera edge, measure the edge
+            // only when this slice actually crosses it.
+            if (2*x-side > d*1.5) continue;
+            side = Math.Min(side, d*1.5);
+            peak = Math.Max(peak, Math.Sqrt(side*side + d*d)/(d*d));
+            ++checkedRays;
+        }
+        if (peak == 0) continue;
+        foreach (bool active in new[] { false, true })
+        {
+            var requested = At((float)(1.0001 * pixel / (peak * (active ? 1.16 : 1))));
+            Require(view.Wants(requested, active), "Projection support rejected a visible over-budget ray");
+        }
+        float nearest = MathF.Max(near, z - r), distance = MathF.Sqrt(x*x+z*z);
+        // Isolate cases where only a joint test of depth and ray length
+        // can rule out refinement.
+        var group = At(1.001f * pixel * nearest * nearest / (distance + r));
+        if (group.Error / pixel * (1f + 1.5f*1.5f + .8f*.8f) + r > distance &&
+            !view.Wants(group, false)) ++tighter;
+    }
+    Require(tighter > 24, "Conservative perspective bound never rejected loose estimates");
+    Console.WriteLine($"PASS {checkedRays} sphere slices, {tighter} tighter projection decisions.");
+}
+
 // A 6 mm sphere is smaller than one pixel on axis at 10 m. Moving it
 // toward the edge while keeping the same range can more than double its width.
 {
