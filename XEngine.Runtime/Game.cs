@@ -660,7 +660,7 @@ public abstract class Game
     internal static long SimulationStartTicks { get; private set; }
 
     [HotPath]
-    private void SimulationStep(float delta)
+    internal void SimulationStep(float delta)
     {
         long simulationStart = System.Diagnostics.Stopwatch.GetTimestamp();
         SimulationStartTicks = simulationStart;
@@ -980,8 +980,15 @@ public abstract class Game
     }
 
 
+    internal static Action? HeadlessExitRequested;
+
     public static void Quit()
     {
+        if (Application.IsHeadless && HeadlessExitRequested is { } requestExit)
+        {
+            requestExit();
+            return;
+        }
         PlayerPrefs.SaveSilently();
         Window.Stop();
         Debug.Log("Is terminating...");

@@ -33,19 +33,23 @@ public sealed class MainThreadDispatcher
         lock (_queue) Monitor.Pulse(_queue);
     }
 
-    /// <summary>Run on the owning thread in a host without a frame loop. Sleep until work or shutdown.</summary>
-    public void RunUntil(Task stopped)
+    public void RunUntil(Task stopped) => RunUntil(stopped, null);
+
+    /// <summary>Run on the owning thread. A host may advance its simulation and specify the
+    /// next wake-up in milliseconds, or return Timeout.Infinite when idle.</summary>
+    public void RunUntil(Task stopped, Func<int>? tick)
     {
         _ = stopped.ContinueWith(_ => Wake(), CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         while (!stopped.IsCompleted)
         {
+            int delay = tick?.Invoke() ?? Timeout.Infinite;
             // Check under the same lock as Pulse so a request cannot arrive between
             // observing an empty queue and going to sleep. Drain may leave work after 64 calls.
             lock (_queue)
             {
-                while (_queue.IsEmpty && !stopped.IsCompleted)
-                    Monitor.Wait(_queue);
+                if (_queue.IsEmpty && !stopped.IsCompleted)
+                    Monitor.Wait(_queue, delay);
             }
             if (!stopped.IsCompleted) Drain();
         }

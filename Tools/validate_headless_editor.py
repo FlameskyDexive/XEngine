@@ -48,7 +48,8 @@ def session(command, env):
             rpc("notifications/initialized", {}, notify=True)
             tools = {tool["name"] for tool in rpc("tools/list", {})["tools"]}
             assert "runtime_prefab_file" in tools
-            assert not tools.intersection({"runtime_playmode", "runtime_panel_screenshot",
+            assert {"runtime_playmode", "runtime_screenshot"} <= tools
+            assert not tools.intersection({"runtime_panel_screenshot",
                                            "runtime_eval", "runtime_input", "runtime_scene_view"})
             assert call("health")["status"] == "healthy"
             assert call("state")["isHeadless"]

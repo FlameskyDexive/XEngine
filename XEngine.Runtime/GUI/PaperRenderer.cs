@@ -89,10 +89,16 @@ public class PaperRenderer : ICanvasRenderer
     }
 
     public void UpdateProjection(int width, int height)
+        => UpdateProjection(width, height, flipY: false);
+
+    /// <summary>Match the orientation of an offscreen camera target before compositing.</summary>
+    internal void UpdateProjection(int width, int height, bool flipY)
     {
         _fbWidth = width;
         _fbHeight = height;
-        _projection = Float4x4.CreateOrthoOffCenter(0, width, height, 0, -1, 1);
+        _projection = flipY
+            ? Float4x4.CreateOrthoOffCenter(0, width, 0, height, -1, 1)
+            : Float4x4.CreateOrthoOffCenter(0, width, height, 0, -1, 1);
     }
 
     /// <summary>

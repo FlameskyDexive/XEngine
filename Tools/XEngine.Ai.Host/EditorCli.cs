@@ -9,7 +9,7 @@ internal static class EditorCli
     internal static readonly string[] Help =
     [
         "xengine create PATH [--open [--headless]] | open [PATH] [--headless | --focus] | info | status | close | restart",
-        "xengine open --headless starts a windowless editor for scene, object, component and prefab commands. Save before xengine close.",
+        "xengine open --headless supports editing, play and stop without a window. On macOS, screenshot renders a 1920x1080 PNG using Metal on demand.",
         "Editor launches stay in the background by default. Use --focus to bring the editor forward.",
         "xengine play | stop | logs | screenshot",
         "xengine command [NAME [JSON]] | list",

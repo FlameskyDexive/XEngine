@@ -48,14 +48,21 @@ xengine object create Lamp
 xengine component add Lamp DirectionalLight Intensity=2.5
 xengine prefab create Lamp Prefabs/Lamp.prefab
 xengine scene save-as Scenes/Lights.scene
+xengine play
+xengine screenshot
+xengine stop
 xengine close
 ```
 
-`xengine status` 返回 `isHeadless: true` 表示已进入无头模式。首次打开会编译脚本、导入资源并恢复上次的场景。后续命令复用同一进程，空闲时进程休眠。用 `xengine close` 释放工程锁，未保存的修改会阻止关闭。
+`xengine status` 返回 `isHeadless: true` 表示已进入无头模式。首次打开会编译脚本、导入资源并恢复上次的场景。后续命令复用同一进程，编辑模式下空闲时进程休眠。用 `xengine close` 释放工程锁，未保存的修改会阻止关闭。
 
 创建 Prefab 会把原对象变成实例，需要保存场景。要编辑已有 Prefab，先保存场景，执行 `xengine prefab open Prefabs/Lamp.prefab`，编辑后依次执行 `xengine prefab save`、`xengine prefab close` 和 `xengine scene save`。
 
-外部资源变化后执行 `xengine editor refresh`。脚本更改后执行 `xengine restart`，重启会保留无头模式。此模式不创建窗口、图形设备或音频设备。Play 模式、截图和面板工具需要图形编辑器。要运行已构建的游戏逻辑，可使用 `xengine run-headless`。
+外部资源变化后执行 `xengine editor refresh`。脚本更改后执行 `xengine restart`，重启会保留无头模式。此模式不创建窗口或音频设备。面板工具仍需图形编辑器。要运行已构建的游戏逻辑，可使用 `xengine run-headless`。
+
+`xengine play` 运行当前场景，包含尚未保存的修改。进入 Play 前请先关闭 Prefab。`xengine stop` 会恢复运行前的场景和未保存状态，运行期间的改动不会写入场景文件。
+
+macOS 上可在编辑或 Play 时执行 `xengine screenshot`，截取显示器 1 的游戏相机画面。Play 时还会合成游戏 UI。命令返回 1920×1080 的 PNG 路径，文件保存在工程的 `.xengine/screenshots/`。首次截图时才创建 Metal 设备，可能需要编译着色器。设备会复用到工程关闭，仅请求截图时渲染。
 
 ## 版本（edition）
 

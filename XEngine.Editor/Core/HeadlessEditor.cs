@@ -13,9 +13,11 @@ using XEngine.Runtime.Resources;
 
 namespace XEngine.Editor.Core;
 
-/// <summary>Single-project edit session. No Game.Run, GUI startup, render loop or Play Mode.</summary>
+/// <summary>Single-project session. Simulation runs only during Play, rendering only on request.</summary>
 internal static class HeadlessEditor
 {
+    internal static HeadlessPlaySession Session { get; } = new();
+
     internal static int Run(string? path, bool serve, bool ipc)
     {
         if (string.IsNullOrWhiteSpace(path))
@@ -69,7 +71,7 @@ internal static class HeadlessEditor
                     ToolFilter = SupportsTool
                 };
                 host.StartAsync().GetAwaiter().GetResult();
-                try { host.Dispatcher.RunUntil(host.WaitUntilStoppedAsync()); }
+                try { host.Dispatcher.RunUntil(host.WaitUntilStoppedAsync(), Session.Tick); }
                 finally { host.StopAsync().GetAwaiter().GetResult(); }
                 return 0;
             }
@@ -77,10 +79,15 @@ internal static class HeadlessEditor
             {
                 try
                 {
+                    Session.Dispose();
                     Undo.Clear();
                     Scene.Unload();
                 }
-                finally { assets.Dispose(); }
+                finally
+                {
+                    try { assets.Dispose(); }
+                    finally { if (Graphics.Device != null) Graphics.Dispose(); }
+                }
             }
         }
         catch (Exception ex)
@@ -103,8 +110,8 @@ internal static class HeadlessEditor
     {
         var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         EditorIpcServer? server = null;
-        void Publish() => server?.Update("ready", EditorSceneManager.CurrentScenePath, false,
-            EditorSceneManager.IsDirty || PrefabEditingMode.IsEditing, false, false, null);
+        void Publish() => server?.Update("ready", EditorSceneManager.CurrentScenePath, Application.IsPlaying,
+            Session.HasUnsavedEdits || PrefabEditingMode.IsEditing, false, false, Session.LastError);
 
         string? Control(string action)
         {
@@ -112,7 +119,9 @@ internal static class HeadlessEditor
             if (action == "_editor_focus") return "EDITOR_MODE_MISMATCH";
             if (action is not ("_editor_close" or "_editor_save_close")) return "UNKNOWN_ACTION";
             Undo.CommitNumericEdits();
-            if (PrefabEditingMode.IsEditing) return "EDITOR_DIRTY";
+            if (PrefabEditingMode.IsEditing || (Session.HasUnsavedEdits && action != "_editor_save_close"))
+                return "EDITOR_DIRTY";
+            Session.Stop();
             if (EditorSceneManager.IsDirty &&
                 (action != "_editor_save_close" || !EditorSceneManager.Save() || EditorSceneManager.IsDirty))
                 return "EDITOR_DIRTY";
@@ -126,12 +135,13 @@ internal static class HeadlessEditor
         {
             server.Mount([typeof(EditorRuntimeTools).Assembly], SupportsTool);
             Publish();
-            server.Dispatcher.RunUntil(closed.Task);
+            server.Dispatcher.RunUntil(closed.Task, Session.Tick);
         }
     }
 
-    // Only synchronous editor operations that do not require frames, panels or a graphics device.
+    // No tools that require a window, panel, or continuously rendered frames.
     private static bool SupportsTool(string name) => name is
+        "runtime_playmode" or "runtime_screenshot" or
         "runtime_health" or "runtime_state" or "runtime_logs" or "runtime_refresh" or
         "runtime_live_scene" or "runtime_scene_query" or "runtime_scene_file" or "runtime_prefab_file" or
         "runtime_object_get" or "runtime_object_create" or "runtime_object_modify" or
