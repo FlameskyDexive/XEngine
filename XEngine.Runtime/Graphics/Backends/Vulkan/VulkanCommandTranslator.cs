@@ -1454,7 +1454,7 @@ internal sealed unsafe class VulkanCommandTranslator
             throw new ArgumentOutOfRangeException(nameof(mip));
         if (!_device.Images.TryGetValue(texture.Handle, out VkImageResource? resource))
             throw new InvalidOperationException("Vulkan texture readback references a texture that has not been created.");
-        return _device.ReadTexture2D(resource, (uint)mip, VulkanFormats.BytesPerPixel(texture.ImageFormat));
+        return _device.ReadSubmittedTexture2D(resource, (uint)mip, VulkanFormats.BytesPerPixel(texture.ImageFormat));
     }
 
     private void ReadTextureCubeFaceData(GraphicsTexture? texture, int face, int mip, byte[]? destination)
@@ -1470,7 +1470,7 @@ internal sealed unsafe class VulkanCommandTranslator
         if (!_device.Images.TryGetValue(texture.Handle, out VkImageResource? resource))
             throw new InvalidOperationException("Vulkan cubemap readback references a texture that has not been created.");
 
-        byte[] source = _device.ReadTextureCubeFace(resource, (uint)face, (uint)mip,
+        byte[] source = _device.ReadSubmittedCubeFace(resource, (uint)face, (uint)mip,
             VulkanFormats.BytesPerPixel(texture.ImageFormat));
         if (destination.Length < source.Length)
             throw new ArgumentException("Vulkan cubemap readback destination is smaller than the requested face mip level.", nameof(destination));

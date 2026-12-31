@@ -136,10 +136,15 @@ public sealed class CommandBuffer : IDisposable
         PresentationSurface = default;
     }
 
+    // Dedicated synchronous read commands execute the copy during translation.
+    // Backends batching a whole frame must first submit earlier writes.
+    internal bool ReadsTexture { get; private set; }
+
     /// <summary>Pool calls this after execution to wipe the buffer for reuse.</summary>
     internal void OnReturn()
     {
         _streamPos = 0;
+        ReadsTexture = false;
         _objects.Clear();
         _nameMap.Clear();
         _store.Reset();
@@ -1278,6 +1283,7 @@ public sealed class CommandBuffer : IDisposable
     internal void EncodeGetTextureData(GraphicsTexture tex, int mip, byte[] destination)
     {
         WriteHeader(CommandOpcode.GetTextureData);
+        ReadsTexture = true;
         Write(PushObject(tex));
         Write(mip);
         Write(PushObject(destination));
@@ -1288,6 +1294,7 @@ public sealed class CommandBuffer : IDisposable
     internal void EncodeGetTextureCubeFaceData(GraphicsTexture tex, int face, int mip, byte[] destination)
     {
         WriteHeader(CommandOpcode.GetTextureCubeFaceData);
+        ReadsTexture = true;
         Write(PushObject(tex));
         Write(face);
         Write(mip);
@@ -1299,6 +1306,7 @@ public sealed class CommandBuffer : IDisposable
     internal void EncodeGetTextureDataPtr(GraphicsTexture tex, int mip, nint destination)
     {
         WriteHeader(CommandOpcode.GetTextureDataPtr);
+        ReadsTexture = true;
         Write(PushObject(tex));
         Write(mip);
         Write((long)destination);

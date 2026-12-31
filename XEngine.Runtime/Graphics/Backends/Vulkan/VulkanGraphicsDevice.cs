@@ -1160,6 +1160,11 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
                     "A command buffer presentation target must be the surface active in BeginFrame(surface).");
             if (_frameCmdActive)
             {
+                // GetTexImage and cube-face reads perform their own synchronous
+                // transfer while translating. Submit the frame so far before
+                // recording timestamps or handing the new command to the translator.
+                if (commandBuffer.ReadsTexture)
+                    FlushFrameRecordingAndWait();
                 int timingSlot = BeginGpuCommandTiming(commandBuffer, _frameCmd);
                 _translator!.Translate(commandBuffer, _frameCmd, _frameCmdSamplers, _frameCmdBuffers, _frameCmdImages, _frameCmdFramebuffers, preserveUniformArena: true);
                 if (timingSlot >= 0)
@@ -1833,6 +1838,16 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
     {
         if (length <= 0)
             return Array.Empty<byte>();
+        lock (_gate)
+        {
+            EnsureInitialized();
+            if (_frameCmdActive) FlushFrameRecordingAndWait();
+            return ReadSubmittedBuffer(resource, offset, length);
+        }
+    }
+
+    private byte[] ReadSubmittedBuffer(VkBufferResource resource, ulong offset, int length)
+    {
         if (resource.Buffer.Handle == 0)
             throw new InvalidOperationException("Vulkan buffer has been released.");
 
@@ -1898,6 +1913,18 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
 
     internal byte[] ReadTexture2D(VkImageResource resource, uint mipLevel, int bytesPerPixel)
     {
+        lock (_gate)
+        {
+            EnsureInitialized();
+            if (_frameCmdActive) FlushFrameRecordingAndWait();
+            return ReadSubmittedTexture2D(resource, mipLevel, bytesPerPixel);
+        }
+    }
+
+    // Called under _gate, after frame writes have reached the queue. Flushing
+    // from within Translate would invalidate its command buffer and its arenas.
+    internal byte[] ReadSubmittedTexture2D(VkImageResource resource, uint mipLevel, int bytesPerPixel)
+    {
         if (mipLevel >= resource.MipLevels)
             throw new ArgumentOutOfRangeException(nameof(mipLevel));
         uint width = Math.Max(1u, resource.Width >> checked((int)mipLevel));
@@ -1905,7 +1932,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
         return ReadTextureSubresource(resource, width, height, 0, mipLevel, bytesPerPixel);
     }
 
-    internal byte[] ReadTextureCubeFace(VkImageResource resource, uint face, uint mipLevel, int bytesPerPixel)
+    internal byte[] ReadSubmittedCubeFace(VkImageResource resource, uint face, uint mipLevel, int bytesPerPixel)
     {
         if (face >= 6)
             throw new ArgumentOutOfRangeException(nameof(face));
