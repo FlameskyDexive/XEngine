@@ -1,0 +1,18 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index ba92673..c820526 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3089,3 +3089,12 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
+     if let Err(cause) = context.queue_submit(queue_id, &command_buffers) {
+-        handle_error_fatal(cause.1, "wgpuQueueSubmit");
++        // Route submission errors through the queue's registered WebGPU
++        // callbacks. Unwrap the transparent device variant so handle_error
++        // can classify DeviceError::Lost and OutOfMemory by their type.
++        let error_sink = &queue.as_ref().expect("invalid queue").error_sink;
++        match cause.1 {
++            wgc::device::queue::QueueSubmitError::Queue(err) => {
++                handle_error(error_sink, err, None, "wgpuQueueSubmit");
++            }
++            err => handle_error(error_sink, err, None, "wgpuQueueSubmit"),
++        }
+     }

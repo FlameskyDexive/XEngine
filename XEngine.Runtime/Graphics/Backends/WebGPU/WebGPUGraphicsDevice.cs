@@ -249,10 +249,13 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             // prior submission. Submitting known-dead commands is fatal in
             // wgpu-native. Release ownership in finally even on this path.
             _deviceLoss.ThrowIfLost();
+            int before = ValidationVersion;
             fixed (nint* commands = _batch)
                 WebGPUNative.wgpuQueueSubmit(_queue, (nuint)_pending, commands);
-            SubmissionCount++;
             _deviceLoss.ThrowIfLost();
+            if (ValidationVersion != before)
+                throw new InvalidOperationException("WebGPU rejected a queued command submission.");
+            SubmissionCount++;
         }
         finally
         {
