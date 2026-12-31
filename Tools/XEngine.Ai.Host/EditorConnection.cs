@@ -64,12 +64,14 @@ internal sealed record EditorOptions(string Root, string? Editor = null, string?
         string? graphics = Get("--graphics")?.ToLowerInvariant() switch
         {
             null or "auto" => null, "metal" or "mtl" => "Metal", "vulkan" or "vk" => "Vulkan",
-            "gl" or "ogl" or "opengl" => "OpenGL", "d3d12" or "dx12" or "direct3d12" or "directx12" => "Direct3D12",
+            "gl" or "ogl" or "opengl" => "OpenGL",
+            "d3d11" or "dx11" or "direct3d11" or "directx11" => "Direct3D11",
+            "d3d12" or "dx12" or "direct3d12" or "directx12" => "Direct3D12",
             "webgpu" or "wgpu" => "WebGPU", "webgl2" or "webgl" or "gles3" or "gles" => "WebGL2",
             _ => throw new ArgumentException("Unknown graphics backend.")
         };
-        if (headless && graphics is not (null or "Metal" or "Vulkan"))
-            throw new ArgumentException("Headless capture supports --graphics metal or vulkan.");
+        if (headless && graphics is not (null or "Metal" or "Vulkan" or "Direct3D11" or "Direct3D12"))
+            throw new ArgumentException("Headless capture supports --graphics auto, metal, vulkan, d3d11 or d3d12.");
         return new(root, Get("--editor"), Get("--engine-root"), graphics, wait, timeout, args.Contains("--focus"), mode, dirty, headless);
     }
 }
@@ -270,8 +272,15 @@ internal sealed class EditorConnection(McpClient client, EditorInstance state) :
     private static Process Start(EditorOptions options, string root)
     {
         string editor = options.ResolveEditor();
-        var start = new ProcessStartInfo(editor) { WorkingDirectory = Path.GetDirectoryName(editor)!, UseShellExecute = false, CreateNoWindow = true };
-        if (!OperatingSystem.IsWindows())
+        var start = new ProcessStartInfo(editor) { WorkingDirectory = Path.GetDirectoryName(editor)!, UseShellExecute = false };
+        if (OperatingSystem.IsWindows())
+        {
+            // The IPC editor outlives the CLI. Route stdio to NUL and keep even unused
+            // inheritable pipe handles out of the child so callers see EOF on CLI exit.
+            start.StartDetached = true;
+            start.InheritedHandles = [];
+        }
+        else
         {
             // No project text is evaluated by the shell. exec preserves the pid tracked during startup.
             start.FileName = "/bin/sh";
@@ -290,7 +299,7 @@ internal sealed class EditorConnection(McpClient client, EditorInstance state) :
         }
         else
         {
-            // CreateNoWindow suppresses a console, but cannot prevent GLFW activation.
+            // The windowed editor controls GLFW activation separately from the console.
             if (!options.Focus) start.ArgumentList.Add("--background");
             string? graphics = options.Graphics ?? (OperatingSystem.IsMacOS() ? "metal" : null);
             if (graphics != null) start.ArgumentList.Add($"--graphics={graphics}");

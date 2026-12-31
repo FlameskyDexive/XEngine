@@ -1,4 +1,4 @@
-# 2D Tilemap Samples
+# Tilemap samples
 
-Hidden sample folder. PackageManager, asmdef discovery, and ScriptCompiler skip directories whose
-names end with `~`. First-release samples land here in later 2D milestones.
+[Starter](Starter/README.md) contains two short components that paint editable layers.
+Copy the scripts into your project's Assets folder to use them. No external art is needed.

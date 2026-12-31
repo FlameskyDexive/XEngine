@@ -1,9 +1,9 @@
 {
   "name": "com.xengine.2d.tilemap",
   "version": "0.1.0",
-  "displayName": "2D Tilemap",
-  "description": "Grid, Tilemap, TilemapRenderer, palettes, and sparse chunk rendering. Official optional package: listed in Package Manager, not mounted until installed.",
-  "keywords": ["xengine"],
+  "displayName": "2D Tilemap & Terrain Painter",
+  "description": "Paint connected terrains, manual atlas tiles and custom neighbour rules in a single package. Includes three starter brushes and a dockable tile painter.",
+  "keywords": ["xengine", "2d", "tilemap", "autotile", "terrain", "rule tile"],
   "installByDefault": false,
   "xengine": "0.1.0",
   "type": "package",
@@ -12,8 +12,5 @@
   "changelogUrl": "CHANGELOG.md",
   "licensesUrl": "LICENSE.md",
   "license": "MIT",
-  "dependencies": {
-    "com.xengine.2d.common": "0.1.0",
-    "com.xengine.2d.sprite": "0.1.0"
-  }
+  "dependencies": {}
 }
