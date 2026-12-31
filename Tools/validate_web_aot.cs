@@ -1,5 +1,5 @@
 #!/usr/bin/env dotnet
-#:project ../ThirdParty/Vector/Vector/Vector.csproj
+#:project ../XEngine.Runtime/XEngine.Runtime.csproj
 #:include ../XEngine.Editor/Projects/Build/Web/WebAotProfileGenerator.cs
 #:property PublishAot=false
 
@@ -8,15 +8,18 @@
 // compiled type list is sorted, so expendable accessors on Float2/3/4 can
 // otherwise consume all slots before Quaternion is reached.
 using XEngine.Editor.Build.Web;
+using XEngine.Runtime.Rendering.VirtualGeometry;
 using XEngine.Vector;
 
 var file = Path.Combine(Path.GetTempPath(), $"xengine-profile-{Guid.NewGuid():N}.aotprofile");
 try
 {
-    foreach (bool core in new[] { false, true })
+    foreach (Type source in new[] { typeof(Float3), typeof(object), typeof(VirtualGeometryViewBounds) })
     {
-        string assembly = (core ? typeof(object) : typeof(Float3)).Assembly.Location;
-        var summary = WebAotProfileGenerator.Generate(file, [assembly], maxMethods: 1100);
+        bool runtime = source == typeof(VirtualGeometryViewBounds);
+        bool core = source == typeof(object);
+        string assembly = source.Assembly.Location;
+        var summary = WebAotProfileGenerator.Generate(file, [assembly], maxMethods: runtime ? 4800 : 1100);
         // Search the owner of each method, not just names in the bytes. A
         // signature on Float4x4 may reference Quaternion without compiling it.
         using var reader = new BinaryReader(File.OpenRead(file));
@@ -58,6 +61,23 @@ try
                     throw new InvalidDataException($"Unknown AOT profile record {kind}");
             }
         }
+        if (runtime)
+        {
+            foreach (var (type, method) in new[] {
+                (typeof(VirtualGeometryViewBounds), "Intersects"),
+                (typeof(VirtualGeometryViewBounds), "Contains"),
+                (typeof(VirtualGeometryViewBounds), "Inside"),
+                (typeof(VirtualGeometryViewPath), "TryAppend"),
+                (typeof(VirtualGeometryViewPath), "ClipBounds"),
+                (typeof(VirtualGeometryUpdateClock), "Observe"),
+                (typeof(VirtualGeometryUpdateClock), "Predict") })
+            {
+                if (!methods.Contains((type.FullName!, method)))
+                    throw new InvalidDataException($"Missing {type.Name}.{method} from the Web geometry profile.");
+            }
+            Console.WriteLine($"PASS swept-view clipping, path and prediction compiled in {summary.MethodCount} runtime methods.");
+            continue;
+        }
         if (core)
         {
             if (!methods.Contains(("System.String", "op_Equality")) ||
@@ -85,7 +105,7 @@ finally
 }
 
 // Only the optional path discovery helper consumes editor project inputs.
-// The generator reads metadata from a compiled vector assembly directly.
+// The generator reads assembly metadata directly without opening the editor.
 namespace XEngine.Editor.Build.Web
 {
     internal sealed record WebManagedAssemblyInput(string Name, string SourcePath, string Role);

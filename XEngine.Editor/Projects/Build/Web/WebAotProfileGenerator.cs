@@ -115,6 +115,13 @@ internal static class WebAotProfileGenerator
         "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryProjection",
         "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryClusterFilter",
         "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryViewEnvelope",
+        // The same swept bounds are queried for every instance and for
+        // every surviving boundary cluster in each view. Include the
+        // defining types, even when they also occur in method signatures.
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryViewBounds",
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryViewPath",
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryUpdateClock",
+        "XEngine.Runtime.Rendering.VirtualGeometry.VerticalOccluder",
         "XEngine.Runtime.Rendering.VirtualGeometry.PlanarReflectionVolume",
         "XEngine.Runtime.Rendering.VirtualGeometry.PlanarReflectionWindow",
         "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryClusterCut",
