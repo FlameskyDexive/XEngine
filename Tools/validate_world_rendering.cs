@@ -25,6 +25,7 @@ CheckReflection();
 CheckReflectionWindow();
 CheckViewEnvelope();
 CheckStagedViews();
+CheckInstanceTransforms();
 CheckReceiverMotion();
 CheckProperties();
 CheckBrowserShaders();
@@ -93,6 +94,67 @@ static void CheckReceiverMotion()
         !bounds.EncloseMotion(Float3.Zero, eyes).HasArea, "One-sided receiver motion bounds.");
     Console.WriteLine($"PASS {total} reflected samples across a moving camera, {recovered} recovered.");
 }
+
+static void CheckInstanceTransforms()
+{
+    const int cases = 32768;
+    var rng = new Random(70413);
+    float Next() => (rng.NextSingle() - .5f) * 2;
+    Float3 Point() => new Float3(Next(), Next(), Next());
+    Span<Float4> rows = stackalloc Float4[VirtualGeometryInstance.VectorCount];
+    Check(rows.Length == 4, "Unexpected instance stride.");
+    var unit = new Float3(1,1,1);
+    float maxPos = 0, maxNormal = 0;
+    long allocated = GC.GetAllocatedBytesForCurrentThread();
+    for (int i = 0; i < cases; i++)
+    {
+        var rotation = Quaternion.Normalize(new Quaternion(Next(), Next(), Next(), Next()));
+        var low = Point() * 18;
+        var extent = new Float3(i%8 == 0 ? 0 : 4 + Next(), i%7 == 0 ? 0 : 40 + Next(), 10 + Next());
+        var sign = new Float3((i&1) == 0 ? -1 : 1, (i&2) == 0 ? -1 : 1, (i&4) == 0 ? -1 : 1);
+        var scale = sign * new Float3(.005f + .002f*Next(), 1.5f + Next(), 8 + Next());
+        var translation = Point() * 700;
+        var center = translation + rotation * ((low + extent * .5f) * scale);
+        var position = i%3 == 0 ? (sign + unit) * .5f : (Point() + unit) * .5f;
+        var normal = Float3.Normalize(Point());
+        var expectedWorld = translation + rotation * ((low + position * extent) * scale);
+        var expectedNormal = Float3.Normalize(rotation * (normal / scale));
+        VirtualGeometryInstance.Pack(rows, center, rotation, scale, extent, i);
+        // Evaluate the HLSL column convention directly, including the sign
+        // of the normal transform for a mirrored instance.
+        var x = rows[1].XYZ;
+        var y = rows[2].XYZ;
+        var z = rows[3].XYZ;
+        var scaled = (position - unit * .5f) * new Float3(rows[1].W, rows[2].W, rows[3].W);
+        var actualWorld = rows[0].XYZ + (x * scaled.X + y * scaled.Y + z * scaled.Z);
+        var actualNormal = Float3.Normalize(x * normal.X + y * normal.Y + z * normal.Z);
+        Check(rows[0].W == i, "Lost caller payload.");
+        var dp = actualWorld - expectedWorld;
+        var dn = actualNormal - expectedNormal;
+        maxPos = MathF.Max(maxPos, MathF.Sqrt(Float3.Dot(dp, dp)));
+        maxNormal = MathF.Max(maxNormal, MathF.Sqrt(Float3.Dot(dn, dn)));
+    }
+    Check(maxPos < .0005f && maxNormal < .00001f, "Transform disagreed with scale and rotation.");
+    Check(GC.GetAllocatedBytesForCurrentThread() == allocated, "Packing instances allocated.");
+    bool threw = false;
+    try { VirtualGeometryInstance.Pack(rows, default, Quaternion.Identity, default, unit); }
+    catch (ArgumentOutOfRangeException) { threw = true; }
+    Check(threw, "Accepted a zero scale.");
+    threw = false;
+    try { VirtualGeometryInstance.Pack(rows[..3], default, Quaternion.Identity, unit, unit); }
+    catch (ArgumentException) { threw = true; }
+    Check(threw, "Accepted an undersized instance buffer.");
+    threw = false;
+    try { VirtualGeometryInstance.Pack(rows, default, default, unit, unit); }
+    catch (ArgumentOutOfRangeException) { threw = true; }
+    Check(threw, "Accepted an invalid rotation.");
+    threw = false;
+    try { VirtualGeometryInstance.Pack(rows, default, Quaternion.Identity, unit, new Float3(0, float.NaN, 0)); }
+    catch (ArgumentOutOfRangeException) { threw = true; }
+    Check(threw, "Accepted a nonfinite extent.");
+    Console.WriteLine($"Verified {cases} transforms, max position error {maxPos}, max normal error {maxNormal}.");
+}
+
 
 static void CheckStagedViews()
 {
