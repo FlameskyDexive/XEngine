@@ -66,14 +66,18 @@ Drawn in code, no image files (listed for provenance):
 
 ## Editor icon set
 
-- Author and license for this set are XEngine and MIT, respectively. All shapes were drawn
-  for the editor on a 24-unit vector grid. The X symbol uses the existing project mark.
+- Author and license for this set are XEngine and MIT, respectively. The second edition uses
+  a 32-unit drawing grid with separate small-size artwork. The X symbol uses the existing project mark.
 - `XEngine.Editor/Resources/Icons/png/Chrome/` contains white alpha masks colored by the
   active theme. `XEngine.Editor/Resources/Icons/png/Types/` contains full-color artwork.
   Each key has a transparent 256 px master and 16, 20, 24 and 32 px renders. The catalog
   in `png/icon-manifest.json` records the file, semantic name and master checksum.
+- `XEngine.Editor/Resources/Icons/png/Light/Types/` contains the light theme versions of
+  drawings with different colors or edges. The optional `lightFile` and `lightSha256` fields
+  identify the alternate master. Other icons share their files across both themes.
 - `XEngine.Editor/Resources/Icons/XEngineSymbols.ttf` is an original private-use font
   compiled from the same drawing contours for tabs and inline labels. No other font's
-  outlines are embedded in this face. Other symbol fonts retain their existing licenses.
+  outlines are embedded in this face. Interior symbols on document icons use cutouts.
+  Script and generic source files have separate glyphs. Other symbol fonts retain their existing licenses.
 - The five scene gizmo images listed above use the corresponding original component drawings.
   The role-based SVG files remain available for vector fallback.

@@ -101,7 +101,7 @@ public static class AssetCreateMenu
         Factory = static () => new SpriteAtlas(),
     });
 
-    [MenuItem("Assets/Create/C# Script", priority: 1010, Icon = EditorIcons.FileCode, Separator = true)]
+    [MenuItem("Assets/Create/C# Script", priority: 1010, Icon = GUI.EditorIconBindings.CSharpScript, Separator = true)]
     static void CreateScriptItem() => NewScriptDialog.Open(GetCurrentFolder());
 
     [MenuItem("Assets/Create/Assembly Definition", priority: 1011, Icon = EditorIcons.FileLines)]

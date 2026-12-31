@@ -48,7 +48,7 @@ public sealed class ScriptAssetEditor : AssetImporterEditor
         LoadSource(entry.Guid, path);
 
         id = $"{id}_{entry.Guid:N}";
-        Origami.Header(paper, $"{id}_header", $"{EditorIcons.FileCode}  C# Script").Show();
+        Origami.Header(paper, $"{id}_header", $"{EditorIconBindings.CSharpScript}  C# Script").Show();
         Origami.Label(paper, $"{id}_path", $"Path: {entry.Path}").Show();
         if (_source == null)
         {

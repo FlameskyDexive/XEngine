@@ -17,7 +17,9 @@
         32
       ],
       "semantic": "XEngineLogo",
-      "sha256": "f770d7d3a32c3412ac04455cdb4481e337a01c0fb40eaef4dbc2d7a30a2e5aa9"
+      "sha256": "59fad067bcd2d19d577391992cd4a8ac177db0b122d83ed54bfbe314f628c058",
+      "lightFile": "Light/Types/XEngineLogo.png",
+      "lightSha256": "b98e1ae177e53f275d28537bb7067f4d190bcaa68c556870ef78c7b5b6caf861"
     },
     {
       "key": "Chrome.HandTool",
@@ -30,7 +32,7 @@
         32
       ],
       "semantic": "Hand",
-      "sha256": "c1b99693df519bb8e642b58a33ceec6087030ed181ed4a2c151d2337f5037d28"
+      "sha256": "b09880121157d771dafe8612792ebcb16e609533d97f69bcebf800728a53db5e"
     },
     {
       "key": "Chrome.MoveTool",
@@ -43,7 +45,7 @@
         32
       ],
       "semantic": "MoveTool",
-      "sha256": "0a64bd5b51046609100de1ae04312656c9e30a4d016d2ef6a5247edfd54a85fd"
+      "sha256": "adb04cb98e23a81ee00839669251d37e579ad6e40204b8dc572b547bc465a742"
     },
     {
       "key": "Chrome.RotateTool",
@@ -56,7 +58,7 @@
         32
       ],
       "semantic": "RotateTool",
-      "sha256": "fbb96e333340d35d4cb4d66d9e7e2b17d3c2eab411a2108489d18e16d7c64d18"
+      "sha256": "66f5b98726a9017cc971d074cb39952f0f99f43e1c9ebc1ac9dcd32602a398d0"
     },
     {
       "key": "Chrome.ScaleTool",
@@ -69,7 +71,7 @@
         32
       ],
       "semantic": "ScaleTool",
-      "sha256": "8f41a8bc318c10d179d1483f8e4473db9283e693a481144cde4328fe4e793a83"
+      "sha256": "a650c732aa537b2ac3f760c83eabc2a6121989492c04b601657d9f65dfdd41c4"
     },
     {
       "key": "Chrome.RectTool",
@@ -82,7 +84,7 @@
         32
       ],
       "semantic": "RectTool",
-      "sha256": "fd60e77ec95d6f186241d54363068ea685e767e9b66bc344acd8e941e5ffca95"
+      "sha256": "a65d03f64c58bcdabb28fddcaed3c1e9434e508c13065e9d0819dda4e165b7b9"
     },
     {
       "key": "Chrome.TransformTool",
@@ -95,7 +97,7 @@
         32
       ],
       "semantic": "TransformTool",
-      "sha256": "ad0857cf9fc13f11ee48a8ad901dc0c814740cb2fbd1c489ba0953ea962ba8ba"
+      "sha256": "77b2a4992de9e5ae6589a2c058c8bd0b757a210a54716addf0c924e0be779734"
     },
     {
       "key": "Chrome.HandleGlobal",
@@ -108,7 +110,7 @@
         32
       ],
       "semantic": "HandleGlobal",
-      "sha256": "938b47bf3f36bd658cbf1dd94a34e81b03cf91dac61209a9bcaee89932e53c8f"
+      "sha256": "2a464a60e096006fc66cd8641e090f06db183a116cfd83417ccf7b7c9c31a3c8"
     },
     {
       "key": "Chrome.HandleLocal",
@@ -121,7 +123,7 @@
         32
       ],
       "semantic": "HandleLocal",
-      "sha256": "d7ca3305d0bed1b8398d88f89204464e272aea0ebcc5cf8ace2c762fcb5e2d7c"
+      "sha256": "0ec9f9a967eece5e69909df5438aafd8f93b27f6b870fe76c3f4967244db960a"
     },
     {
       "key": "Chrome.HandlePivot",
@@ -134,7 +136,7 @@
         32
       ],
       "semantic": "HandlePivot",
-      "sha256": "8960a1d809a68a466d2c7089ec866e0cfa99d90caecff8d04876222e3a3d475a"
+      "sha256": "7e5ccbca8031c789f4b600e1d6708ee6f63f2e6dc23da69e13fa78375e365c61"
     },
     {
       "key": "Chrome.HandleCenter",
@@ -147,7 +149,7 @@
         32
       ],
       "semantic": "HandleCenter",
-      "sha256": "fc771a8f794ac52218e23bc94fc9d6bf9546386fbc1081123268863f39940a85"
+      "sha256": "1759e1193ebc89338ec1760ca8f50beaba71dfb2a0e9531b302730ba06b1bb27"
     },
     {
       "key": "Chrome.Snap",
@@ -160,7 +162,7 @@
         32
       ],
       "semantic": "Snap",
-      "sha256": "879f8fc7b9900e1aa9d0295370172b8cd4b94adaff2bd5e23c0679d51ee9ee54"
+      "sha256": "00f636ef43e17469bcc278b2908c62f42002a6211f2f75f9a919c52c03fb826b"
     },
     {
       "key": "Chrome.Grid",
@@ -173,7 +175,7 @@
         32
       ],
       "semantic": "GridToggle",
-      "sha256": "06861ed5fc634e05a69318209ffad630cc216598f724b6f129335e4afc42eb9b"
+      "sha256": "8226abb86c025dcccdd866d1dfb5afc57dff9b6fe20997384d6f78115733aa15"
     },
     {
       "key": "Chrome.GridAndSnap",
@@ -186,7 +188,7 @@
         32
       ],
       "semantic": "GridAndSnap",
-      "sha256": "3f1264a534e4e6f9085733f578b963e5a71ab8cf998ed4e2d36725ef3f98343d"
+      "sha256": "bc86bb1fa18f4b35813254fe801408eac562ad49458f28ff1d6e8da516c52c71"
     },
     {
       "key": "Chrome.Angle",
@@ -199,7 +201,7 @@
         32
       ],
       "semantic": "Angle",
-      "sha256": "c0714cc9176e9944cb7a153f4407cd3d7b0ef7c43c16709fde018b894c7d5836"
+      "sha256": "6414f9032959b252fafb2f13ba5c6ea3f706d90749b0677cb5752ef0e700cc3f"
     },
     {
       "key": "Chrome.Increment",
@@ -212,7 +214,7 @@
         32
       ],
       "semantic": "Increment",
-      "sha256": "2c9dbc6cb80e3d39bec3822eabaccaa70df339aab0a55363ec09b4c85472859f"
+      "sha256": "41c758ba5862bfeb861f2cbc33fbcf512d5c381799835947e2b14448f0d708db"
     },
     {
       "key": "Chrome.TwoD",
@@ -225,7 +227,7 @@
         32
       ],
       "semantic": "TwoD",
-      "sha256": "eb49f49d821df2bff4d504ee4d0f78fb837bbfc9b7d0187509bb68656fc20405"
+      "sha256": "0f8c39bfdd4347165cffdc4f93127221756ba6363147084f3637af26fb0df6df"
     },
     {
       "key": "Chrome.Effects",
@@ -238,7 +240,7 @@
         32
       ],
       "semantic": "Effects",
-      "sha256": "0ec89409c99fdd0dec300d0ea1503aff254078ca0648d865321873c228c1b976"
+      "sha256": "a5709fa5edfd0ba211485fb71e61fd7001ebfc5ab0194ed6c2de84bf054fb917"
     },
     {
       "key": "Chrome.Lighting",
@@ -251,7 +253,7 @@
         32
       ],
       "semantic": "LightingToggle",
-      "sha256": "7134bdaecf0c7068ca7bc5afada48100a933a4a563c311c1f1cb44ffba0fb4cc"
+      "sha256": "e002d64da8647c4d54ea66f96b7d13de28fa32faf54a629588b302a9c44d617d"
     },
     {
       "key": "Chrome.ViewOptions",
@@ -264,7 +266,7 @@
         32
       ],
       "semantic": "ViewOptions",
-      "sha256": "b437f8869c17fda9d2aa85cd178a52a103e23f755fdaa15486143376db13f211"
+      "sha256": "73b618899cf56b14e418d4fe9442eded7b6e57e305e249a64e6be6f4c9cd9af9"
     },
     {
       "key": "Chrome.CameraPreview",
@@ -277,7 +279,7 @@
         32
       ],
       "semantic": "CameraPreview",
-      "sha256": "7651f022b629339e94ec0f21d5940e106880851a3fd490511c1ae5f0abbe1b62"
+      "sha256": "dcf0636ae4f41c7a5967b2592ac5d687fb7c6f232c92fd4c48a0b102c56c56df"
     },
     {
       "key": "Chrome.SceneViewTools",
@@ -290,7 +292,7 @@
         32
       ],
       "semantic": "SceneViewTools",
-      "sha256": "f44185e2d0e04f297e2b1bce02641b32a7682c0c492172d52f6fa1a0c2b8e0de"
+      "sha256": "a38f7ef7a78bb3881d9c01cc0c0776e34007920017632e80e124a49ef474b5fe"
     },
     {
       "key": "Chrome.ToolSettings",
@@ -303,7 +305,7 @@
         32
       ],
       "semantic": "ToolSettings",
-      "sha256": "ba70b44921ea3fee20ea5bef90b9c6b6945bf3e3cae5df359711a2c3cc2a6e37"
+      "sha256": "d1070f16b4451aa188fcc450cb414f9c55e21d9f72eb3fd7f5955ea611f732c2"
     },
     {
       "key": "Chrome.OverlayMenu",
@@ -316,7 +318,7 @@
         32
       ],
       "semantic": "OverlayMenu",
-      "sha256": "720bebdda0c4c536fc4d6fd7cb35fa1b2459dc6b5ae6550ff9babcae42dd650e"
+      "sha256": "537c61fa55a69e664f71fb805eace6606351438b72e802bae5eb65995af37a5f"
     },
     {
       "key": "Chrome.ShortcutsOn",
@@ -329,7 +331,7 @@
         32
       ],
       "semantic": "Keyboard",
-      "sha256": "65fd4e19bf3112a2b3cfc9eb6a2b50ec3fc0236a04d8958be876069a30dc30e8"
+      "sha256": "93d46de36e72b960ebc4b6b48ead3f4db90481469a9007036b50940af422ae3c"
     },
     {
       "key": "Chrome.ShortcutsOff",
@@ -342,7 +344,7 @@
         32
       ],
       "semantic": "KeyboardOff",
-      "sha256": "c03ee65a6380f910720151b1c157a7e4544ec64cfad076040ace1814c534800d"
+      "sha256": "0a302c272bccc29cc2dd27b57a8a74bb3af500358c9afa67e47c638e90cc9969"
     },
     {
       "key": "Chrome.Eye",
@@ -355,7 +357,7 @@
         32
       ],
       "semantic": "Eye",
-      "sha256": "47f3115c794b5d8e88e13944fd879b52b1b8a7728e9db7eaf328590a23c505cc"
+      "sha256": "509fff1e6950334f621eeee4707ae4e6d54a7448bfc6e52b925330b18a3b44d9"
     },
     {
       "key": "Chrome.EyeSlash",
@@ -368,7 +370,7 @@
         32
       ],
       "semantic": "EyeSlash",
-      "sha256": "2460989f63d375db306fea6b65ac2cbad7aa3694a1e48ee1d555509892985672"
+      "sha256": "3e8985292b4722c7a07e661a9275b010c54ad2b65bc6d3a792510f3cae4b5e82"
     },
     {
       "key": "Chrome.ArrowPointer",
@@ -381,7 +383,7 @@
         32
       ],
       "semantic": "ArrowPointer",
-      "sha256": "60445f71f68e08baf78abcea3995ba9bc88587ddc6b58c31b8b508f51aa99e7b"
+      "sha256": "04af6a0fd9353e59ee40a211561e4ccf62e8ce504b05717720e58d7ba40b8f29"
     },
     {
       "key": "Chrome.PickingOff",
@@ -394,7 +396,7 @@
         32
       ],
       "semantic": "PickingOff",
-      "sha256": "16adb0335c3b190bb5fe06026650ac88ecad51bdf3e2a136cb60001bd83d7eb2"
+      "sha256": "e31dca4a45e68c02485e0e8fdfc6e28937690f232cb773a2944bbe4e963c8373"
     },
     {
       "key": "Chrome.SceneMarker",
@@ -407,7 +409,7 @@
         32
       ],
       "semantic": "SceneMarker",
-      "sha256": "7427ad50d43754a02b48fefb45a26b8f69a1cfb94cf37b702ce54108a6b90d0f"
+      "sha256": "b36db32e3cef2707beaa9c8099f82faf13deb224e6f44b9e33e727d1a4c986dd"
     },
     {
       "key": "Chrome.DrawShaded",
@@ -420,7 +422,7 @@
         32
       ],
       "semantic": "DrawShaded",
-      "sha256": "4cd541b5872c2ea653e5bc615fd04057e6e63933337723414f52fa48b1005452"
+      "sha256": "3e439c2757d899f240d5d4039ecd87c20a744fde78b6fec337afa017b0fa1665"
     },
     {
       "key": "Chrome.DrawWireframe",
@@ -433,7 +435,7 @@
         32
       ],
       "semantic": "DrawWireframe",
-      "sha256": "5c11f3453bbcfb6d537a0c982cfb802d21a2893561a694c8b0bf90a234c5ad92"
+      "sha256": "57ad796125ea12f47b0ffa813d1ca91b3b01624e866013d20e57af714c10c40f"
     },
     {
       "key": "Chrome.DrawShadedWireframe",
@@ -446,7 +448,7 @@
         32
       ],
       "semantic": "DrawShadedWireframe",
-      "sha256": "c12ea9ffa8bfb89426a6e11b9403911a7f66d2feddd7a2ae82d779250a6053e0"
+      "sha256": "9b9eaf58dc73955c2acbbfef1b135eed3a3e72dc1a37c4ce3ba7859c3cd1f256"
     },
     {
       "key": "Chrome.DrawUnlit",
@@ -459,7 +461,7 @@
         32
       ],
       "semantic": "DrawUnlit",
-      "sha256": "ce72bfa110356d24836612f20ab06521056725d27f68a8ef964ba109ccd445f2"
+      "sha256": "9cde6947c8f034109c2387f7141a9250a0fe5a1a01b0646ce3979d106033fe57"
     },
     {
       "key": "Chrome.DrawDebug",
@@ -472,7 +474,7 @@
         32
       ],
       "semantic": "DrawDebug",
-      "sha256": "4b5cce8931b244309974be52e11e4cb16e81ebf567fc4923d133c65803c71dc2"
+      "sha256": "cb3cdf714c00d8ebe4e008e44a78953853f1650ab6880a5fb97b65737e8e848c"
     },
     {
       "key": "Chrome.PreviewSphere",
@@ -485,7 +487,7 @@
         32
       ],
       "semantic": "PreviewSphere",
-      "sha256": "6e58c1ebda5231b000e9d9d2ab59930ef56d9d655faad9c9cf270bd061ed8b87"
+      "sha256": "914e04ae04540651bd11c65902c9fdd31e4b3aa19452148e41f8c3dcd930312b"
     },
     {
       "key": "Chrome.PreviewCube",
@@ -498,7 +500,7 @@
         32
       ],
       "semantic": "PreviewCube",
-      "sha256": "a4ef1930818dbba2fe7d0992e9d8447cdea15e0ba00261afd602bb3ee182ccef"
+      "sha256": "e6f7a936119ed080e03b568de487c06e8c14b293350095e5576111950e2acd1e"
     },
     {
       "key": "Chrome.PreviewCylinder",
@@ -511,7 +513,7 @@
         32
       ],
       "semantic": "PreviewCylinder",
-      "sha256": "672b7a131a021d2a989d0a03b28eaae48bcb503137d930711d65cf3f8b7bd9e0"
+      "sha256": "7b9375ad0994291adebd18ad5f8cdfa6fc0efc56d914dd7e8b93dd9bddb7e264"
     },
     {
       "key": "Chrome.PreviewTorus",
@@ -524,7 +526,7 @@
         32
       ],
       "semantic": "PreviewTorus",
-      "sha256": "ea10fdfd66a9810c11ef294d8959a979a2b08a97ecf0b15fbdeccb5bbda92a4f"
+      "sha256": "5263854b26cb6b08ad2ea7c25114c9a8a1d25bfb0964290b6785b4a26414ccc6"
     },
     {
       "key": "Chrome.PreviewQuad",
@@ -537,7 +539,7 @@
         32
       ],
       "semantic": "PreviewQuad",
-      "sha256": "f7df6e52c9d9942889593a4a5228d6500ee0427de0413814216a8ae63fea50b0"
+      "sha256": "06268d47ef66748c999147c7117a9ec1669e6b2a7c35704c7847c08e2efbc74d"
     },
     {
       "key": "Chrome.PreviewLightOn",
@@ -550,7 +552,7 @@
         32
       ],
       "semantic": "PreviewLightOn",
-      "sha256": "3f0d4f2079b76fa573a69225b5589cdf444fda32b21c0a7987b26cb7338c47b4"
+      "sha256": "6c60c8436cdf7cf9e4def667fe4c099f728aef9a0de372836b98b42dde10a642"
     },
     {
       "key": "Chrome.PreviewLightOff",
@@ -563,7 +565,7 @@
         32
       ],
       "semantic": "PreviewLightOff",
-      "sha256": "f3d84c8e09a24df1897f83bdcf328f8ea20e10e338fec18a8e665a4283ded432"
+      "sha256": "fd77854de113bceecf9c322fa242497c111a4ac6a225982ef5e60dba2af9b79e"
     },
     {
       "key": "Chrome.PreviewResize",
@@ -576,7 +578,7 @@
         32
       ],
       "semantic": "PreviewResize",
-      "sha256": "6c6f6b6b6ec328b38b8e293ed3d63112d2ae3313e652d9c8f1bf57758c4c4aeb"
+      "sha256": "4a78ed0e446231af6cdda1f5a2c4d9a606f02bf2a928c62dd720f975eef8efc0"
     },
     {
       "key": "Chrome.Scale",
@@ -589,7 +591,7 @@
         32
       ],
       "semantic": "Scale",
-      "sha256": "8f9bfe628551c229e5c0721b5907e25d330378a15ffe3db0a17b15f485722122"
+      "sha256": "f8ba4b99d7d00edef1fb4f84f25fb980c89abe3150ca61c1cddb952bac251d75"
     },
     {
       "key": "Chrome.Play",
@@ -602,7 +604,7 @@
         32
       ],
       "semantic": "Play",
-      "sha256": "e4e8a50fd72a9a07dbc1f5025283f463720e5cc7e9138eb8494dfee477525f6d"
+      "sha256": "22eb0743742cc64ec9dff84942764af55f3c67746c922d7792821de0e60e76bf"
     },
     {
       "key": "Chrome.Pause",
@@ -615,7 +617,7 @@
         32
       ],
       "semantic": "Pause",
-      "sha256": "4de9b382a9b8859d50d4b28457dd15301ecfb39c7f59d1ccc96221168cc78aad"
+      "sha256": "017eac2605a6283e5bb1de882ba5a987972c317aeab749ce419051dfb5fa4e8d"
     },
     {
       "key": "Chrome.Stop",
@@ -628,7 +630,7 @@
         32
       ],
       "semantic": "Stop",
-      "sha256": "86ab22cea4ee3a5b90cbabb7498be9768ba063314632c0e486127b958a42581a"
+      "sha256": "4c9bdcb6dd791d09a6cf0a951fbbde1fa42b903ae252bdc933d65e8dd05df2aa"
     },
     {
       "key": "Chrome.ForwardStep",
@@ -641,7 +643,7 @@
         32
       ],
       "semantic": "ForwardStep",
-      "sha256": "38b11bd5be2023de74dc688a3744b65777fb1554f0010546350a5662ab395f20"
+      "sha256": "b0979968024f36a53e81ddd5be659e0077910d903d3ac0d093fbdfaed3060ab1"
     },
     {
       "key": "Chrome.BackwardStep",
@@ -654,7 +656,7 @@
         32
       ],
       "semantic": "BackwardStep",
-      "sha256": "65a98a90c3def30ac562cea90f3d8d73aeb34160c9e672c84aea183f86a21eff"
+      "sha256": "4aceaa374000e002469fb7df119d4fb2d718ee4bd5a811c242b8eff31f4399fd"
     },
     {
       "key": "Chrome.Record",
@@ -667,7 +669,7 @@
         32
       ],
       "semantic": "Record",
-      "sha256": "4e372dc0ef45bfaa71ca3c218e0fa7e534f1c9b38297d55125242c40018ccd82"
+      "sha256": "2cdd7c60b8f1e7bc1cb817dfe27131e3f5e46c8eed5c1e52222acccb3d2cf726"
     },
     {
       "key": "Chrome.AddKey",
@@ -680,7 +682,7 @@
         32
       ],
       "semantic": "AddKey",
-      "sha256": "bd6ca26e3a9a42ba37756b0d15c4e0f7a9e4e6208e51b184e6046e5d91499744"
+      "sha256": "8077295c3378a31ab0061854b0751ea4577b1971d573f28b6e1d9f4f44073d1f"
     },
     {
       "key": "Chrome.AddEvent",
@@ -693,7 +695,7 @@
         32
       ],
       "semantic": "AddEvent",
-      "sha256": "fa1d0c1bca4378d1a27cdcf44a4c5428f42c64d13b7d39529176d1fa9046eba8"
+      "sha256": "8bd65ae8178044a6e37cbaed44974acdd4d08337c4946d87a41116e8f772b938"
     },
     {
       "key": "Chrome.TransportFirst",
@@ -706,7 +708,7 @@
         32
       ],
       "semantic": "TransportFirst",
-      "sha256": "81a9f09dd55f9a58d75175e2c2adea7de605cbce9a7fe7dbdec4aa8c3f337b9d"
+      "sha256": "2d240a47f2151505b73a93c72a599a03b050d3a5258cbeda990195dd4953c33b"
     },
     {
       "key": "Chrome.TransportPrevious",
@@ -719,7 +721,7 @@
         32
       ],
       "semantic": "TransportPrevious",
-      "sha256": "9c3b0fceeca340759496ecef3c9e81f0aec1222548ccf3ac8abd7ef3c02cf7f5"
+      "sha256": "f62fba95569af5c9780c4bda48167321f69356e3d97bcbdac135c0a70b0c42a9"
     },
     {
       "key": "Chrome.TransportNext",
@@ -732,7 +734,7 @@
         32
       ],
       "semantic": "TransportNext",
-      "sha256": "117ab73da11961db2a37ce6ba88dee97daac32b63b67dd384e27ab6b20860e68"
+      "sha256": "f2f935c3f1ea620585d873f917f087cf3180e668d2412cbd1a2756f884a57347"
     },
     {
       "key": "Chrome.TransportLast",
@@ -745,7 +747,7 @@
         32
       ],
       "semantic": "TransportLast",
-      "sha256": "abfe8940a67db03da8ab09cee46b051a0def93fc292c780233efdf92d9d97de9"
+      "sha256": "9c7aa39414c445faec61a910458446552cbadaa811c0ffdad9f5616145512b74"
     },
     {
       "key": "Chrome.Diamond",
@@ -758,7 +760,7 @@
         32
       ],
       "semantic": "Diamond",
-      "sha256": "9d5af73e700ddb4395c7e6cfb34821408136bf9b1e1a22386459bebebafcdb95"
+      "sha256": "8fe92f625750a650b4b739117fe54ca5e2121ab184864119450070d4ee82a0c4"
     },
     {
       "key": "Chrome.EventMarker",
@@ -771,7 +773,7 @@
         32
       ],
       "semantic": "EventMarker",
-      "sha256": "6bdfa61a781cf697a0576ddbba9da2afb5969cf4787bbf709335bcfb0739d148"
+      "sha256": "d33ed8a0205691f8d98a9659c3dd7ed7fb80029009163aebb5e207a9aa93e990"
     },
     {
       "key": "Chrome.FilterSelection",
@@ -784,7 +786,7 @@
         32
       ],
       "semantic": "FilterSelection",
-      "sha256": "665afe9148c70a05d9e6962f8609802213a1f6261eefdd474611be56c97eac43"
+      "sha256": "759912269fe1b34b4652cb682f6d8f7184864c1904be8ca006fbd9fff424c052"
     },
     {
       "key": "Chrome.AudioOn",
@@ -797,7 +799,7 @@
         32
       ],
       "semantic": "VolumeHigh",
-      "sha256": "500cf1f0a5e7c876a355ccd0ebf3a0e70a829bfb6b8fba57bf198659e9a669a3"
+      "sha256": "eee5dd3bd9eda103f9b311892c935b7f713540259cc1dcc3a231950b1332f0c4"
     },
     {
       "key": "Chrome.GameAudioOn",
@@ -810,7 +812,7 @@
         32
       ],
       "semantic": "VolumeHigh",
-      "sha256": "500cf1f0a5e7c876a355ccd0ebf3a0e70a829bfb6b8fba57bf198659e9a669a3"
+      "sha256": "eee5dd3bd9eda103f9b311892c935b7f713540259cc1dcc3a231950b1332f0c4"
     },
     {
       "key": "Chrome.VolumeHigh",
@@ -823,7 +825,7 @@
         32
       ],
       "semantic": "VolumeHigh",
-      "sha256": "500cf1f0a5e7c876a355ccd0ebf3a0e70a829bfb6b8fba57bf198659e9a669a3"
+      "sha256": "eee5dd3bd9eda103f9b311892c935b7f713540259cc1dcc3a231950b1332f0c4"
     },
     {
       "key": "Chrome.AudioOff",
@@ -836,7 +838,7 @@
         32
       ],
       "semantic": "VolumeXmark",
-      "sha256": "a5f63d2fdd0ba018340ed565a814724bd232e522db3727fc258b8c5120052b4c"
+      "sha256": "f42301f402c640d1db4da78d3e3813a2940e71ec44754ec501209e07eea9010f"
     },
     {
       "key": "Chrome.GameAudioOff",
@@ -849,7 +851,7 @@
         32
       ],
       "semantic": "VolumeXmark",
-      "sha256": "a5f63d2fdd0ba018340ed565a814724bd232e522db3727fc258b8c5120052b4c"
+      "sha256": "f42301f402c640d1db4da78d3e3813a2940e71ec44754ec501209e07eea9010f"
     },
     {
       "key": "Chrome.VolumeXmark",
@@ -862,7 +864,7 @@
         32
       ],
       "semantic": "VolumeXmark",
-      "sha256": "a5f63d2fdd0ba018340ed565a814724bd232e522db3727fc258b8c5120052b4c"
+      "sha256": "f42301f402c640d1db4da78d3e3813a2940e71ec44754ec501209e07eea9010f"
     },
     {
       "key": "Chrome.AudioLoop",
@@ -875,7 +877,7 @@
         32
       ],
       "semantic": "AudioLoop",
-      "sha256": "558b31a1b9becfe33fd58c0a19242a0027ccd17d955d2dd4de93d4a7fd37c82b"
+      "sha256": "e2b46686b79f8008e131f8fab147b5a654036c1c8e320f3502b0ccbcf678d7d5"
     },
     {
       "key": "Chrome.MagnifyingGlass",
@@ -888,7 +890,7 @@
         32
       ],
       "semantic": "MagnifyingGlass",
-      "sha256": "187ab609b1b911cea7489feefcf1048f1098336a7ad59c92a5d739c838b3b4c4"
+      "sha256": "8a03ea53bea3fb6225c5fbddc85ea1141bce4c7af47f917f844e18a740166196"
     },
     {
       "key": "Chrome.Filter",
@@ -901,7 +903,7 @@
         32
       ],
       "semantic": "Filter",
-      "sha256": "05a53ca08d68c66b73b7d1a2d4b0591005d61ea82e08831ff54e74882d60c26c"
+      "sha256": "b2776aa568ef8b01c0255a7daec6db5a0dfcc9ab5e198ff2a84ef1b5a43443ab"
     },
     {
       "key": "Chrome.FilterByType",
@@ -914,7 +916,7 @@
         32
       ],
       "semantic": "FilterByType",
-      "sha256": "08bf1ded4851ce21b3e88dced6ef5047d340202d3d24535670d65f58c0fbd573"
+      "sha256": "a9a0e9549df17607c236e1bec5fd6a73dd0bc49ab4387417b44315e924ec2887"
     },
     {
       "key": "Chrome.SearchJump",
@@ -927,7 +929,7 @@
         32
       ],
       "semantic": "SearchJump",
-      "sha256": "7f26b99f2007e1f90c472219cd8186a1181053f905a3c8cfd77833d0f0156a59"
+      "sha256": "f847e6aee6d992c79f1ef8721da76609bca78e54d83c9fa87c268cd15a72fcb7"
     },
     {
       "key": "Chrome.Sort",
@@ -940,7 +942,7 @@
         32
       ],
       "semantic": "Sort",
-      "sha256": "5c97a0cd6ea3103f62602f4630d753a2058f82d3ad5ab468d4176507409af37d"
+      "sha256": "4981734fbf56c739faf5783989da30ab4abdabee0ffc6f2d77ae22cfd7bb7982"
     },
     {
       "key": "Chrome.SortUp",
@@ -953,7 +955,7 @@
         32
       ],
       "semantic": "SortUp",
-      "sha256": "90a1a70bacb1b65d4a268fd4b09b080e227c6e5a9068525db3c8362239f39288"
+      "sha256": "49d4ca3b72db6c4d3090aadc8b237fa9a2ccdc5560d907b1cc106e696dac1767"
     },
     {
       "key": "Chrome.SortDown",
@@ -966,7 +968,7 @@
         32
       ],
       "semantic": "SortDown",
-      "sha256": "f84b496de7393cf6ee44af1412b5a5d2098fdb3ee82d2650d07191be920b9f3b"
+      "sha256": "2ab49c6ed9c6fdcf8ac4307411528bc61ff621560275ed9cec36037183f6bbce"
     },
     {
       "key": "Chrome.ListView",
@@ -979,7 +981,7 @@
         32
       ],
       "semantic": "ListView",
-      "sha256": "645df517d780963ca061be6271f0c18716b334be54bfc20a3c14100ab79d24cc"
+      "sha256": "c0e6ba65eca80334ae5c24cf9ae14319ca272caed52e5972d70c9715584bd833"
     },
     {
       "key": "Chrome.TableView",
@@ -992,7 +994,7 @@
         32
       ],
       "semantic": "TableView",
-      "sha256": "05d79af9e61f37b8dd543d2548fc7486c42352738da9a20a1451b37f6c1fc1ae"
+      "sha256": "ca5a8d064109e4c52a5baa720623d48d610a2207508d5cbaa804efa3dd98b99f"
     },
     {
       "key": "Chrome.GridView",
@@ -1005,7 +1007,7 @@
         32
       ],
       "semantic": "GridView",
-      "sha256": "57a6d7717916ae708b772ecfc8b777adead920de9c8d6aa692dc93c325294144"
+      "sha256": "be33dfb88ce5ce54876aff0f421185e6a3f54e7404d3fd73f3ec00ad0049dd68"
     },
     {
       "key": "Chrome.Gear",
@@ -1018,7 +1020,7 @@
         32
       ],
       "semantic": "Gear",
-      "sha256": "9d685f18e65009abe8256ef4724cba8ae995711250afa9839f0aa96277d3a060"
+      "sha256": "b59f1a59ef843db19394f7471d528daacc9b6536f47c5f94a54f449ccef46b7b"
     },
     {
       "key": "Chrome.Sliders",
@@ -1031,7 +1033,7 @@
         32
       ],
       "semantic": "Sliders",
-      "sha256": "8a376a4b45d123c1815f70521b897952a024a5f5de9858946af5cbba4a28a7e1"
+      "sha256": "754a1831442cf843b5ede231100624f4e28208a19bce286e983f157fe46c65cc"
     },
     {
       "key": "Chrome.LockClosed",
@@ -1044,7 +1046,7 @@
         32
       ],
       "semantic": "LockClosed",
-      "sha256": "ae59a82b12c80ef704c56a7fa4af8eac3748746a789c32b6eb38a4e2dc78c4ff"
+      "sha256": "432d4463fbe2917f7d4458fccfb74848d20c2f599f8132dbc241be1e138b944a"
     },
     {
       "key": "Chrome.LockOpen",
@@ -1057,7 +1059,7 @@
         32
       ],
       "semantic": "LockOpen",
-      "sha256": "f16ca366c5fc1b99353a031aa803cb81eef350b5380a8bf9bbcf960c9312bf25"
+      "sha256": "365f3ef0b5056f471aefab6410e55a0ecb04ba208390a322dcb4d83f962fd17a"
     },
     {
       "key": "Chrome.LockInspector",
@@ -1070,7 +1072,7 @@
         32
       ],
       "semantic": "LockInspector",
-      "sha256": "73708c821b88e5e9303b0ea5d02a4c3b9e5d03f84c930e0118e8d273ab6d331d"
+      "sha256": "fea70837a86a1523264d2b9fa903ff575177188e8a4a97db2949fdfa0f64281d"
     },
     {
       "key": "Chrome.Link",
@@ -1083,7 +1085,7 @@
         32
       ],
       "semantic": "Link",
-      "sha256": "be422166fa0b1ae843202d6894a400ff513c2f3ff78d374808dd99a8409aefc3"
+      "sha256": "884999c37c9f1af5e21a6aaaa4755f491782694d4df9c6625d10316dd917d2d0"
     },
     {
       "key": "Chrome.LinkSlash",
@@ -1096,7 +1098,7 @@
         32
       ],
       "semantic": "LinkSlash",
-      "sha256": "dd00cb6a78c5892063c6ae13799e739b5e66a1d784e4e3f201f9ee77cf95e9a5"
+      "sha256": "1bc18b0a590c2d081ecead98367ab15a8da0dec9d48020509706f75414bee4e4"
     },
     {
       "key": "Chrome.Check",
@@ -1109,7 +1111,7 @@
         32
       ],
       "semantic": "Check",
-      "sha256": "484da22c46f870beccac3bef818a6bc2d2ad193f0cd65c0dfd35c1d5d308970e"
+      "sha256": "e68975d7f517024cecf6cc33e85991dd12f9e9e60a1735854f7bc7b18671c656"
     },
     {
       "key": "Chrome.Xmark",
@@ -1122,7 +1124,7 @@
         32
       ],
       "semantic": "Xmark",
-      "sha256": "5bcda8476ef6ca22f9de83bc768dcc4d5032c34a013b5c41d71434bfb949f8f5"
+      "sha256": "635647948ee7db7917d6c1af50278996b03a06687448a3a498f24b67e0867a53"
     },
     {
       "key": "Chrome.Plus",
@@ -1135,7 +1137,7 @@
         32
       ],
       "semantic": "Plus",
-      "sha256": "3a6901ecc93bc705a2eda56a2e3bb01626cbfd969b11ea06f4582715d14a77e0"
+      "sha256": "6d3774b611695c6c332ff7006093eb5cc87c57b8c85f2442fe025a7c99188863"
     },
     {
       "key": "Chrome.MorePlus",
@@ -1148,7 +1150,7 @@
         32
       ],
       "semantic": "MorePlus",
-      "sha256": "8c109697044901ab7c04379bbe29a8c56c9a0eb99ce799cf89a4bfa32da360ae"
+      "sha256": "471ae7223005075b10c878101949a596bdc87de73f3de9373262dcf45af29efb"
     },
     {
       "key": "Chrome.EllipsisVertical",
@@ -1161,7 +1163,7 @@
         32
       ],
       "semantic": "EllipsisVertical",
-      "sha256": "4eb7f4d8abc4f0f20278ca17877e47e093a89cca092d1555da4ddeaba97e9f28"
+      "sha256": "2075057fe7f8a219e43f941c20739bbff4324f41787626629cc9f7c1e38700f4"
     },
     {
       "key": "Chrome.CircleInfo",
@@ -1174,7 +1176,7 @@
         32
       ],
       "semantic": "CircleInfo",
-      "sha256": "964d56ba88398dba2046fe7b21233b4ff088a64e7aa91a925caa4c9f00b9af8f"
+      "sha256": "c060e7972563ede0bc9cb2d322cf958df552ae2ec5030bd9ed303bd6dff47215"
     },
     {
       "key": "Chrome.TriangleExclamation",
@@ -1187,7 +1189,7 @@
         32
       ],
       "semantic": "TriangleExclamation",
-      "sha256": "e351e4bbe72ddb6be40c6e454348c6b06f144118e8f83c929fdf03798d27c65c"
+      "sha256": "6d8cf3f8e204043b2f2d9258b3c7e303b35f5949a6e0d24a34f85acb0470997c"
     },
     {
       "key": "Chrome.CircleExclamation",
@@ -1200,7 +1202,7 @@
         32
       ],
       "semantic": "CircleExclamation",
-      "sha256": "090f66ff1990dea1cb05d9099ee00eaeb583afbae3cdd1f7064c999f565c5771"
+      "sha256": "93bac92a3f6d371a71ddf234f5a8c53cfbccab8785f1c2788fe9cad4c95839be"
     },
     {
       "key": "Chrome.AlignCenter",
@@ -1213,7 +1215,7 @@
         32
       ],
       "semantic": "AlignCenter",
-      "sha256": "5692348f6927b1b8b9a2c89b477c0a6840829b7d0615e383f6d903460b8ea21e"
+      "sha256": "573b73affcc52fe37e0475eee307b8b7c7cfbe0a35df5997fc766e4124175825"
     },
     {
       "key": "Chrome.AlignLeft",
@@ -1226,7 +1228,7 @@
         32
       ],
       "semantic": "AlignLeft",
-      "sha256": "fd0a7a25b27e53810ad2b232a6a5653a1a249eeec7bda9107a8bf77f9516ad43"
+      "sha256": "3b0b5cd43a5c10615034d20b543bb7b29c6b1e4e332f8742e197b53735c1c4ec"
     },
     {
       "key": "Chrome.AlignRight",
@@ -1239,7 +1241,7 @@
         32
       ],
       "semantic": "AlignRight",
-      "sha256": "100f7e0896f6bed5762d6ca470c52fa34cb9b0fdf9cea6a2a62d7e54b3771e70"
+      "sha256": "98e2683ad4584984536a1449910ac59ad4fca902d0786997d757bff569d43733"
     },
     {
       "key": "Chrome.ArrowDown",
@@ -1252,7 +1254,7 @@
         32
       ],
       "semantic": "ArrowDown",
-      "sha256": "15a2752dddaa9107f4a8b70aae4863adb44ee76464d8fc31e18774c4b84bd79b"
+      "sha256": "0ce0b9f808546441d765007e55384ea89dc713394c2c3c95aa7e285069a7244f"
     },
     {
       "key": "Chrome.ArrowLeft",
@@ -1265,7 +1267,7 @@
         32
       ],
       "semantic": "ArrowLeft",
-      "sha256": "796ae563474998dcd6b366f5de85d9c0f6a9441aa52d38d636080cbf456f7b2d"
+      "sha256": "464dba8e2a87479a2722074d9490be0e2c3b7bfb059b089932694a8c578fdb54"
     },
     {
       "key": "Chrome.ArrowRight",
@@ -1278,7 +1280,7 @@
         32
       ],
       "semantic": "ArrowRight",
-      "sha256": "9e539ca70fd535159e38276f0903a6e1923bb4d735295d8a57a9cfa824013bfd"
+      "sha256": "b0902a089173817f2381d7ca680975ab9064e2d33e019abcec93a3911b316cd0"
     },
     {
       "key": "Chrome.ArrowRotateLeft",
@@ -1291,7 +1293,7 @@
         32
       ],
       "semantic": "ArrowRotateLeft",
-      "sha256": "c0baad7df6a30cd6ae12fa245489cdf30aa71186bf96bc7a1201ff433cc7870f"
+      "sha256": "644fae5818cfe258806f9bad13f57c4f9f35a35e9bde38c78fc8f03ee6fe22f6"
     },
     {
       "key": "Chrome.ArrowRotateRight",
@@ -1304,7 +1306,7 @@
         32
       ],
       "semantic": "ArrowRotateRight",
-      "sha256": "6e9e8942110334c35513388023bd975270f05fa5b13920823e409436ca9ddaeb"
+      "sha256": "aa8de811aa65e8fbcab95c867a5b48e626378debe1df15c21e2aa68f57e190ca"
     },
     {
       "key": "Chrome.ArrowsLeftRight",
@@ -1317,7 +1319,7 @@
         32
       ],
       "semantic": "ArrowsLeftRight",
-      "sha256": "7fab504bc54179ece89c706a419f1e2a32cf2c1de98e9975bf86caed195d2101"
+      "sha256": "d2135b151c3bb19af64f18293bce68151dfc62d03f3d6ed8b0fd18c55967b2cd"
     },
     {
       "key": "Chrome.ArrowsRotate",
@@ -1330,7 +1332,7 @@
         32
       ],
       "semantic": "ArrowsRotate",
-      "sha256": "eaa9c98c1f6a56eece0ec470ff71b6cb2aa6c3290360f6c398900718514dc8ad"
+      "sha256": "761193946114f64d756052c1c853ccbe7c4e86d762d02642771bb4e1d88099ea"
     },
     {
       "key": "Chrome.ArrowsSpin",
@@ -1343,7 +1345,7 @@
         32
       ],
       "semantic": "ArrowsSpin",
-      "sha256": "55ff8805d8759fe49c19981a865b4ea01ed4b528d8c1c85c70dd37c27d52acb1"
+      "sha256": "0e7eadd6a49c43909ee0916daf535ebcbb9c90e1204eb71eb2f9aa433171ab3c"
     },
     {
       "key": "Chrome.ArrowsToCircle",
@@ -1356,7 +1358,7 @@
         32
       ],
       "semantic": "ArrowsToCircle",
-      "sha256": "a651a1e90894de13ed5541e5ea92ac2957f4b2efad063da813d738c9590cc2e3"
+      "sha256": "a092ad16e69c95844a557e524e2bb04cf69fe833e0fd3798fc5dd4590c311fc7"
     },
     {
       "key": "Chrome.ArrowsUpDownLeftRight",
@@ -1369,7 +1371,7 @@
         32
       ],
       "semantic": "ArrowsUpDownLeftRight",
-      "sha256": "ad7cc43091c2418f92e1663a9bfee173975c8d559e4175fa2c0b878e063129d2"
+      "sha256": "b6d251184f2c53088e277c2c9cbe72d1818416b36c3c74d59fa5673b33d0d2ae"
     },
     {
       "key": "Chrome.ArrowUp",
@@ -1382,7 +1384,7 @@
         32
       ],
       "semantic": "ArrowUp",
-      "sha256": "b23ca513f4f994fc0768e40414af7e9d6bddccd26b9dd28a4d1c1aa19c031cc6"
+      "sha256": "47830211261ce3860b58a7f317febd7c0facfda86b98bd9f427598bdf0ce3ac8"
     },
     {
       "key": "Chrome.ArrowUpRightFromSquare",
@@ -1395,7 +1397,7 @@
         32
       ],
       "semantic": "ArrowUpRightFromSquare",
-      "sha256": "a1f767263be74e9caf2cf787740d9fad0cf96e60bbea4c17361f4d71e78f2d2a"
+      "sha256": "1e8c7fbdd3bf7e4eae3257e28dbd8a2ca7ccf3edc19dec28787f0f76c5cbaf9a"
     },
     {
       "key": "Chrome.Atom",
@@ -1408,7 +1410,7 @@
         32
       ],
       "semantic": "Atom",
-      "sha256": "130b83dfd2d04fb014f9fa829a3a0671f57afe21acf7c0da4e8ab571164debdf"
+      "sha256": "464d43c6827f414b56ae3089ee7251a533ae72b712acd854d1c18fc8739efbae"
     },
     {
       "key": "Chrome.Ban",
@@ -1421,7 +1423,7 @@
         32
       ],
       "semantic": "Ban",
-      "sha256": "c96bc85d1e14d2c976ff759783e1d7517767c884d058a5e687e3731967b32093"
+      "sha256": "90a3f324c5bc6099e81734d25f89dea62bf27f6d7403fd1f58e59b8147e1d07c"
     },
     {
       "key": "Chrome.Bars",
@@ -1434,7 +1436,7 @@
         32
       ],
       "semantic": "Bars",
-      "sha256": "0ee7f94301ff1285da7bcfdf5b3ed21faf421efcfb32a4970c292de827b2c374"
+      "sha256": "417b77e9d7003a7252dc8c40f365803a5bb2439aaf40bee74a9b44edaae62e3c"
     },
     {
       "key": "Chrome.BarsProgress",
@@ -1447,7 +1449,7 @@
         32
       ],
       "semantic": "BarsProgress",
-      "sha256": "6f70a9520a34c86e9b8bd7221a28c2131fe3ffb6ecb7710b6f8489cc74255b22"
+      "sha256": "726e6812fbc1ebef9bd5f43b62e41de472b94f70c60755d67b65bb8779803b2b"
     },
     {
       "key": "Chrome.Bolt",
@@ -1460,7 +1462,7 @@
         32
       ],
       "semantic": "Bolt",
-      "sha256": "5c4f518b8826f1c364a008cb8cefec542e10b78e0c9c20d50b53b53bd24f3d42"
+      "sha256": "37c23fc1d15d9491e39a3a25ab0d255e735e77f45b84eb4400d006f0de603ea3"
     },
     {
       "key": "Chrome.BookOpen",
@@ -1473,7 +1475,7 @@
         32
       ],
       "semantic": "BookOpen",
-      "sha256": "e825f04a30a379f36e414d4390aa01e3c3f24f46c64c4b4c7f631a9377db338a"
+      "sha256": "c272b37b3ac5ba463744bc89b7dba51f3c682ce441fd8cef82c62b1e0e817e36"
     },
     {
       "key": "Chrome.BorderAll",
@@ -1486,7 +1488,7 @@
         32
       ],
       "semantic": "BorderAll",
-      "sha256": "fe3a1ab0b2c6ea56a0488cbe155e353254ae60a9897718bf07366b8242831ba0"
+      "sha256": "e33012dbb5d5e4a039a03a5b1071403d0962cf855523f57b7f43f5ccfdba52d3"
     },
     {
       "key": "Chrome.Box",
@@ -1499,7 +1501,7 @@
         32
       ],
       "semantic": "Box",
-      "sha256": "5e803bb78157408a68eed40e66082eeb726cb4ab125ead8616eddfa874d58f98"
+      "sha256": "9c3669a3d5908e45718c0d601a770dcfdd1d53417602920e4b523bdc0d6703a5"
     },
     {
       "key": "Chrome.BoxOpen",
@@ -1512,7 +1514,7 @@
         32
       ],
       "semantic": "BoxOpen",
-      "sha256": "cd21c3ca8a6cbe9b274649ecef4f5b6f94520ae8a4b176707e40dadd01d85067"
+      "sha256": "2983b962807cef86cc0b54dfb441070265eb6fcc6b484dff82e7a6c7e821e98d"
     },
     {
       "key": "Chrome.Bug",
@@ -1525,7 +1527,7 @@
         32
       ],
       "semantic": "Bug",
-      "sha256": "651bc700541ceef91b1d9dd830aa80b118b79417ad739fb66955ec65faf6364c"
+      "sha256": "0c15c06001600167cf06d9c07cc038b64085ea94958f20e2c7cdec5f046105aa"
     },
     {
       "key": "Chrome.Bullseye",
@@ -1538,7 +1540,7 @@
         32
       ],
       "semantic": "Bullseye",
-      "sha256": "9c31c47688c3ae913e1a3c9eace2fd1f777510c9355cf56fbea62c617b7e3117"
+      "sha256": "571f95a7d48b28c7a1a87e05f6f2c2ca89d3bbd250b7bb1c0307f01e20885c93"
     },
     {
       "key": "Chrome.Burst",
@@ -1551,7 +1553,7 @@
         32
       ],
       "semantic": "Burst",
-      "sha256": "d133230b8fffa6f675c8e3d18d3e9e21d7d9fcd36c7ec798e48da45fe72829e0"
+      "sha256": "1d92a6b5bce728e5abc99b36c545c2e2e46765f99d3b6e575f4faf20e33b1e84"
     },
     {
       "key": "Chrome.Capsules",
@@ -1564,7 +1566,7 @@
         32
       ],
       "semantic": "Capsules",
-      "sha256": "0fa2b6905f72c329472cca5add7b5cab86d84193c4d718c3ca5d05fcee046bf5"
+      "sha256": "3582e003140786d4cbfb44717de23b646c602442717b66ae2ec379a5eb0887ca"
     },
     {
       "key": "Chrome.Caret",
@@ -1577,7 +1579,7 @@
         32
       ],
       "semantic": "CaretDown",
-      "sha256": "57522af80fa47e667a522c87065e4b21d1e391e2a55146e3d4b3a328b9e64b07"
+      "sha256": "9f43b4dc7ef93a0c7850c8b336f1a236ecd95010f1c5f8dc2c8dd7ed9d58cda6"
     },
     {
       "key": "Chrome.CaretDown",
@@ -1590,7 +1592,7 @@
         32
       ],
       "semantic": "CaretDown",
-      "sha256": "57522af80fa47e667a522c87065e4b21d1e391e2a55146e3d4b3a328b9e64b07"
+      "sha256": "9f43b4dc7ef93a0c7850c8b336f1a236ecd95010f1c5f8dc2c8dd7ed9d58cda6"
     },
     {
       "key": "Chrome.Pulldown",
@@ -1603,7 +1605,7 @@
         32
       ],
       "semantic": "CaretDown",
-      "sha256": "57522af80fa47e667a522c87065e4b21d1e391e2a55146e3d4b3a328b9e64b07"
+      "sha256": "9f43b4dc7ef93a0c7850c8b336f1a236ecd95010f1c5f8dc2c8dd7ed9d58cda6"
     },
     {
       "key": "Chrome.CaretLeft",
@@ -1616,7 +1618,7 @@
         32
       ],
       "semantic": "CaretLeft",
-      "sha256": "0220e3b790bfce206686f297bb6090720b83ad5b672414bc6345625907502bcb"
+      "sha256": "3c4defe5584cc775c3d1f0d9117bb062d1b608afb828b7df24904dfcd21e300f"
     },
     {
       "key": "Chrome.CaretRight",
@@ -1629,7 +1631,7 @@
         32
       ],
       "semantic": "CaretRight",
-      "sha256": "9f9ad65ab4d46bfd9fe8d690fb1d347615cf635eebcaea1bb9637296bba268e6"
+      "sha256": "0c6f3f27dc93532ad38a2d0f8792f77e172028b5db0eb2f66e2760093087374d"
     },
     {
       "key": "Chrome.CarSide",
@@ -1642,7 +1644,7 @@
         32
       ],
       "semantic": "CarSide",
-      "sha256": "afc598734c4f9811d4434bcf368ded5b3162b1013006b8047c7f70ed7a7be195"
+      "sha256": "af425a77d271fc1790257a127de1afc9e10bc9406f7b55e2d91f201779ef7e08"
     },
     {
       "key": "Chrome.ChartLine",
@@ -1655,7 +1657,7 @@
         32
       ],
       "semantic": "ChartLine",
-      "sha256": "73d5f39f66ec3be9d39fce8541f5037ee6d33ea211e35f0f916ecbeafd5aba4d"
+      "sha256": "27e77f8e1ccaf4a6ad7f6ea32d22475cc6c54e59419e1037c3cfc8cfdbd40118"
     },
     {
       "key": "Chrome.CheckDouble",
@@ -1668,7 +1670,7 @@
         32
       ],
       "semantic": "CheckDouble",
-      "sha256": "a87f3b9861043a1633e331480d7f9c32da5b9b2c961d91d3e71aff32f219d32a"
+      "sha256": "5e75d0dda9b9a93b8bf3be4c889d21e184d0e7866c51df295719c652b6b36a96"
     },
     {
       "key": "Chrome.CheckMixed",
@@ -1681,7 +1683,7 @@
         32
       ],
       "semantic": "CheckMixed",
-      "sha256": "753994845d5e9e2a3fd6ec7ff604cc9b3263ef7365baa46880c1d56810b55f39"
+      "sha256": "2f4d5479933e1f6619d69a6c2542d8252988fc0c06a43348f7b96f29a9189cfc"
     },
     {
       "key": "Chrome.CheckOff",
@@ -1694,7 +1696,7 @@
         32
       ],
       "semantic": "CheckOff",
-      "sha256": "0c8c820ef9b8099ca24f01ec22a87ee2450e5dfd29c8bf1236ee8abd3e8ee54b"
+      "sha256": "58e47d93e4532bdeb1675f6bb54463bde405d7738c68fc7904ffbcca363e8155"
     },
     {
       "key": "Chrome.CheckOn",
@@ -1707,7 +1709,7 @@
         32
       ],
       "semantic": "CheckOn",
-      "sha256": "4a548edc9dd388b8953546ba3e2e39fb1c0ede5f5b3f206fb5c2513e297cc853"
+      "sha256": "21a1f47f010facfaffbaf17696ff0993da892fbafcc96fe01812ab7472207220"
     },
     {
       "key": "Chrome.ChevronDown",
@@ -1720,7 +1722,7 @@
         32
       ],
       "semantic": "ChevronDown",
-      "sha256": "497deee8a5674a5d06295a70f3f033679f8188bfc51de1c7158fa396cb3220d4"
+      "sha256": "b467345b2e02d5e1047c0d7939b5cb89ea67003abb90a07be3085b0676561856"
     },
     {
       "key": "Chrome.FoldDown",
@@ -1733,7 +1735,7 @@
         32
       ],
       "semantic": "ChevronDown",
-      "sha256": "497deee8a5674a5d06295a70f3f033679f8188bfc51de1c7158fa396cb3220d4"
+      "sha256": "b467345b2e02d5e1047c0d7939b5cb89ea67003abb90a07be3085b0676561856"
     },
     {
       "key": "Chrome.ChevronLeft",
@@ -1746,7 +1748,7 @@
         32
       ],
       "semantic": "ChevronLeft",
-      "sha256": "cbecde73262e7b37387ef9f96e36241136b5b91701c440f46ca280048a460b49"
+      "sha256": "70bef90eec9038e5fea0d8ee474c6c9267e6976e93a15a866f39d4ba4da3b443"
     },
     {
       "key": "Chrome.ChevronRight",
@@ -1759,7 +1761,7 @@
         32
       ],
       "semantic": "ChevronRight",
-      "sha256": "ad19678604d3c0d7498de431b530449adb7e0989c522509edb0636a9e168d378"
+      "sha256": "d3e0f45a962e50af554a1142763f0e5b85b617f76a8c604889b35466ad4d6b45"
     },
     {
       "key": "Chrome.FoldRight",
@@ -1772,7 +1774,7 @@
         32
       ],
       "semantic": "ChevronRight",
-      "sha256": "ad19678604d3c0d7498de431b530449adb7e0989c522509edb0636a9e168d378"
+      "sha256": "d3e0f45a962e50af554a1142763f0e5b85b617f76a8c604889b35466ad4d6b45"
     },
     {
       "key": "Chrome.ChevronUp",
@@ -1785,7 +1787,7 @@
         32
       ],
       "semantic": "ChevronUp",
-      "sha256": "bcfe4bc80554ee114140342722a4c8dc2c3b17ea078596a7efbf6b4bda72f371"
+      "sha256": "04b9c97f4334b895d71d42c33361279787628eb0c1b5d4137fd93679b6eb4423"
     },
     {
       "key": "Chrome.Circle",
@@ -1798,7 +1800,7 @@
         32
       ],
       "semantic": "Circle",
-      "sha256": "e6764c746e0a8ccbf55a8bd53810540580a9191149540cc5243dffb9b9fc44f1"
+      "sha256": "87a61b67346450dfeca2629047bf44a67ae8733912c20c5ad3009b84f030b076"
     },
     {
       "key": "Chrome.CircleCheck",
@@ -1811,7 +1813,7 @@
         32
       ],
       "semantic": "CircleCheck",
-      "sha256": "2a85324906c181d0c9333f8ecdb50f24977b7a8af4346098eb58c0880e5e8d3e"
+      "sha256": "bf8bc868073ceca7da5f9ece7b6ba03d599618928ca476bff8dad4efe2a2d49f"
     },
     {
       "key": "Chrome.CircleDot",
@@ -1824,7 +1826,7 @@
         32
       ],
       "semantic": "CircleDot",
-      "sha256": "7c4b6b22777ac16885818c1823b85aad40cfdd2d80189fe3f9cf12e9579d22da"
+      "sha256": "eb789279ee66a2b448e4b67072b60cc8dc058373c1011fa5cc60fbd0a4d4ca92"
     },
     {
       "key": "Chrome.CircleHalfStroke",
@@ -1837,7 +1839,7 @@
         32
       ],
       "semantic": "CircleHalfStroke",
-      "sha256": "d5890c3463e9394852f7848677d6eb183e7907aba567b1df654844aa6af7ce57"
+      "sha256": "d72939bb593386c61d93047497aee1d04ff95da848582e28cf9b3eb8ccb2889c"
     },
     {
       "key": "Chrome.CircleNotch",
@@ -1850,7 +1852,7 @@
         32
       ],
       "semantic": "CircleNotch",
-      "sha256": "b036de1906d28f63ce6aa7b681ed6a17c8e802cc4b50f06cb163fd6c8ddd03a9"
+      "sha256": "fd00e76734a62e803a9f5e20a1d0d0f55e7df9591a71e18348af89f9fba4f990"
     },
     {
       "key": "Chrome.CirclePlay",
@@ -1863,7 +1865,7 @@
         32
       ],
       "semantic": "CirclePlay",
-      "sha256": "c72c486de9f220221100e0a07dc4e79a855a8f027e57fe7c5a47d09f86f02238"
+      "sha256": "0a05f9ebe7fe98dd46a1d765966997261b40a9c43e3f518a8fab92efc2984dd7"
     },
     {
       "key": "Chrome.CircleQuestion",
@@ -1876,7 +1878,7 @@
         32
       ],
       "semantic": "CircleQuestion",
-      "sha256": "e6e4aa4b0f69177672fdd5acde376503ef1e910f0592f18daf0d0a2072cf84e6"
+      "sha256": "00c16c08e889a8053739bff547463d104d2cd9cb41af9850143eafc3c57c3ecc"
     },
     {
       "key": "Chrome.CircleXmark",
@@ -1889,7 +1891,7 @@
         32
       ],
       "semantic": "CircleXmark",
-      "sha256": "b1ced3bdced28870fe21947ae089f58249e2f798d33bbc8544030fbab51d7493"
+      "sha256": "3304a3599ae0ecd054bb14e768daf01b1a6539110ee706ef28b80cce3ae38c6f"
     },
     {
       "key": "Chrome.Clock",
@@ -1902,7 +1904,7 @@
         32
       ],
       "semantic": "Clock",
-      "sha256": "3bffcc862d1e84d700de1b654cccbb6b7b75ee703672899975f966dfed6ff2de"
+      "sha256": "ec4b20070e74c3e367af7755232271fac135c4ea2107198438e9df4156ee7df8"
     },
     {
       "key": "Chrome.ClockRotateLeft",
@@ -1915,7 +1917,7 @@
         32
       ],
       "semantic": "ClockRotateLeft",
-      "sha256": "1450deeb3ab5ce46f510086c61476493fa0563c92a2252c1991cbbc25f7df860"
+      "sha256": "467e01d21878477e468576e10f3b925ba81efb9c500a964fb50d290971b73ea4"
     },
     {
       "key": "Chrome.Clone",
@@ -1928,7 +1930,7 @@
         32
       ],
       "semantic": "Clone",
-      "sha256": "ba2c8288e16e16bac6551795cce372e5d8b1bb470535d9cc9faa5f155e213517"
+      "sha256": "2800ae30560dd594441b8daf1e185f5d4b445d494a673bd40272c2d1827fc078"
     },
     {
       "key": "Chrome.Code",
@@ -1941,7 +1943,7 @@
         32
       ],
       "semantic": "Code",
-      "sha256": "15d2ab73c030266473543a3cd83e9f88b51080c8ee6a20ff9857d0f5353ac16c"
+      "sha256": "2e53fe15d64069d1e5eb0a8d5989f0f08cf9ec77f79473f8902e22d0fc2ce9df"
     },
     {
       "key": "Chrome.CodeBranch",
@@ -1954,7 +1956,7 @@
         32
       ],
       "semantic": "CodeBranch",
-      "sha256": "3025c0174879cec743b229f45ff8e0ceae4c6247ae43f1a522ca0e598cb6d91c"
+      "sha256": "0ec606a82b885eb7ac2568ac58444acfd334982cef040eb74cf33d93f0c40cb9"
     },
     {
       "key": "Chrome.Copy",
@@ -1967,7 +1969,7 @@
         32
       ],
       "semantic": "Copy",
-      "sha256": "6dfe6d8427235147851d8fb59e656a518d159a4f3287aead30819d49ce8ac809"
+      "sha256": "df83593c2f6d7fdd9abdbed98cdc62b33fe3a6a850b0606b1033b24434bc8aae"
     },
     {
       "key": "Chrome.Crop",
@@ -1980,7 +1982,7 @@
         32
       ],
       "semantic": "Crop",
-      "sha256": "f7cf064a4b3172d28a2c2b0b8908f424d289842b5672bb39d14cb8d90f0ca83a"
+      "sha256": "af4b00b14da96ff3487b21730066dbdb0ea155076f7efed7d17461526611c693"
     },
     {
       "key": "Chrome.Crosshairs",
@@ -1993,7 +1995,7 @@
         32
       ],
       "semantic": "Crosshairs",
-      "sha256": "1d6eb8d7e0ac536d2939c2ee8008b3161fffd4355162907da312c160fc8a5117"
+      "sha256": "cd9b51d602e63019523d310da968568515c7fc2d8a05a45b3415fe6d97fc797b"
     },
     {
       "key": "Chrome.Crown",
@@ -2006,7 +2008,7 @@
         32
       ],
       "semantic": "Crown",
-      "sha256": "dfcb7579377e4ea3ef834e8a9d3bd5dbbec30fb19a7b8025b166d4fef339f801"
+      "sha256": "ace6a5f2747105d55f4829ce8151a75532098c777ec6431e234389a2e68516ac"
     },
     {
       "key": "Chrome.Cube",
@@ -2019,7 +2021,7 @@
         32
       ],
       "semantic": "Cube",
-      "sha256": "7df740969884c9ca54993ea310d1a5e11565f407457714a8f0f8399980da1bd4"
+      "sha256": "3c74f0c9631d6ee29ddd8443b6a586b2f2c181517e86f054e40b6951c478e25d"
     },
     {
       "key": "Chrome.Cubes",
@@ -2032,7 +2034,7 @@
         32
       ],
       "semantic": "Cubes",
-      "sha256": "02a9de31c85bbc14d024e4805c736734b04e4238e73ec7d4912a6bd7f733140b"
+      "sha256": "7440c4073b5bb37d44923898564eb09a65ecaff395de22746793253a21c8a073"
     },
     {
       "key": "Chrome.CubesStacked",
@@ -2045,7 +2047,7 @@
         32
       ],
       "semantic": "CubesStacked",
-      "sha256": "07c6cf54d36f23e78c694774c576c8f756ffd4dab9a1b9d2add9fbbd1052d1c2"
+      "sha256": "96d68a06336e7accd0f8886bb4a5b37c82fc9b0fe4446e7f56bc1e9326cbcbda"
     },
     {
       "key": "Chrome.Database",
@@ -2058,7 +2060,7 @@
         32
       ],
       "semantic": "Database",
-      "sha256": "d30ca5c14f43dd0320f4ebeb0284851e7d208c9a51fbcf2962c14d951fad3456"
+      "sha256": "7de998753d41b3c1e4ebc31c3674cfecd7aa439f346444c77e09f20a0da55e46"
     },
     {
       "key": "Chrome.Desktop",
@@ -2071,7 +2073,7 @@
         32
       ],
       "semantic": "Desktop",
-      "sha256": "46945e06afaf5139cc37d39b920f310bbdaa6d1d8f1ed4a05657c1e08fa9c760"
+      "sha256": "4a209dc8d1e24cbd4178e544de14e5628325084b67245d6601e9e018102c75ef"
     },
     {
       "key": "Chrome.DiamondTurnRight",
@@ -2084,7 +2086,7 @@
         32
       ],
       "semantic": "DiamondTurnRight",
-      "sha256": "907a97b37d241469b92cf5a03c1267fff7a47ce9f11d779de715455b691b00ac"
+      "sha256": "d079d27759cffc7b0490ce921b2ff465d0f0370f62ea10a41ef8a57eb832eaca"
     },
     {
       "key": "Chrome.Display",
@@ -2097,7 +2099,7 @@
         32
       ],
       "semantic": "Display",
-      "sha256": "6f1a304ddc8bb2009b8469bcb2449c66b75828f5e9ceb57eda436fcd2b1a5383"
+      "sha256": "5229430dbf66cd7d67ec312c7f83e48559bc02ea5eb0f4e1f0eeff532c4e3108"
     },
     {
       "key": "Chrome.Download",
@@ -2110,7 +2112,7 @@
         32
       ],
       "semantic": "Download",
-      "sha256": "0db2d87472b699d0fe2ff96737df5e1795075e6acadd090008fb16a3005369e0"
+      "sha256": "e21164c3367924ee1ffe0fbe054670d9bafc03ebeaab97956e15426f8d94f78a"
     },
     {
       "key": "Chrome.DrawPolygon",
@@ -2123,7 +2125,7 @@
         32
       ],
       "semantic": "DrawPolygon",
-      "sha256": "e294de9869286137d4f0d145ee139799a60d5b3650be7461096579b5ba0b45be"
+      "sha256": "39efa6606286d267c9deb4120774bd6881fb7a1213e598cc9fd5bca79a293077"
     },
     {
       "key": "Chrome.Droplet",
@@ -2149,7 +2151,7 @@
         32
       ],
       "semantic": "Eraser",
-      "sha256": "ce2e40039df4c9ac6f1a650ac62e2ac948ce37ed105b63968e17b65967eb111d"
+      "sha256": "ba7e8f0cf4cc1210390131ef7eb93f83528bf355e06d1169d1a0e3e23a531d6d"
     },
     {
       "key": "Chrome.Expand",
@@ -2162,7 +2164,7 @@
         32
       ],
       "semantic": "Expand",
-      "sha256": "de52be7876bed12557b9b7934ce690bce0b4107ec4d28b9a3b0d0f41d7d8e4c0"
+      "sha256": "cd04b8861bd853f770e3aec2a25a8e8889886ef5b1b89386e90ee13f545630ed"
     },
     {
       "key": "Chrome.Explosion",
@@ -2175,7 +2177,7 @@
         32
       ],
       "semantic": "Explosion",
-      "sha256": "00bc9db285a213c32fa1dbac9f2fcaabce1bdf04d7f544bf98f818c7b36d8810"
+      "sha256": "52e6eef4964d22933ba7ed2fb17b38a862c6d889ee9f99747a29a12549f1d03c"
     },
     {
       "key": "Chrome.FillDrip",
@@ -2188,7 +2190,7 @@
         32
       ],
       "semantic": "FillDrip",
-      "sha256": "12ca45a74557de7ab5da280d7eafb49ebc334132459c2699b32a8109c8020e96"
+      "sha256": "257647775b2bd3ec9654cc57a2fae6e0de0abf0967b2616fc3ec85dab2fa708f"
     },
     {
       "key": "Chrome.Fingerprint",
@@ -2201,7 +2203,7 @@
         32
       ],
       "semantic": "Fingerprint",
-      "sha256": "d000f6b784a30306eb88762547aa8e69e46281a4a90e300bb0fdce940af4f5ec"
+      "sha256": "cf90631cc35e95625839230217d6066f419863884f8688e10919da20abee498f"
     },
     {
       "key": "Chrome.Flask",
@@ -2214,7 +2216,7 @@
         32
       ],
       "semantic": "Flask",
-      "sha256": "583ef2638f597123e24cd372ddc537c59ea3567d6025467a05771570337e6df6"
+      "sha256": "054ba343fea4a2b7f530f45e8109bc3111b9afdc014ef8a4d45a73cb44885751"
     },
     {
       "key": "Chrome.FloppyDisk",
@@ -2227,7 +2229,7 @@
         32
       ],
       "semantic": "FloppyDisk",
-      "sha256": "361791fcdf6a6534a351037c473693409ef341f7d779eed30df2cf4a07c18cbc"
+      "sha256": "fa9db502940d00c960f02c9263bcf5888caa7a18dc86ce77b28da372c457c34d"
     },
     {
       "key": "Chrome.FocusedCheckbox",
@@ -2240,7 +2242,7 @@
         32
       ],
       "semantic": "FocusedCheckbox",
-      "sha256": "a5bdb6a896c48a7994d66de653eb9b6e719cebfe2d060a6489d40ddc1a5a2879"
+      "sha256": "cc22df8c68b8a6f1b6055e300d9b789c319eac2bd863e8ab560f0754edb7ee04"
     },
     {
       "key": "Chrome.FocusedCheckboxMixed",
@@ -2253,7 +2255,7 @@
         32
       ],
       "semantic": "FocusedCheckboxMixed",
-      "sha256": "6457ec9d141c14b6daf14e19a3c9f5606c658c035f966d3772a3973172b8ea63"
+      "sha256": "c0d12ed7b085366f385aa5d59082cac41be318ab5d03deb37c4b355830e4eb74"
     },
     {
       "key": "Chrome.FocusedCheckboxOn",
@@ -2266,7 +2268,7 @@
         32
       ],
       "semantic": "FocusedCheckboxOn",
-      "sha256": "5867ff8867df666872879a2500d9435ae41e3e0848dd6818cadc4e145cbee9cf"
+      "sha256": "165f96c7d593ba6a662dfa1172c59e5a37ade4d48b981eabf95faff025e8f32a"
     },
     {
       "key": "Chrome.Gamepad",
@@ -2292,7 +2294,7 @@
         32
       ],
       "semantic": "Gauge",
-      "sha256": "6632c0129bd5f115fc45d5f901da135f62c00d779534836f866eca69bb70d631"
+      "sha256": "b645706560f3178d38cd4784a1592544cf163213b83ff5440bd524422511dc48"
     },
     {
       "key": "Chrome.GaugeHigh",
@@ -2305,7 +2307,7 @@
         32
       ],
       "semantic": "GaugeHigh",
-      "sha256": "36d392dc9edea86a9a709f379672bbd1b7aa8e0bf48c05b41239d20610f977cd"
+      "sha256": "0e541c31dc22b3798bc147c42a9b51262ca86c7a3b77a2247cef8d259d8cb1ca"
     },
     {
       "key": "Chrome.Globe",
@@ -2318,7 +2320,7 @@
         32
       ],
       "semantic": "Globe",
-      "sha256": "caea3c44b0e02ceb17eba7ac9eee1cbe491493bc21cc9739613a535d9ec015ee"
+      "sha256": "613254221c1378c0515936847f6428d14da482e9a79dcf3fd715841ee3eb7de0"
     },
     {
       "key": "Chrome.Grip",
@@ -2331,7 +2333,7 @@
         32
       ],
       "semantic": "Grip",
-      "sha256": "d45c4aefdacc3420f8b31528f2c79b723d92a479344d0a1584f090557f657afd"
+      "sha256": "5763f1dfc591e9c57166fc5829ea0c3ad8ffac960b4a13e204a558e06acd88b6"
     },
     {
       "key": "Chrome.GripLines",
@@ -2344,7 +2346,7 @@
         32
       ],
       "semantic": "GripLines",
-      "sha256": "62f9d6256a01760ac954f672929f1d50b56bf9b5e718393a4f2ef5c5540a5bf8"
+      "sha256": "6d1fe11501e1dc567b37bfad6189dd4e794928646d7a3194ea525533efd613fe"
     },
     {
       "key": "Chrome.Hammer",
@@ -2357,7 +2359,7 @@
         32
       ],
       "semantic": "Hammer",
-      "sha256": "1dd68a912b77249592b89b2e420ceb28dd66bca72dbede45895f34fc88befef8"
+      "sha256": "b2c9c249d38d15d1b409b6e8b28b87c0dbc8e24727f2e9e0fda13aaa2d1336c3"
     },
     {
       "key": "Chrome.HandPointRight",
@@ -2370,7 +2372,7 @@
         32
       ],
       "semantic": "HandPointRight",
-      "sha256": "c4c25763038b6edb52ee167cb2399b0b7153ea3ad25213b67b3ffe1bc383e767"
+      "sha256": "691e9011cc9c91193174da122bcc7f65e306ad7f4fcc5dabdf2110260c3a691e"
     },
     {
       "key": "Chrome.HardDrive",
@@ -2383,7 +2385,7 @@
         32
       ],
       "semantic": "HardDrive",
-      "sha256": "6a132bd082da7fd2dbe629c960b1a8432f78705dbca195a9218632ce1a6ac61b"
+      "sha256": "0f6ac18abf81d1c2bfcd76147e1edc64d2d58231d4481f845ac63f2ea8795a28"
     },
     {
       "key": "Chrome.HatWizard",
@@ -2396,7 +2398,7 @@
         32
       ],
       "semantic": "HatWizard",
-      "sha256": "9e60189c24a71dac6c2a55a4e3bbd0cdc9201d6dd19e03e68358bd1dba697538"
+      "sha256": "67eb4c7ec9920ab5b6d4bf3227f4acd24c40d215a5b26f64b62673c6118b6b20"
     },
     {
       "key": "Chrome.Heart",
@@ -2409,7 +2411,7 @@
         32
       ],
       "semantic": "Heart",
-      "sha256": "4da632ecfe196a2e14e6b57a1230c896969bb5fabf3e835e6080860c2f94458a"
+      "sha256": "93d62bf9e0f68f9c04e43d4fe216d271d2413b53347e3d8306db480223b07841"
     },
     {
       "key": "Chrome.Hourglass",
@@ -2422,7 +2424,7 @@
         32
       ],
       "semantic": "Hourglass",
-      "sha256": "a3fcb7b3a243fa14ebee8ab0df1b82e4e827bfacea6d9dc6899ce092bbe2bfb3"
+      "sha256": "f74d5ce736c23480ab93e14b94ed84fa289e1e6a17ca8f26d01e94de3cce0100"
     },
     {
       "key": "Chrome.Image",
@@ -2435,7 +2437,7 @@
         32
       ],
       "semantic": "Image",
-      "sha256": "1bae1727a29578460eb165516cc2af7355e85953b07a006de90b99b12b382ad0"
+      "sha256": "92048d96ae8f62f26f42c1505aeed0b805db2caf4e995ca0543c0a06f988a9aa"
     },
     {
       "key": "Chrome.Images",
@@ -2448,7 +2450,7 @@
         32
       ],
       "semantic": "Images",
-      "sha256": "712d11b581a0f20d2cdc9cc498ce8597c514f794412959a170b2d2068d65036a"
+      "sha256": "da081742c0d2d2218d9250ceb246fbcdc3239ac2b1ba7b391918b39594fa3543"
     },
     {
       "key": "Chrome.Info",
@@ -2461,7 +2463,7 @@
         32
       ],
       "semantic": "Info",
-      "sha256": "f1e84b1136e1965da28c1bdab639d66fd2d4c1a6a9d4ff5c91cc6558779ea75f"
+      "sha256": "589060f1392b32ae5bb7e79ffb9fff213d02cd43e611d803d0010cf577af8a9f"
     },
     {
       "key": "Chrome.JetFighter",
@@ -2474,7 +2476,7 @@
         32
       ],
       "semantic": "JetFighter",
-      "sha256": "d4b7a6a55cd0a1769b06a5c42a24b353331015666c51c4846598b09b19d59807"
+      "sha256": "8130e934fa86258d44401ddce0253f12dd46976d6cdcae9fe1e3d3f3cd59775d"
     },
     {
       "key": "Chrome.LayerGroup",
@@ -2487,7 +2489,7 @@
         32
       ],
       "semantic": "LayerGroup",
-      "sha256": "8ce46c68adc50968df7d3b16e951bd325b4246864a343d05ee82d193593a531c"
+      "sha256": "9b410962906648d725286f84b813b46faf68215d81a6a1adaec3b9350d046de9"
     },
     {
       "key": "Chrome.Magnet",
@@ -2500,7 +2502,7 @@
         32
       ],
       "semantic": "Magnet",
-      "sha256": "d331682d14de92e0b71084fffdd62fae46af94d68d3a829ab08833c2e3bb9ce2"
+      "sha256": "0457e133fe1b379540ecb7e96b0886e19f9bacd039327dbdf679c1cc19c78a8b"
     },
     {
       "key": "Chrome.Map",
@@ -2513,7 +2515,7 @@
         32
       ],
       "semantic": "Map",
-      "sha256": "33bf113da5e102eea0ae76e4955b4c4fa9da708d8e2e23b320f490e0f4af6526"
+      "sha256": "5312a3c890c0b41c653bf12bdd0e65ad272f1b1c8b5d6e54bdcd9630bb89dd04"
     },
     {
       "key": "Chrome.Microchip",
@@ -2526,7 +2528,7 @@
         32
       ],
       "semantic": "Microchip",
-      "sha256": "857912f27c7c69cd63c89ee23e1b6ed3f618ad0efa8bc576551eec1dab4b399e"
+      "sha256": "179c006421df9e77e9bc70fea1862a04ba7cde1614c35656f5bf27a2db27680d"
     },
     {
       "key": "Chrome.Mobile",
@@ -2539,7 +2541,7 @@
         32
       ],
       "semantic": "Mobile",
-      "sha256": "f0bfac711f2e5c300fe893fda381dd572055636021f52b6d8718ebf1e5ff176e"
+      "sha256": "bedb787e024498d9d052efce80faaf5c00ee197ef229d493fe1c167a6fc7fd41"
     },
     {
       "key": "Chrome.MobileButton",
@@ -2552,7 +2554,7 @@
         32
       ],
       "semantic": "MobileButton",
-      "sha256": "b4ea20bbd37d56baf00e4b6cbc2b1d9d585b959d3109ff1aca0ec11add9c7083"
+      "sha256": "a7839501a03e6057fc8d88c245c6719f9010c04b08ed9df0e494d7c5f7513776"
     },
     {
       "key": "Chrome.MobileScreen",
@@ -2565,7 +2567,7 @@
         32
       ],
       "semantic": "MobileScreen",
-      "sha256": "f781bdfc2ddfceaddbdfe0562cc78ebcc49d7f5993fecb6d5152c07d32d4f8a1"
+      "sha256": "5c317f3b28de19e8def73480d4b0da61726b15c1ae4a67fdf0f72b9e7008db9d"
     },
     {
       "key": "Chrome.MobileScreenButton",
@@ -2578,7 +2580,7 @@
         32
       ],
       "semantic": "MobileScreenButton",
-      "sha256": "e00278793d67141625efcd972764bdad89b230293668deaabdf23b153d51116a"
+      "sha256": "56c1897062405d2893aeae64739e3462f184c12ad12fa17c59a097a4434d270d"
     },
     {
       "key": "Chrome.Mountain",
@@ -2591,7 +2593,7 @@
         32
       ],
       "semantic": "Mountain",
-      "sha256": "25b6e7f7adf9055baa62bc55d082180af9ddb642a5204b5fccb8fdb7c98d9e20"
+      "sha256": "33617ce16622eb13059ea600f5bba622ec5d6a5ae888d9414cc8b2ddbec4affa"
     },
     {
       "key": "Chrome.ObjectGroup",
@@ -2604,7 +2606,7 @@
         32
       ],
       "semantic": "ObjectGroup",
-      "sha256": "a4486617520f025190ca5324e39df29318507fc7213452df22e181f470e0109e"
+      "sha256": "0213f524c40c4542130baa7145e3bbc1fd2ea498c142856da781d4122a2c55a4"
     },
     {
       "key": "Chrome.Paintbrush",
@@ -2617,7 +2619,7 @@
         32
       ],
       "semantic": "Paintbrush",
-      "sha256": "24b66f517cfeae6959f0aad6c76f3634b1327d1fcf40abc9d85ced6de34d7c1c"
+      "sha256": "41e15d77b770536db02eb04e52d71a14f346b66b3c4722aeebf3514a8a766a3d"
     },
     {
       "key": "Chrome.Palette",
@@ -2630,7 +2632,7 @@
         32
       ],
       "semantic": "Palette",
-      "sha256": "1691169c5aa9be642abf39d682ecfacf7a95a3b9fcb78911627d7b87f12e21f5"
+      "sha256": "470f7a61c1a79c0b56f217a924662687bf4c7bdcea8ece2b3153a4a2d1b3fb95"
     },
     {
       "key": "Chrome.Paste",
@@ -2643,7 +2645,7 @@
         32
       ],
       "semantic": "Paste",
-      "sha256": "8fb68c2eccc2f976166bae279f11f501a90e230e4de25a27ddf0a1337352fa75"
+      "sha256": "add40f7b9b65fda89ccc259a267619e9fc5eb1ada1c6cd05accf7c96df390c7f"
     },
     {
       "key": "Chrome.Pencil",
@@ -2656,7 +2658,7 @@
         32
       ],
       "semantic": "Pencil",
-      "sha256": "44b1d160cccd24032621c48cec8a4935dcc24daf8d0403fee6fa73d9278b058a"
+      "sha256": "6804d713b7000fe7955030f64eccad744665452b6cdd009d863c3973efe56747"
     },
     {
       "key": "Chrome.PenToSquare",
@@ -2669,7 +2671,7 @@
         32
       ],
       "semantic": "PenToSquare",
-      "sha256": "3f0a089275a86d02a4f2d8ce56cba1fd3c765b34cfd49a992196bd2940a15bfa"
+      "sha256": "e5a68325c331531563c52878d202130efd33b52fbd79d609ae96a6dc8e7cfc5d"
     },
     {
       "key": "Chrome.PuzzlePiece",
@@ -2682,7 +2684,7 @@
         32
       ],
       "semantic": "PuzzlePiece",
-      "sha256": "32c18d9adaced3bb8ca2d3aeb0e6374c7bfc57ec2ff080b56e95519dcb180fcc"
+      "sha256": "ca74ddd8b34722a1e5abf34d681b3e318a32486d3409daf39a75f266c4f40cd8"
     },
     {
       "key": "Chrome.RadioOff",
@@ -2695,7 +2697,7 @@
         32
       ],
       "semantic": "RadioOff",
-      "sha256": "c4e430af318f6009667c006b6fb20bf222fbecf0a938dbe56169f1b9e3c5a4f6"
+      "sha256": "cde0b4355cd04289b4dae2d6f02382002a3f0b1eb4e904d7a66983113a1d6b9b"
     },
     {
       "key": "Chrome.RadioOn",
@@ -2708,7 +2710,7 @@
         32
       ],
       "semantic": "RadioOn",
-      "sha256": "89823d9d72aaf54d7bb0120eab54f5a74f9d809ece75a2f9202fa6865f27a947"
+      "sha256": "67ca6fcb818449466d291f4a7608cac6b47f3ba5c9bbdb5791084fc6a8a187fe"
     },
     {
       "key": "Chrome.RectangleList",
@@ -2721,7 +2723,7 @@
         32
       ],
       "semantic": "RectangleList",
-      "sha256": "a0210806eadf5c2acefd97dc3e80f4995d21b880e90e4f40be26db6ecd266e32"
+      "sha256": "6d13f60881a73c67509ff5b19553d497d4a008ae6e30f48c3a4456effb11490c"
     },
     {
       "key": "Chrome.Repeat",
@@ -2734,7 +2736,7 @@
         32
       ],
       "semantic": "Repeat",
-      "sha256": "0a08d023e70226b5e0a3b24bf8cd1ca0bf28eaccf3ae6bc534ef618e57486300"
+      "sha256": "94d041dc0d2c794d0a69fa9fed59d44df72e5239936e604245e9b9ae0c3cd239"
     },
     {
       "key": "Chrome.Rotate",
@@ -2747,7 +2749,7 @@
         32
       ],
       "semantic": "Rotate",
-      "sha256": "9f2771f8e72fb7ca57bd6d1d25143c80ef76e5a6b1e7e24cbc567204b83da895"
+      "sha256": "5a11eaf979bdbbd6ce986f8871ceee2159e0b376a6ea4324f80d4c0771e6da23"
     },
     {
       "key": "Chrome.RotateLeft",
@@ -2760,7 +2762,7 @@
         32
       ],
       "semantic": "RotateLeft",
-      "sha256": "172e6e766f1154f55928dd19c2c923304e1c16fffd4ce78c8f755583b3e9fc41"
+      "sha256": "655bb748974b37821152848a1b9a7daf0676c570480d4239730f744198f320e7"
     },
     {
       "key": "Chrome.RotateRight",
@@ -2773,7 +2775,7 @@
         32
       ],
       "semantic": "RotateRight",
-      "sha256": "0bb38a6b283ee1a356ec27fcc5a5880f2d05bb532ba7b1f0af17356265f70e8e"
+      "sha256": "459f52c4b9441ed2463867bae9c35f61939958c81aa83ea426d1e4c79d5dc5d7"
     },
     {
       "key": "Chrome.Route",
@@ -2786,7 +2788,7 @@
         32
       ],
       "semantic": "Route",
-      "sha256": "8fa57d22f5ca4cf5b6f73a520edc39484c28839464da92229f3cc76f1749b655"
+      "sha256": "72f4ac914e6db85f864bf397ff66dc54501781cbdcaf1da234241549e67214b4"
     },
     {
       "key": "Chrome.Ruler",
@@ -2799,7 +2801,7 @@
         32
       ],
       "semantic": "Ruler",
-      "sha256": "c6e9d6c36e835cb6e2c268cb35d4f898247799273c0d5eef68aadfc7116671be"
+      "sha256": "adeafc9a9ae9b8a0ce6f1a4790a072d90066dd50af5ad4ce7310e3cee8e59748"
     },
     {
       "key": "Chrome.RulerHorizontal",
@@ -2812,7 +2814,7 @@
         32
       ],
       "semantic": "RulerHorizontal",
-      "sha256": "2a3e1a9a0b51064e7ee80f5946b92005e4387a8016cbafb011b7fea76012c630"
+      "sha256": "3b485e41345f354fd50b0cae3693cdcf8a240869c7ad25f2365e56a3c73e02dc"
     },
     {
       "key": "Chrome.ScaleBalanced",
@@ -2825,7 +2827,7 @@
         32
       ],
       "semantic": "ScaleBalanced",
-      "sha256": "af6af9b08caefdfefa9dcd39c03a640792d5528999c63e0f68cf3c117c5dc619"
+      "sha256": "ba6d912cdca32c36b955983a8f165e204671718e2a7503211bf90c91109ea2ba"
     },
     {
       "key": "Chrome.Scissors",
@@ -2838,7 +2840,7 @@
         32
       ],
       "semantic": "Scissors",
-      "sha256": "51e78a97bbe7e362662d08ae9f78059df02c32241be36c4a5719b7ed1561692f"
+      "sha256": "4f6d2f9226c4fc0546b2a55ab8d7730c59a0ec1d44ee2c6c44ba697f71b9bcaf"
     },
     {
       "key": "Chrome.Shapes",
@@ -2851,7 +2853,7 @@
         32
       ],
       "semantic": "Shapes",
-      "sha256": "bbdd1d1d5fd8fc4a10c770ede7457865161ee2a8b68faad25d59248d669032c0"
+      "sha256": "da600e02bd970fd388eeca265018493920289a30be010398843fc0ee1edad606"
     },
     {
       "key": "Chrome.Sitemap",
@@ -2864,7 +2866,7 @@
         32
       ],
       "semantic": "Sitemap",
-      "sha256": "e350ef956a7f4cce9eabefa00f454a214c27f0ab7f2bbabc31e64d0b179deb1c"
+      "sha256": "3d1375c64e100dc569b9dff9e4c78cfb9b76db688b09135b83d25cdae557a413"
     },
     {
       "key": "Types.SortingGroup",
@@ -2877,7 +2879,9 @@
         32
       ],
       "semantic": "SortingGroup",
-      "sha256": "93b3e8081bd732f4aeee1094292ba7ede9370e156825dafd3b59a4bdc0a858fc"
+      "sha256": "ce6fb0357622a2d4e2cb68ed42de2de0a73446c9e228ffaf19c08cb4c8f5f159",
+      "lightFile": "Light/Types/SortingGroup.png",
+      "lightSha256": "8dbf8fbb4453fbe8429105d7678f21cdff687efe7f5d23a2bd14494163551a4b"
     },
     {
       "key": "Chrome.Spinner",
@@ -2890,7 +2894,7 @@
         32
       ],
       "semantic": "Spinner",
-      "sha256": "76400a31041232a55ed0a998d619130fc72e65a5354b4f268e5811c7e8730134"
+      "sha256": "0e8fe9d078d8765a5cb1103ad8385b72b279e787fa55bd3dbfb0f550d03a5167"
     },
     {
       "key": "Chrome.SprayCanSparkles",
@@ -2903,7 +2907,7 @@
         32
       ],
       "semantic": "SprayCanSparkles",
-      "sha256": "06800592970728737f8b9b785e4c06db17801079e00d9bf16e69c42e6e4eaf4f"
+      "sha256": "c40d489c3f3628872f38f29329e56ddd61a6c70bcbd62029985623958fe3f152"
     },
     {
       "key": "Chrome.Square",
@@ -2916,7 +2920,7 @@
         32
       ],
       "semantic": "Square",
-      "sha256": "01709946f44322277a1133643fdf69d7810d04a11abe0863a8d7f1e41f983a59"
+      "sha256": "fa9d000fe503ac2d1aaed41491004ea2d2f7a7dae49027d42d6cb01b3563b6f6"
     },
     {
       "key": "Chrome.SquareCheck",
@@ -2929,7 +2933,7 @@
         32
       ],
       "semantic": "SquareCheck",
-      "sha256": "356510a99d2974a67d66eb5defce74cd9c47b73c74f11cdf2e5e0f909396cf46"
+      "sha256": "6d4128c8546000ef6799098070c81913c370f8b9fc511681101a80b851166d24"
     },
     {
       "key": "Chrome.Stamp",
@@ -2942,7 +2946,7 @@
         32
       ],
       "semantic": "Stamp",
-      "sha256": "7557a1633d459b331b4373279181cb520b402d7347075556c9c1dfe86e106f74"
+      "sha256": "16fd60ed881e63b32a40e878e90d39841ae540430bda275101a49a85379c5a13"
     },
     {
       "key": "Chrome.Star",
@@ -2955,7 +2959,7 @@
         32
       ],
       "semantic": "Star",
-      "sha256": "e1efea87f8e77989d8442924ce29e2b55f84468d5b4e23e70fa94cc3659b8b8a"
+      "sha256": "86e9a1e2aa0b5d19ef9bd32f16d1bca7bc88a9bda9e7a667f6507f2d721eacee"
     },
     {
       "key": "Chrome.StarOutline",
@@ -2968,7 +2972,7 @@
         32
       ],
       "semantic": "StarOutline",
-      "sha256": "13cca6e43f1380cd3d101a55fe9f056c016686dd7e2dd907c37b3cfb0a5a406f"
+      "sha256": "9bd3347ca401dde4fb69c4858ad902d8f1a8a25f148a3ce2f46ab6cfca6184a5"
     },
     {
       "key": "Chrome.Sun",
@@ -2981,7 +2985,7 @@
         32
       ],
       "semantic": "Sun",
-      "sha256": "783f8700a9ae27974f837862284f0a99fc6a72cd47f40a209d2b51a622d5ffb0"
+      "sha256": "b0d86ee20446ed3e02332caf9794a7cb084577d3140bb8b77169d7e98e82a7a6"
     },
     {
       "key": "Chrome.T",
@@ -2994,7 +2998,7 @@
         32
       ],
       "semantic": "T",
-      "sha256": "dd7f392d2ce88835cbebd9ba8d32d9427476f34bb4a97208fb1824485df18165"
+      "sha256": "e4200bf5dac61c24df77205868e26bcb62c163fc29693911676fb1ddfc6223e0"
     },
     {
       "key": "Chrome.Table",
@@ -3007,7 +3011,7 @@
         32
       ],
       "semantic": "Table",
-      "sha256": "d3a4a03037510fb4dd1f93d3db59669a92aa08e68251fe22549c0f138dacc30d"
+      "sha256": "737df29b2c4250abc936552fa459259bea693bf3b97cf31be6614267f8cb02b1"
     },
     {
       "key": "Chrome.TableCells",
@@ -3020,7 +3024,7 @@
         32
       ],
       "semantic": "TableCells",
-      "sha256": "6cbd8222c1dc99565e6d1db833271cd84c14fdb659f8897d27f8aa41407f1a09"
+      "sha256": "28626a17d16735b32bbd29708c169a91006d2d272ed614df8b96b8690a81a399"
     },
     {
       "key": "Chrome.TableCellsLarge",
@@ -3033,7 +3037,7 @@
         32
       ],
       "semantic": "TableCellsLarge",
-      "sha256": "11eb14dd6e3fc226c327dd71b4503da9c950fdd46668f67cb6a434fd8b75135e"
+      "sha256": "df8991c98860cd0ffbb9bb38ec699c59382f5e077f667599773019a06b2fb552"
     },
     {
       "key": "Chrome.Tag",
@@ -3046,7 +3050,7 @@
         32
       ],
       "semantic": "Tag",
-      "sha256": "b8eb76a692d762bfc0c82677a0f46b24e06ee34fb88241970c30a48d279ab16d"
+      "sha256": "d6516e4beb3ce02c1b2bd50ff5cbc8e91844649b0437753390ee10017b84a7e1"
     },
     {
       "key": "Chrome.Tags",
@@ -3059,7 +3063,7 @@
         32
       ],
       "semantic": "Tags",
-      "sha256": "4664f20832a1623e095bfbd9eb8304c83b74d57218a7b86d58b14df60b3d6ab6"
+      "sha256": "8ce16683d88575579b11e70901617e4e2733259c8bcbcca9b304f9bd3a7b786d"
     },
     {
       "key": "Chrome.Terminal",
@@ -3072,7 +3076,7 @@
         32
       ],
       "semantic": "Terminal",
-      "sha256": "02c4045cdaed7f5afc7463f41a43af4d79a827c9ec82146351ff3f392737a936"
+      "sha256": "67841af0eba30721fe2bb101de109f4790156e8274c63a9bda6fd0b0eac857f9"
     },
     {
       "key": "Chrome.Trash",
@@ -3085,7 +3089,7 @@
         32
       ],
       "semantic": "Trash",
-      "sha256": "fcd3a08345a40779e04821300eefb971ecc798769142961d193c1dd46385c568"
+      "sha256": "baec7a010d4543af0e088f2fd6b043869df3a65f66e402755eb80fd83fcf78f3"
     },
     {
       "key": "Chrome.User",
@@ -3098,7 +3102,7 @@
         32
       ],
       "semantic": "User",
-      "sha256": "781785417cd46ca5269a131d466bfadacd19e37873b9a7b7f5cd28020219ea8f"
+      "sha256": "47fa6bae71e2d8077ffd0ebef74c00330c35c81775c324f29ef2c3bfb0be11dd"
     },
     {
       "key": "Chrome.Users",
@@ -3111,7 +3115,7 @@
         32
       ],
       "semantic": "Users",
-      "sha256": "3fb9a3a0ecc80b9ba227153c0b1bc1255520f8caf7f7289991e0fe7a456d99d2"
+      "sha256": "1d728b3e8faf6ca465696e1c381f1c412d5b17b07bf791ee8ac82875ba397281"
     },
     {
       "key": "Chrome.UserSecret",
@@ -3124,7 +3128,7 @@
         32
       ],
       "semantic": "UserSecret",
-      "sha256": "215444cdd7554e19b554b21268dde0a5316b0cfb8a61e90a337f3d2d1bc1e789"
+      "sha256": "5d4a05a9bcb767b703817882573685e99ce047453b704bdbf390e64f25846b3b"
     },
     {
       "key": "Chrome.VectorSquare",
@@ -3137,7 +3141,7 @@
         32
       ],
       "semantic": "VectorSquare",
-      "sha256": "7e12aa6663f6700c04d14ec594d79644db1856d32a999517e2134241591dfbae"
+      "sha256": "7065735d9abf3c6b134f3b45189ea4d165f1a38dc7d6aac947ccc46501059513"
     },
     {
       "key": "Chrome.WandMagicSparkles",
@@ -3150,7 +3154,7 @@
         32
       ],
       "semantic": "WandMagicSparkles",
-      "sha256": "807c487afbf939642068a6bcf56c71ebb8462094c232d80a4f28c4380ee66976"
+      "sha256": "e680c0cc2ee9d072defb3dee318b529f1a2d6f2239e8caedc50590c7defef482"
     },
     {
       "key": "Chrome.WaveSquare",
@@ -3163,7 +3167,7 @@
         32
       ],
       "semantic": "WaveSquare",
-      "sha256": "3e86b1d5b4a5f7b271eac4c4a52c7260169c0b692cdedfdd37e8eaafefa12b79"
+      "sha256": "cbd48525da44e55462bf4522998a1f4edf0d439769165f076c5e2aff438b6ca7"
     },
     {
       "key": "Chrome.Wind",
@@ -3176,7 +3180,7 @@
         32
       ],
       "semantic": "Wind",
-      "sha256": "09e2ad770101a3ad7d62afda2099a7b46099ec5591c423167685061114999c7b"
+      "sha256": "573eb9f9983807b677571f70afbf049b60fbc1f803a9ae547765dec5bb8f5b42"
     },
     {
       "key": "Chrome.WindowMaximize",
@@ -3189,7 +3193,7 @@
         32
       ],
       "semantic": "WindowMaximize",
-      "sha256": "0a10d7c5996f3f9bcdb5ec86a726319562e488e8432a6b869aefdd7908007530"
+      "sha256": "597cc95fbde14eb530d7e5509e328fe4a66c310617c3b85e760c20f82629f169"
     },
     {
       "key": "Chrome.X",
@@ -3202,7 +3206,7 @@
         32
       ],
       "semantic": "X",
-      "sha256": "4b4b12ca00c0748aa7806223c4c1d7f84a67e60e82212fb66393885f58a087c1"
+      "sha256": "7e58812b996e1623bd8c8956cba8f6e149cc056bc64c51bf2639c43b07af1685"
     },
     {
       "key": "Types.Folder",
@@ -3215,7 +3219,9 @@
         32
       ],
       "semantic": "Folder",
-      "sha256": "5ea1450927e427f967480a9124fc73ef7549d83454127be69efa2dbf309d1497"
+      "sha256": "585d04bf75407132fee94a820f50c1e64009f13650e32b9546b530394618ff53",
+      "lightFile": "Light/Types/Folder.png",
+      "lightSha256": "0d1c57dcdb3e5ad4fe62987a8139bd609dbd94a16b7aef07954b30002494b82d"
     },
     {
       "key": "Types.FolderOpen",
@@ -3228,7 +3234,9 @@
         32
       ],
       "semantic": "FolderOpen",
-      "sha256": "8272b80c0c1cda664fdcf7c844727fba98a51cebab114fec5df238e436c1eaf2"
+      "sha256": "74134c2581e7985b1cad096a0b1168541b74feb99783f96551ad08e9e8a79e1d",
+      "lightFile": "Light/Types/FolderOpen.png",
+      "lightSha256": "c7547d9e109cdbf753b175133462bda1216262f476f8b2d386c4c2bedf5c5af1"
     },
     {
       "key": "Types.FolderEmpty",
@@ -3241,7 +3249,9 @@
         32
       ],
       "semantic": "FolderEmpty",
-      "sha256": "3fd1ad04cc8bf9cbb076a1f6be12945ad0aaf9a1b90eb46be39be97df672370c"
+      "sha256": "551f8be54828927aee3008f555cd22596fabfa0f3f5393dd2b09396ff78a8000",
+      "lightFile": "Light/Types/FolderEmpty.png",
+      "lightSha256": "452e551c974c0bf765684bd34abb52f41d97b05611fbba21c656a0e6938f4887"
     },
     {
       "key": "Types.FolderFavorite",
@@ -3254,7 +3264,9 @@
         32
       ],
       "semantic": "FolderFavorite",
-      "sha256": "9f2b7cc91da19ec48e8f5f2887cb2fe62b67f0f84f97de374f37151dc0e9c6ae"
+      "sha256": "cc47686398fe33189d25617a5f2ed4dc71e988007e8371e3f95a45ac5be83e58",
+      "lightFile": "Light/Types/FolderFavorite.png",
+      "lightSha256": "912eb17107f4dbc452977d9daa265dfbe95eb52b463a655b775a154ad381ccc4"
     },
     {
       "key": "Types.FolderPlus",
@@ -3267,7 +3279,9 @@
         32
       ],
       "semantic": "FolderPlus",
-      "sha256": "1b4d41925804be8ccdba40f2ff02a6afabe99ecb77b23dc45af37c466aac93b5"
+      "sha256": "aa020a90d90773285e4bbdde8b4515da8f59fb03dfb726b9bb3f9fa04f9097c7",
+      "lightFile": "Light/Types/FolderPlus.png",
+      "lightSha256": "85eebcbd768631456c998ff6fff0d850ddee1ec0590ec1b35d8f810babb2c35b"
     },
     {
       "key": "Types.FolderTree",
@@ -3280,7 +3294,9 @@
         32
       ],
       "semantic": "FolderTree",
-      "sha256": "10ba35a63b491d7bc81a1eebd67a6920c4213a2fe66d4e1fb4b05907bcbeb3b7"
+      "sha256": "0876b476f0f6173107ede5fd52649e8fffb3f66a8282263a6d2143e7dfda6ea1",
+      "lightFile": "Light/Types/FolderTree.png",
+      "lightSha256": "6f73fad014b2b95630b0a1a91600bdc8cd9a8fd52fbbb809d10bc2db614f8a03"
     },
     {
       "key": "Types.PrefabNormal",
@@ -3293,7 +3309,7 @@
         32
       ],
       "semantic": "Prefab",
-      "sha256": "f3645ab197f0637ed21174ed4664ce6f5fcdee21bd364c789ed01c025422cc6d"
+      "sha256": "b5a186e2598d16a5b268be3948ec04b993c28561075387dc22d2d2007462ee3c"
     },
     {
       "key": "Types.PrefabModel",
@@ -3306,7 +3322,7 @@
         32
       ],
       "semantic": "PrefabModel",
-      "sha256": "5ea5c308b49d3bdae5a452265485ac060fc7108833c471babf8a3449fd672f3c"
+      "sha256": "1f8232d60bb36947fbc4a97a7ce42b2e6be72d5da254d4abceef28d5b6bf2fbb"
     },
     {
       "key": "Types.PrefabMissingReference",
@@ -3319,7 +3335,9 @@
         32
       ],
       "semantic": "PrefabMissingReference",
-      "sha256": "be36ae241859c7c819a177f1259d95a6be17be29368b133a627831db0b902586"
+      "sha256": "5d203fa2b03af6b3b16a26bd1c8bb6e8c087b980d3166038e4d01d966b3b897e",
+      "lightFile": "Light/Types/PrefabMissingReference.png",
+      "lightSha256": "e7466cfbb2c1a24fb35f377db338bf539387ba7bd3d32ec4815de5ede1137ab1"
     },
     {
       "key": "Types.SceneAsset",
@@ -3332,7 +3350,9 @@
         32
       ],
       "semantic": "SceneAsset",
-      "sha256": "81b16cea0764b6253a908cf8ccb4397fd2f0bec921c74f637d8e653ed3657069"
+      "sha256": "ef3b39e4018011ce936e0a6e232373b65a26f5d81cb9f724c65229a01227cb34",
+      "lightFile": "Light/Types/SceneAsset.png",
+      "lightSha256": "c00cc5d6bca92e02a6b86560cd910838fe0d6569d99535fa90264dc1c89fbeda"
     },
     {
       "key": "Types.Script",
@@ -3345,7 +3365,9 @@
         32
       ],
       "semantic": "Script",
-      "sha256": "7cc93775acaa0988e7e3d3ee2c9659036621378925e525b31742318b53e1a44c"
+      "sha256": "dd441640a1a423dfc8d99e007f74530a441d4c6b1ed51593381332e20c85719d",
+      "lightFile": "Light/Types/Script.png",
+      "lightSha256": "57c29e33c8006f90df656759d6654149f4ed618c78dd2a44f7e3e52e76f9e04a"
     },
     {
       "key": "Types.ScriptableObject",
@@ -3358,7 +3380,9 @@
         32
       ],
       "semantic": "ScriptableObject",
-      "sha256": "9e0766dec8e2fa2127d8f466c28b4d3f93eed8e2b08a42f3086c08ab7daae282"
+      "sha256": "fad20bc11177252d618c0d8b34ec54489c6db86b58d82998eb8d2b95598aa5b6",
+      "lightFile": "Light/Types/ScriptableObject.png",
+      "lightSha256": "5433416b2b809b87c01807282debe6a0a7275a35372336ad30a0d3691201478c"
     },
     {
       "key": "Types.TextAsset",
@@ -3371,7 +3395,9 @@
         32
       ],
       "semantic": "TextAsset",
-      "sha256": "9335d9aa1b07167f97982cfa7099a34d8fc655e9f1492361010218fb65e2ab7f"
+      "sha256": "00b9ef9c1c226da2630abe34dc0e5c5d6b69d92fb3bb2559468503b02c707cde",
+      "lightFile": "Light/Types/TextAsset.png",
+      "lightSha256": "fa4dd5571687aebe7a1c0e741a332b3dec4160e0faeacd449c9a4b312478eca1"
     },
     {
       "key": "Types.DefaultAsset",
@@ -3384,7 +3410,9 @@
         32
       ],
       "semantic": "DefaultAsset",
-      "sha256": "a6b834f8b9eef3429a8b23bc1fdebeee0f81ec73bc434281517f14f78976b4c7"
+      "sha256": "be7633ceb97d19d866e15393b81f5830813f52d5b2236bbe2f8061833104d425",
+      "lightFile": "Light/Types/DefaultAsset.png",
+      "lightSha256": "621c43c00adcb3e424dbefccef153f5c9bafc14d0d65a3a05e2a082252ca1820"
     },
     {
       "key": "Types.MetaFile",
@@ -3397,7 +3425,9 @@
         32
       ],
       "semantic": "MetaFile",
-      "sha256": "b42ed6d3fc229af7a1aaa9bdd0cad6bf4921aa3593463ed71ed1f1a097dd006a"
+      "sha256": "b36c802c647c38ae510e1cbe95557fadcfb13021c0c6a119b78fb31fd838acfa",
+      "lightFile": "Light/Types/MetaFile.png",
+      "lightSha256": "0b00ea2b4f95cf9229ed9c7976b893683201d2f2aae9398b3a7ef5e95a5fc44b"
     },
     {
       "key": "Types.Package",
@@ -3410,7 +3440,7 @@
         32
       ],
       "semantic": "Package",
-      "sha256": "f90e9eb6ba67a0651dfc2b01756c38c8358847fff3c9f5f4f1a15c58943a1db5"
+      "sha256": "c825c1c17d3bd9eddf9015ee53ba49637f26a8fc02dec1c36f45fab80c0d151c"
     },
     {
       "key": "Types.PackageManager",
@@ -3423,7 +3453,7 @@
         32
       ],
       "semantic": "PackageManager",
-      "sha256": "86a9712da278a532a512c1ad011a950712d66706a5858c6ab66c848201dcf748"
+      "sha256": "1ea90fbcebb4144a99286f326f1cc3044b0df4946a47bf9ccce4c824b4925a1b"
     },
     {
       "key": "Types.Clipboard",
@@ -3436,7 +3466,7 @@
         32
       ],
       "semantic": "Clipboard",
-      "sha256": "d8c8da4ac7eee5e27bb255c1787a8d2941f129d36ef763f35c1426343dc95d65"
+      "sha256": "5100c8d2168e29720e5646eaf46c8dfb5c630cef540267d507d5c6539017a35c"
     },
     {
       "key": "Types.Cloud",
@@ -3449,7 +3479,9 @@
         32
       ],
       "semantic": "Cloud",
-      "sha256": "7b933144a2a342b3b3c18c11d4a79f9a59f3bed68c4b103e44dec2e171f4bca3"
+      "sha256": "2d6899d6b0bcdba92784b22ff6db3e227c68f924d83a5e9bb3fb4817e0092925",
+      "lightFile": "Light/Types/Cloud.png",
+      "lightSha256": "444f96e007aa64eca3708f0ecb285691cd7ed4482a03fee2d506ce1f8fd574b1"
     },
     {
       "key": "Types.CloudArrowDown",
@@ -3462,7 +3494,9 @@
         32
       ],
       "semantic": "CloudArrowDown",
-      "sha256": "b77e0642ff32a2c7b22f72c17e05a37d0bf99f9ecc9507057824f86042b4daba"
+      "sha256": "00012cfe48a04b5fbc16c1c1ac4d1ad842c9f2fdbdb6bfa9f840ab7cf6192d8f",
+      "lightFile": "Light/Types/CloudArrowDown.png",
+      "lightSha256": "f5bcada2bd9754f65355ac9e1b1fbdba53e0c5b29e11826c0cd09ee666d2956a"
     },
     {
       "key": "Types.CloudArrowUp",
@@ -3475,7 +3509,9 @@
         32
       ],
       "semantic": "CloudArrowUp",
-      "sha256": "7b573c80122b931903011290bc996dbf52923c649edb92acff82b8fb7b93ee79"
+      "sha256": "0a863afe1d9c9acb72dd9f0437fc2e6dafc50421ed1ef774899aa88fd30a2f14",
+      "lightFile": "Light/Types/CloudArrowUp.png",
+      "lightSha256": "732b3ec803c70d61231da90faf0202ebf883415f57862019a14c1287d65cfeaf"
     },
     {
       "key": "Types.CloudMoon",
@@ -3488,7 +3524,9 @@
         32
       ],
       "semantic": "CloudMoon",
-      "sha256": "3591fa90d65d5d4a341198631432414784d327c08013422e02e4ab47fece85ae"
+      "sha256": "619d8a69db1a62fda1c1928cd4fd2497a90b3a9d486df5c7dc300743bf2f6d69",
+      "lightFile": "Light/Types/CloudMoon.png",
+      "lightSha256": "4159da868354e13959844c5c7106b2a9f63fd4ee8bffa480ad9e97590e0b13d5"
     },
     {
       "key": "Types.File",
@@ -3501,7 +3539,9 @@
         32
       ],
       "semantic": "File",
-      "sha256": "abcef8db44de9cbb01391694c81d7ccaf56e894b79f3f828ddbaa16c2de57dd3"
+      "sha256": "02ffac8b693d9836f13c150a3e6b0c5b3f20be7aa05737a7789b68584f67009f",
+      "lightFile": "Light/Types/File.png",
+      "lightSha256": "dd781ab0ddfd191c1955898edf24bf91b0355a2854596077f5ffd9950e37e8a7"
     },
     {
       "key": "Types.FileArrowUp",
@@ -3514,7 +3554,9 @@
         32
       ],
       "semantic": "FileArrowUp",
-      "sha256": "500fc951e248179c25be3df82037b6ca4bc293e97797f9e8ea4fa3211b94f43a"
+      "sha256": "bf1eb9b26e03e8c2232cd6769486eab88ef913de645cc9e2806424ef2c8e392b",
+      "lightFile": "Light/Types/FileArrowUp.png",
+      "lightSha256": "197982966ec691d9686dfc14c279991287e93dbefadb7b5dfbd14394dfd08077"
     },
     {
       "key": "Types.FileAudio",
@@ -3527,7 +3569,9 @@
         32
       ],
       "semantic": "FileAudio",
-      "sha256": "a5d93295f2b7e50cb3ff4a7bea90c83034b7e8f55cead15965b9b41eb0471420"
+      "sha256": "e9fee49dc1c1131e973d01aff9be5e95d9aecd7e8b1473c4d30d4440999ecc98",
+      "lightFile": "Light/Types/FileAudio.png",
+      "lightSha256": "ce19ba8bff52e153968fc58fbbf702e7d4352f881c8651a729fe569086b2dd61"
     },
     {
       "key": "Chrome.FileCirclePlus",
@@ -3540,7 +3584,7 @@
         32
       ],
       "semantic": "FileCirclePlus",
-      "sha256": "3206264293bb4496657714ae4e1c69d56a7a0dc987c062746f7dd77092d6333e"
+      "sha256": "7fa6487c74ca44cbd3e5ad701e8429dd7a73c63ae98dcd68a5f63cea14e751de"
     },
     {
       "key": "Types.FileCirclePlus",
@@ -3553,7 +3597,9 @@
         32
       ],
       "semantic": "FileCirclePlus",
-      "sha256": "e6dcb17599fbe75a0e6077a3a10c0ea7720a97fa044d6f5cb3d2b715b0056491"
+      "sha256": "0b88d30dea2e8cf2a476f65f4bf77ccf923cc5c9f380d8ca18a6917112660a1f",
+      "lightFile": "Light/Types/FileCirclePlus.png",
+      "lightSha256": "e9e89e8ac09daabf326609c189e2ed81fde8cb1a968d2b51e36a52a81af5e005"
     },
     {
       "key": "Types.FileCode",
@@ -3566,7 +3612,9 @@
         32
       ],
       "semantic": "FileCode",
-      "sha256": "d674ebb54cac459ddee8c06b4b04e5fe72dc523ef0a781de46e3c72578919d52"
+      "sha256": "1bd7fa85c7ee54cd6defd4f0777be97316d758b100cbb446437c674d8cf4606a",
+      "lightFile": "Light/Types/FileCode.png",
+      "lightSha256": "ab11f4c6379af6394dec880b74bf06bd4e3c4336696e955118582a9370ad2461"
     },
     {
       "key": "Types.FileExport",
@@ -3579,7 +3627,9 @@
         32
       ],
       "semantic": "FileExport",
-      "sha256": "9ab777c29c32b31ce7c6f9cb1bae7abd3294ab248d0f94b450207a1afdd4d048"
+      "sha256": "9787bf5d309a7e11d5f533473ef0dfda21dd16b1d40deec38b0cb58f799523e5",
+      "lightFile": "Light/Types/FileExport.png",
+      "lightSha256": "9aea57098fcf03d91d2294a985bb98778d288d1c033b06055da96f368116cdc4"
     },
     {
       "key": "Types.FileImage",
@@ -3592,7 +3642,9 @@
         32
       ],
       "semantic": "FileImage",
-      "sha256": "5b57a01df9e99f44dd422aacf948c58d95830c57f7106df7918eec26381b5f62"
+      "sha256": "6bc6bce0955f7fc63732a0fcfca67d582e7c694b8207d74cf1d318cc14002a46",
+      "lightFile": "Light/Types/FileImage.png",
+      "lightSha256": "cffa8617b38cf4f576fe02c6b1b8f67c6cbe07dd70b04057710622dacdfabd1c"
     },
     {
       "key": "Types.FileImport",
@@ -3605,7 +3657,9 @@
         32
       ],
       "semantic": "FileImport",
-      "sha256": "f873dc2fb43df5ee7beb7aeb46bd75178f61e364c9733e81cf31940cdbdfe3d7"
+      "sha256": "8e214b8ca3d43e1838003133dbac225a8f93a62542f2403be1017cad216e48b4",
+      "lightFile": "Light/Types/FileImport.png",
+      "lightSha256": "6d9bbc99723cb9b76e33f3c74e2f99e497ec9b2000d1e70f20dd8d9d865bccaa"
     },
     {
       "key": "Types.FileLines",
@@ -3618,7 +3672,9 @@
         32
       ],
       "semantic": "FileLines",
-      "sha256": "197893bc6e67fc658abffe0dcb2a9fa1d8a819dfb0878b09b65fbe15968ffa5b"
+      "sha256": "17d5baab8323a9d389a0626dfd6ac373bb2c1611e2c1f2ab0f5155a0871577f0",
+      "lightFile": "Light/Types/FileLines.png",
+      "lightSha256": "0a01b4ec88ea63830dc3d1a47f35a8e6013ff8d754fe3cfd7c6c5221e0be9886"
     },
     {
       "key": "Types.FilePdf",
@@ -3631,7 +3687,9 @@
         32
       ],
       "semantic": "FilePdf",
-      "sha256": "428fefbff20dbcedabfdfcede5c5469c0a134eb19c7ac234d4c67bf6783f5d08"
+      "sha256": "a13167e8448afb560053ae0e64450a5a60550c7c32133049fcde8fb2cfbfdd8e",
+      "lightFile": "Light/Types/FilePdf.png",
+      "lightSha256": "065467ca722d97602b591fc00b616b6705ddea615a47b8d6781e49693cc264c6"
     },
     {
       "key": "Types.FileVideo",
@@ -3644,7 +3702,9 @@
         32
       ],
       "semantic": "FileVideo",
-      "sha256": "391682118f7c2655a25004a6d63632d2d50ecb0c89cb6402737cacc9986af635"
+      "sha256": "547231e850e8c655f5b10432622dbfea1621288965a387bfa235dacff888519f",
+      "lightFile": "Light/Types/FileVideo.png",
+      "lightSha256": "15a8a9e1c44c03785190ad756fe2f9a6f729ced885273074af9fef91c676b902"
     },
     {
       "key": "Types.FileZipper",
@@ -3657,7 +3717,9 @@
         32
       ],
       "semantic": "FileZipper",
-      "sha256": "e842dad6fd4a3dec887cb9672f1f9d6ae7788029d1b3294ad3805fa3436d1e49"
+      "sha256": "8c8363148fa4891bf244811537925e8f5f4b1a7798fcfaf846d9d0d0b7ee15ea",
+      "lightFile": "Light/Types/FileZipper.png",
+      "lightSha256": "0bd1b622c001fb2178e1c999e34afafe3356d9b5a9df3bd0f7cf1c1318154fd7"
     },
     {
       "key": "Types.GameObject",
@@ -3670,7 +3732,9 @@
         32
       ],
       "semantic": "GameObject",
-      "sha256": "aca8f9549f223dfb32d89df1ccd5d9d82375153cecd1720ddf9f7369c899810c"
+      "sha256": "995567d915bd789c9f9e0e68368b2887e9c18fb34555f6b7b3d3495b0cdbb925",
+      "lightFile": "Light/Types/GameObject.png",
+      "lightSha256": "13f52b08ac0e3807fcde7a493a9dc7fb1c0628706f03ab90ac4ed93a5696c4c1"
     },
     {
       "key": "Types.Transform",
@@ -3683,7 +3747,9 @@
         32
       ],
       "semantic": "Transform",
-      "sha256": "d7eb3a78dd540ea020e2ecc84cff5ca394e0c7c2ca722e9768ab22f3d3ab32e1"
+      "sha256": "5ef7192be2ca97f383b6cd4cc7f0eb81a3c22d04be6179511ef6b60bf1e2550b",
+      "lightFile": "Light/Types/Transform.png",
+      "lightSha256": "7360791461350ac232e4c8d374348aea86c6139e0c3b5fc11cbb62728b6ecb39"
     },
     {
       "key": "Types.RectTransform",
@@ -3696,7 +3762,9 @@
         32
       ],
       "semantic": "RectTransform",
-      "sha256": "6b06b6b2a8180ea89c8f0faf36b7d8f4a41e3dc5aeb7ae715217e7061c2d7015"
+      "sha256": "6eb92e7b5be0e2d4b2204f0157405ca4b8ad2a7d805b5fb89f05660a2ec82207",
+      "lightFile": "Light/Types/RectTransform.png",
+      "lightSha256": "8762b59863f0de887072dcd5921607ae82f1702a7c07e9d17617c95fafa58d89"
     },
     {
       "key": "Chrome.Camera",
@@ -3709,7 +3777,7 @@
         32
       ],
       "semantic": "Camera",
-      "sha256": "fab1913ff6a036df52913b7b30ed556da4138ee0f1f8a652c93ebea01c62be67"
+      "sha256": "45eb5f70817ac674370d0cf237258c6747d99a017d1602ae3a9bf8bec761f970"
     },
     {
       "key": "Types.Camera",
@@ -3722,7 +3790,9 @@
         32
       ],
       "semantic": "Camera",
-      "sha256": "3353aac48f9e8775b1f98e9cac2f72065b11d124fab6a9f4f658ce199d1c987a"
+      "sha256": "e705ee5324b0227ee9f2158de88543f2c2841b6a5c5e1983b1c7fac7886cd034",
+      "lightFile": "Light/Types/Camera.png",
+      "lightSha256": "566bdac85cb60c3a31c44e0c4aa311502fe6892a5c85b1ef6b16b92f08f8cb2f"
     },
     {
       "key": "Types.Light",
@@ -3735,7 +3805,9 @@
         32
       ],
       "semantic": "Light",
-      "sha256": "43ed51a0155edededd577c729baccbc452fbac5695a6f94ee9be573a5d94d7cf"
+      "sha256": "b6341703ce0f5c698502d383f590af9400f3c6ad75f0f48ebeef026f03095e7d",
+      "lightFile": "Light/Types/Light.png",
+      "lightSha256": "52c9491bae2ccab7be1cb8b5a607fa3896e84e5cb47d5e8e1b7092dc47d62d88"
     },
     {
       "key": "Types.DirectionalLight",
@@ -3748,7 +3820,9 @@
         32
       ],
       "semantic": "DirectionalLight",
-      "sha256": "7517d5f03585a774e934273f1332ae7f145aa26fba8c822a0f000387cc36e664"
+      "sha256": "9ba761a3f20e190027fa50fb0ac01737e3fc410984ef0cc2eeef4aabfe0551e5",
+      "lightFile": "Light/Types/DirectionalLight.png",
+      "lightSha256": "6f9c55b973c73be4642a4967c5113f9da8c458d883f7a0adcf15688c76bbbad0"
     },
     {
       "key": "Types.PointLight",
@@ -3761,7 +3835,9 @@
         32
       ],
       "semantic": "PointLight",
-      "sha256": "c2d18de8d051ff4776af2e4150f3217daea0f262c9919b88fb23a9cf2f855ab5"
+      "sha256": "3d7f507d23a7f9c70ac1a7bb725c4d50af86551444e8bd0dfff2bfdf15fc11bc",
+      "lightFile": "Light/Types/PointLight.png",
+      "lightSha256": "0c565f4a9bf997b6cf4c51976712bc6bd1bf4bd6afad5c62a5ddbc560e292cb7"
     },
     {
       "key": "Types.SpotLight",
@@ -3774,7 +3850,9 @@
         32
       ],
       "semantic": "SpotLight",
-      "sha256": "415f9e33a977321134b89b7be3c946d4de034d7f8919549f264ec90042d9fcb3"
+      "sha256": "d1697942b49a8f7ba5aef907cc64dbc36ef200f09ea289cb8cbe21881fb30e21",
+      "lightFile": "Light/Types/SpotLight.png",
+      "lightSha256": "1ddfc6ac485a44d1b6706d496d18e8f4f35a5253d78af5a8398166c5f7313dd1"
     },
     {
       "key": "Types.Material",
@@ -3787,7 +3865,7 @@
         32
       ],
       "semantic": "Material",
-      "sha256": "7aaee5a1f7b889cda12ccc3c2ed934fc348f638a23f3934444fd3b726a67d7fd"
+      "sha256": "ddc6f90308921eb2ae63bbf4308922847bf88246bf494c95dc5c8ba6a55b4466"
     },
     {
       "key": "Types.Mesh",
@@ -3800,7 +3878,9 @@
         32
       ],
       "semantic": "Mesh",
-      "sha256": "a9b4d5909ae78c0b2dbf199ac7aa014301a93f101fae4b5f336b69403bc014fe"
+      "sha256": "44bb05f2f9eb120fd561f620f2acde6971a85fc2fb19984a32b92f096241534b",
+      "lightFile": "Light/Types/Mesh.png",
+      "lightSha256": "b835472fcf44ab8d4d6767389dc2f9bf2d3e832fb0be4272f49ff5616a7495c3"
     },
     {
       "key": "Types.MeshRenderer",
@@ -3813,7 +3893,9 @@
         32
       ],
       "semantic": "MeshRenderer",
-      "sha256": "d1c880d690f11330ff0d88389bc163a8d2d3729feacdac56321401cd18e18bbf"
+      "sha256": "7ebcecd3c57a2ab049fbd84fe13dae7bb5cb35fb3ea1e9579d84ae5dca0663e7",
+      "lightFile": "Light/Types/MeshRenderer.png",
+      "lightSha256": "6c38260d83f4e34cd3a81385b02629d9e83029fb68b2e2414d4134abe009247b"
     },
     {
       "key": "Types.SkinnedMeshRenderer",
@@ -3826,7 +3908,9 @@
         32
       ],
       "semantic": "SkinnedMeshRenderer",
-      "sha256": "ad6de37aa2c053cb82dac820b8ae56e66aa5ff9038d60de33b5b37ef9be13f25"
+      "sha256": "a3ae3b720cf61af81458af1e94b5241a54ec0cccbd795e4fc2d3c4778926cd82",
+      "lightFile": "Light/Types/SkinnedMeshRenderer.png",
+      "lightSha256": "b86e86f0106e5245a87e828c2bda30dfe0225d77cdadcc720a5eeac74227d6ed"
     },
     {
       "key": "Types.Texture2D",
@@ -3839,7 +3923,7 @@
         32
       ],
       "semantic": "Texture2D",
-      "sha256": "7861b90f10d8d78da33645c0e8b12f69e7c47369c4d3628a0d1e6587701b6e04"
+      "sha256": "ab2b1683abeed2c8acb3fa03104e307015b231f2bf21e3416956c36106289f70"
     },
     {
       "key": "Types.Shader",
@@ -3852,7 +3936,9 @@
         32
       ],
       "semantic": "Shader",
-      "sha256": "1219418f08d33773467cb9dbdcb40f61848b4b087148ef30e99b4aed481cfc47"
+      "sha256": "a7abac3656ca1d3e74d650cd42d9e2e324114e0b7a23d27558d7e691291fae36",
+      "lightFile": "Light/Types/Shader.png",
+      "lightSha256": "92ece87c02b47c0182843143f0c20ab6013b2b8f71a39f9cef438aaa4865fb99"
     },
     {
       "key": "Types.ParticleSystem",
@@ -3865,7 +3951,7 @@
         32
       ],
       "semantic": "ParticleSystem",
-      "sha256": "ec13cc44b070ff3771cf1b24e178fe7d13a7d52ed266cc0814fec7c47300629e"
+      "sha256": "b5fe592fb0bd4e76c14d58b3003e4ee08a3bd6c1bf7c3636b76878836aeeb0cd"
     },
     {
       "key": "Types.VisualEffect",
@@ -3878,7 +3964,9 @@
         32
       ],
       "semantic": "VisualEffect",
-      "sha256": "f846b9ffcc2fd7ec68b8335040c2b3bf92dea2afa5cdbfb5dd82e93102bbf9dc"
+      "sha256": "29afa09aa1e0db57c4aba00275f2df6a79bc570a63a801e441f6116e1f41f8ac",
+      "lightFile": "Light/Types/VisualEffect.png",
+      "lightSha256": "f0dc827c3bc86da3803b9bb9596ae08f4e78e5932ceb18e97a679bbfba97b4c9"
     },
     {
       "key": "Types.CGProgram",
@@ -3891,7 +3979,9 @@
         32
       ],
       "semantic": "CGProgram",
-      "sha256": "c68d9d527d0ed6600d93442253e17ca68b7e8f66172e8ec38e14ecb06c510f37"
+      "sha256": "1ae20f8752da8576dbc21bb43b19b67f03e2bd294c205f14986d0fa867d910c6",
+      "lightFile": "Light/Types/CGProgram.png",
+      "lightSha256": "fb4c23a44d4e1e027a394f60cdfd7090f08d294b1e7753b174afad647ad63d55"
     },
     {
       "key": "Types.ComputeShader",
@@ -3904,7 +3994,9 @@
         32
       ],
       "semantic": "ComputeShader",
-      "sha256": "df7d9786b5004939224a3e46c3bc7f580c436aa9f39cf9064fa81a6964d7338b"
+      "sha256": "005383ef28de8eeb5485b721404d3f831dce555d0e7a73e4274f269928b70ca5",
+      "lightFile": "Light/Types/ComputeShader.png",
+      "lightSha256": "5996cad7a7329157fd82f2aa5069c79100a9a9bc1927676e78ca4f9dd1004cf8"
     },
     {
       "key": "Types.Cubemap",
@@ -3917,7 +4009,7 @@
         32
       ],
       "semantic": "Cubemap",
-      "sha256": "8f44926b63262763fb0d2b27af43fb64e06348349454ed2c4e61a27ac42c0cbd"
+      "sha256": "fc1724f773f022c95b8e3bf615996fb27da8d42a96a8efc622ad96abcf263d6e"
     },
     {
       "key": "Types.Decal",
@@ -3930,7 +4022,7 @@
         32
       ],
       "semantic": "Decal",
-      "sha256": "d34ecc9861a0998287a0a89e74e7f7a5232b44ff0ca166588855d490830603a7"
+      "sha256": "eadb50ec0d7dd6dad02d1d6ba143f8a211923f497104875154306ded868c7cf6"
     },
     {
       "key": "Types.EditorSettings",
@@ -3943,7 +4035,9 @@
         32
       ],
       "semantic": "EditorSettings",
-      "sha256": "843afa3fc49d132e9241b8e6bafa320793bfa8a5e2b35edd800f261a03e6c7a1"
+      "sha256": "024a02f8e5a998d5b0b449697d39755b98681e503b84d0ae19cb770fcea02975",
+      "lightFile": "Light/Types/EditorSettings.png",
+      "lightSha256": "65220b244e280916ae71252030c8aede63a70ce5f702acfec81187369269edad"
     },
     {
       "key": "Chrome.Lightbulb",
@@ -3956,7 +4050,7 @@
         32
       ],
       "semantic": "Lightbulb",
-      "sha256": "59a531a45fad567c91a00baca2b26bb04bf8397d1664cdb78f67f1db0662b361"
+      "sha256": "6821df7ee4dc55b1fbaab036827307109782a88d0cde2f4fc650a88ad29eedb1"
     },
     {
       "key": "Types.LightProbeGroup",
@@ -3969,7 +4063,9 @@
         32
       ],
       "semantic": "LightProbeGroup",
-      "sha256": "73b8cc6e1f5288bb84e8ebf4f7d8ee88853180bc7380a207b09f1a52350d673f"
+      "sha256": "6307e561719bc9896f8d949ff2887aea7cd2b531ae497f8c2f7bbaf294ab6618",
+      "lightFile": "Light/Types/LightProbeGroup.png",
+      "lightSha256": "f9a863aa4c9b8a89490f12fd900f094796ce4cfe3a0f6df6965517e436f362c1"
     },
     {
       "key": "Types.LineRenderer",
@@ -3982,7 +4078,9 @@
         32
       ],
       "semantic": "LineRenderer",
-      "sha256": "a7c66335519b6a489e9b331f182e122baa46d468d4da514a56626686ff71b766"
+      "sha256": "b196488f35c713cb64185de0d80562a6263d65d65beb9b9717fe0a7d4e581ba8",
+      "lightFile": "Light/Types/LineRenderer.png",
+      "lightSha256": "c364deb06254f560682c1ffbed13f34547cf209c109652fc6e503f954b911314"
     },
     {
       "key": "Types.LODGroup",
@@ -3995,7 +4093,9 @@
         32
       ],
       "semantic": "LODGroup",
-      "sha256": "3f352758aeff4c5c719949c053fe2ad429a97fcf5bbb951d9b50130a4f94fb9c"
+      "sha256": "22233af51c9b1c60222b424d67101921433c423d52b3366d12de51633bfd3665",
+      "lightFile": "Light/Types/LODGroup.png",
+      "lightSha256": "a61ad9d81555d04cb306a7c93e8ae97ff3693c488cc6f57ff83cf696d066d5cf"
     },
     {
       "key": "Types.MissingComponent",
@@ -4008,7 +4108,7 @@
         32
       ],
       "semantic": "MissingComponent",
-      "sha256": "a4f076cd5e2eedc39e73005ff92b42d4ee9358ea180ec7d2199efc10cd878340"
+      "sha256": "5db785f1c2975f30a8cd1408cabc677645d6b7d3ca648f2d07dd42ae5603a3d1"
     },
     {
       "key": "Types.ReflectionProbe",
@@ -4021,7 +4121,9 @@
         32
       ],
       "semantic": "ReflectionProbe",
-      "sha256": "86cffb91672dd51fa7a36ce5eba5466c672534a9193907a7ab72b7fc835b7d9b"
+      "sha256": "8e7eb96b53bd3da8c0818af11cc55a70b14eceac0121d892f05cff30189ed390",
+      "lightFile": "Light/Types/ReflectionProbe.png",
+      "lightSha256": "5ea28861af6710ef3627ecfd88f13a1c7c86d0730a8e0095b20a0c635189c0c9"
     },
     {
       "key": "Types.StateMachine",
@@ -4034,7 +4136,9 @@
         32
       ],
       "semantic": "StateMachine",
-      "sha256": "9739d5a415472a96ca381c203cee11f67c0fd15d1f045162b19b6277cb2b83a4"
+      "sha256": "1ae064b7ba317b086e224451f134d072d3d38cbcceb01c23ce9e8f35db58d79d",
+      "lightFile": "Light/Types/StateMachine.png",
+      "lightSha256": "88f58b6c7465348664471cffe140773d7af3b71ac59ca3d79edc64bb76ed59d7"
     },
     {
       "key": "Types.Volume",
@@ -4047,7 +4151,9 @@
         32
       ],
       "semantic": "Volume",
-      "sha256": "861e69ef7fc388b0f123cbe381490f0062fe72d64aa228365ddbd1e595d300e7"
+      "sha256": "4c5aaa87d145a21afa4151235d2e99f170b0b0f270258c8251328775cfd1b541",
+      "lightFile": "Light/Types/Volume.png",
+      "lightSha256": "44a21164ae854eec5dad266d527ef6efeac226e82f333941be5d90f13dd03d3c"
     },
     {
       "key": "Types.AnimationClip",
@@ -4060,7 +4166,9 @@
         32
       ],
       "semantic": "AnimationClip",
-      "sha256": "387de8227c3114c262521b8e3ae4aeee72f5c773bb8beea6cf1cf8dcfbb3b42d"
+      "sha256": "1f21d7bca5e1bdad76ccefd000c8e7829cdce36ef2444e8b8d396ca8c649956f",
+      "lightFile": "Light/Types/AnimationClip.png",
+      "lightSha256": "88fcdda18b6741501526cb4603ed35ea3e4e9cf0cdfaae5d87b04eb8e9739850"
     },
     {
       "key": "Types.AnimatorController",
@@ -4073,7 +4181,9 @@
         32
       ],
       "semantic": "AnimatorController",
-      "sha256": "ebb28ce35c950bfaa31e2093a2e8ea02af23e04e418b07b5b6fab42b5f4791b3"
+      "sha256": "ff2f59976811207328206bf634bc597c9299d548b790078cf8791ca719c347d2",
+      "lightFile": "Light/Types/AnimatorController.png",
+      "lightSha256": "c5d27ab221e54045916f8f43aceb7723a015e9c1362815b51b7e4fc9c96ae819"
     },
     {
       "key": "Types.Animation",
@@ -4086,7 +4196,9 @@
         32
       ],
       "semantic": "Animation",
-      "sha256": "b136547926d3f322b25817335b3c3ccec1979c1153a7cbef8030630ef8e70dce"
+      "sha256": "deaf8c7ec4d97d029ba2189c1943380d979aa7c3bef54da0e40f6d4c4d8b6e7e",
+      "lightFile": "Light/Types/Animation.png",
+      "lightSha256": "63960559ae911109a713be0972e369a5eebf2dda70763927757802c2bfd561da"
     },
     {
       "key": "Types.Animator",
@@ -4099,7 +4211,9 @@
         32
       ],
       "semantic": "Animator",
-      "sha256": "f1379fa15035036a4dc973c25c5c4b9da1ba75ed27e367d5f89cac2dc965e8a0"
+      "sha256": "e23a91a1f8fd8053ab82c6a787bfc43dfc8e78176a5814e031b067ccde28cf56",
+      "lightFile": "Light/Types/Animator.png",
+      "lightSha256": "11ad2456eb0cddc16143e0c017ed7540b8457b92efd78184d5e0ea9a94587410"
     },
     {
       "key": "Types.AnimatorOverrideController",
@@ -4112,7 +4226,9 @@
         32
       ],
       "semantic": "AnimatorOverrideController",
-      "sha256": "b160002c727b6d366601e81fe956c10ecc8a93b9e3b79bf5bb20809d4a3003e2"
+      "sha256": "7f5d83a03c148274f933646c5107f3fab84ffc3102d70aa7181a7dbd35590fcc",
+      "lightFile": "Light/Types/AnimatorOverrideController.png",
+      "lightSha256": "d38a5e081160dd8442ca604a4fe447234cf5082f57197325fbe8946e26c297c8"
     },
     {
       "key": "Types.BlendTree",
@@ -4125,7 +4241,9 @@
         32
       ],
       "semantic": "BlendTree",
-      "sha256": "6a5b5a7668376ddabdec1de070996fe994ab59685e2b9180d5915701917833c3"
+      "sha256": "dd7435168f5389d0f7362717535180220971eb0cea4e72d60765c3a4f6d7e59b",
+      "lightFile": "Light/Types/BlendTree.png",
+      "lightSha256": "84e30f1e45804591682a78d995902635e5bbfe53b33191543227e7008f24436d"
     },
     {
       "key": "Types.Avatar",
@@ -4138,7 +4256,7 @@
         32
       ],
       "semantic": "Avatar",
-      "sha256": "d1a6ae66cee8df27c4a76093f3a89bdeea504d970c483303be9752e5c83aee52"
+      "sha256": "0963618bf0ce8ec31265c79e4390e9f0af33f8415567ccc570be42fff00be436"
     },
     {
       "key": "Types.AvatarMask",
@@ -4151,7 +4269,7 @@
         32
       ],
       "semantic": "AvatarMask",
-      "sha256": "de42bd709bbdf0c47b0ffd072e573ad56d3fd1b6d64da63eb8e7d0dd17dbf06f"
+      "sha256": "68962080cda039d14540e583e0aedc76815423e3e00ac335729340b7e9901fc1"
     },
     {
       "key": "Types.AudioClip",
@@ -4164,7 +4282,9 @@
         32
       ],
       "semantic": "AudioClip",
-      "sha256": "56440a8452adaf6f69e0e60752fe8f57cd6a06bbf20e0ff360b90c6ed4a79f74"
+      "sha256": "1184b8add43ea2a2008c5f35082094b4419faa0229accfce65c97719e498f4a0",
+      "lightFile": "Light/Types/AudioClip.png",
+      "lightSha256": "e32ad77fe2b306a9830872eafc35361a066667ac26dcb51e5c1f63b62fcf336a"
     },
     {
       "key": "Types.AudioSource",
@@ -4177,7 +4297,9 @@
         32
       ],
       "semantic": "AudioSource",
-      "sha256": "7ea81f45ed92d9a31a68d6eed7fba0b09c0752b99812af4b7a18291873a97c09"
+      "sha256": "65e09391d4446a417b51306aaae956044cc1c6557961641f3111463571f47b11",
+      "lightFile": "Light/Types/AudioSource.png",
+      "lightSha256": "4c801b7be6b46f0ab4ec84824690de4e11032adbc2d4924a6102a8407398ac9e"
     },
     {
       "key": "Types.AudioListener",
@@ -4190,7 +4312,9 @@
         32
       ],
       "semantic": "AudioListener",
-      "sha256": "9cda866774d88c0b68acca25563951d894e93d62da209e66b43baf4362017b32"
+      "sha256": "c8fb9bfe816a6c52779a79b2bd7bfeb6eaffb5a530c245ac1c601e3843fbc2ae",
+      "lightFile": "Light/Types/AudioListener.png",
+      "lightSha256": "45b5af491157cb73eeb2ff122d01f15cc05d3a0541853dd28ac89c67b08b8f5b"
     },
     {
       "key": "Types.AudioMixer",
@@ -4203,7 +4327,7 @@
         32
       ],
       "semantic": "AudioMixer",
-      "sha256": "461e238664ca7cf67c98b751ce7ec4589f74e4d91a8066c2cb12868c6f495692"
+      "sha256": "6a42015b40a0d41b6bd75871ea8ae1215762aa7b5cf1b9452074881a3f19f2c4"
     },
     {
       "key": "Types.Bone",
@@ -4216,7 +4340,7 @@
         32
       ],
       "semantic": "Bone",
-      "sha256": "a550bc1e0da37ced9513247027b191fab1b10875d8e07042e3c120bbedb05599"
+      "sha256": "ff372c79cc722c54bab6256218312ab80c61e2431f6fc451fe5625f78f2bdbf2"
     },
     {
       "key": "Types.Film",
@@ -4229,7 +4353,9 @@
         32
       ],
       "semantic": "Film",
-      "sha256": "25468871db1a9d5b55c50dd2f0c2bf47ba51ba6bb9be18d4f843d956bc4765c7"
+      "sha256": "b0385f2b22bdc68d3a7b80a23f07ede30210b003270344072f46dd32bdc66ad3",
+      "lightFile": "Light/Types/Film.png",
+      "lightSha256": "47a42116a0b406b4a688e0190f39c866d1030059731dd008fa58377807a274df"
     },
     {
       "key": "Types.Headphones",
@@ -4242,7 +4368,9 @@
         32
       ],
       "semantic": "Headphones",
-      "sha256": "ef134614a129cb340ce888e7f76d8859be1ce98bc40e57f6882328bd529e00b9"
+      "sha256": "ee2182694578f9e5b73b1cdb9d2b131b9a173c0593bf5127d3c37bda4a208613",
+      "lightFile": "Light/Types/Headphones.png",
+      "lightSha256": "1ec37e519e5f87930f82ab366afeb52aa564359eb571cbb00874c8b98219d652"
     },
     {
       "key": "Types.MovieTexture",
@@ -4255,7 +4383,7 @@
         32
       ],
       "semantic": "MovieTexture",
-      "sha256": "35d13458cb377cab6f608971e20a7765ff89853ec163555375be7075d65d344a"
+      "sha256": "85df2b02501e553f8d891fffb29cb8e284f4f994577b30facb218c5eddbbcd18"
     },
     {
       "key": "Types.Music",
@@ -4268,7 +4396,9 @@
         32
       ],
       "semantic": "Music",
-      "sha256": "a2f66bae97ddd8fc2d2cd6072e4750afc470a8ef8deeaf9ce14eae2f31843820"
+      "sha256": "95cf0e079228afe10c0797591f43cb1a3bf45284851043d37efcc588bf64285f",
+      "lightFile": "Light/Types/Music.png",
+      "lightSha256": "fbb9219c85ea591e0ccf91b9e45e07b7f50e94ee4704c7c633f5206e5c4e2a3f"
     },
     {
       "key": "Types.PersonRunning",
@@ -4281,7 +4411,9 @@
         32
       ],
       "semantic": "PersonRunning",
-      "sha256": "8646e5559d6abe4a9fb175931a1852341cfc592cf1a940f78756096de24c1b30"
+      "sha256": "9b410f126b48a39e028473a8b2c50397e2150aeb723cb5ac0af9efd30e4be0fc",
+      "lightFile": "Light/Types/PersonRunning.png",
+      "lightSha256": "fe72d20b9ec09e905797c5463a38e42a96f0f00a08c10843044d82b23fc3dda1"
     },
     {
       "key": "Types.PersonWalking",
@@ -4294,7 +4426,9 @@
         32
       ],
       "semantic": "PersonWalking",
-      "sha256": "65646ac859fc36d24ac341c718646cbd991e1653c542170b6552a956f6c2128a"
+      "sha256": "4419e721b97a59e9d010006158f89640a800b28abfe2efb026ee8d5c812b6488",
+      "lightFile": "Light/Types/PersonWalking.png",
+      "lightSha256": "71b395849b704337c90ec4933b5e5fa6b47aed45f6d9fada40902c7af6803aac"
     },
     {
       "key": "Types.Video",
@@ -4307,7 +4441,9 @@
         32
       ],
       "semantic": "Video",
-      "sha256": "ea8ab68909a36ce467ad78a475cc7947716aa2729c16cb259bfc715b731e3a9d"
+      "sha256": "7f0acfb19a51d4e3e6276c43b47746b54e0ef421dc56327c5a97937edb3a129b",
+      "lightFile": "Light/Types/Video.png",
+      "lightSha256": "25c8a49fdef8fe96d0cb249c2f36bc2d0f04492475ad771425f4e57a74bb3b02"
     },
     {
       "key": "Types.Rigidbody",
@@ -4320,7 +4456,9 @@
         32
       ],
       "semantic": "Rigidbody",
-      "sha256": "c5e465689827835c387d843aefd862d0465f6c758bdbb3d2098e062e4c736a7d"
+      "sha256": "64a0d48817929a105e64337e27db395fffc166327a693d8a6f69ffe80287aadb",
+      "lightFile": "Light/Types/Rigidbody.png",
+      "lightSha256": "a8783ac7286fa2b4408c299ebb9b7b42dce8d2599870b3a647958f7356a83892"
     },
     {
       "key": "Types.Rigidbody2D",
@@ -4333,7 +4471,9 @@
         32
       ],
       "semantic": "Rigidbody2D",
-      "sha256": "c5b23b6890c572feb8301273f35fc17614f577aa505bf1855a0435a98f630e8a"
+      "sha256": "e47e8640ddd4d8a3c2fefafb88a454f2f71a123b90bec15beacad9c54e3d4078",
+      "lightFile": "Light/Types/Rigidbody2D.png",
+      "lightSha256": "956d7b9f82661ce1bfaa2b666ec978bcd20ae66c7c760289b66d5937e7e2e54c"
     },
     {
       "key": "Types.BoxCollider2D",
@@ -4346,7 +4486,9 @@
         32
       ],
       "semantic": "BoxCollider2D",
-      "sha256": "ff33156597f51c4e7e0190fadf7b083685d2b3e2a505af57905a23f111626e28"
+      "sha256": "f6e2f67d77058187524f196483efed5dac17f35abfe4d0f4229e5218f4978f7d",
+      "lightFile": "Light/Types/BoxCollider2D.png",
+      "lightSha256": "c8bdac898ae6f01dbea59ecdd05a19fea5f624eb9849bc36735eb3c415137e9f"
     },
     {
       "key": "Types.SphereCollider",
@@ -4359,7 +4501,9 @@
         32
       ],
       "semantic": "SphereCollider",
-      "sha256": "77dd5fcbbe85a9d0ab2638f958ca7d44e0c5b7a59fcb183706a6810afd3502b1"
+      "sha256": "df1a55f5fbd668454747c56fe4cbfccad0faa6c1ca6b3fc8ca6f731dc5e7e83a",
+      "lightFile": "Light/Types/SphereCollider.png",
+      "lightSha256": "ad8fdaa18c74127010493e364f9b489e89809e1d9d95590ea44c1806e9dc9a78"
     },
     {
       "key": "Types.CircleCollider2D",
@@ -4372,7 +4516,9 @@
         32
       ],
       "semantic": "CircleCollider2D",
-      "sha256": "fb5f01a5021878e7ca80a04c84a8f6a29843f11467c9a9a3432754d86bab6ef1"
+      "sha256": "089767dfc1159715326e2cd7a9fb589e2c7bbdaf2c43308962061ee526f787f7",
+      "lightFile": "Light/Types/CircleCollider2D.png",
+      "lightSha256": "aad63ea383c4991804168536cb03b888679150292910cd455d9e4beaa389ee6d"
     },
     {
       "key": "Types.CapsuleCollider",
@@ -4385,7 +4531,9 @@
         32
       ],
       "semantic": "CapsuleCollider",
-      "sha256": "0251189dfedfa11b2050a66ba4ac2e8a293d8ef42bcac5f30e8767f8f37e06a1"
+      "sha256": "a09655a34cd9ac8d59ad59db5e78d75ae7cf3b030e3fe8330cf234f58b008aaf",
+      "lightFile": "Light/Types/CapsuleCollider.png",
+      "lightSha256": "e63fa742cff0ed13a0057c6ebadd680c5e83ecae12de3ed7e12d56206cd45462"
     },
     {
       "key": "Types.CapsuleCollider2D",
@@ -4398,7 +4546,9 @@
         32
       ],
       "semantic": "CapsuleCollider2D",
-      "sha256": "c316277cf974e6a7d327a47a953af6c73e5a8a9840ea7fc643619c73d3f31d88"
+      "sha256": "1f899ec1e50f76250af7b191c85ec949edee4702f159086d1c12df3220035b06",
+      "lightFile": "Light/Types/CapsuleCollider2D.png",
+      "lightSha256": "984929c19682be821dba480d1a935b580d60dbc550242dfee309db2d2d60a6d3"
     },
     {
       "key": "Types.MeshCollider",
@@ -4411,7 +4561,9 @@
         32
       ],
       "semantic": "MeshCollider",
-      "sha256": "18766f42252306241a6c1821fc02f6dab67a386bffecf0eb81008dc595ba96ff"
+      "sha256": "ad4b8e489dabf4f77e8355313455dfa17807df1f1aa43cd1996637cf8541f10e",
+      "lightFile": "Light/Types/MeshCollider.png",
+      "lightSha256": "f5bf49e0df7ffcf119901721484d9cd7fc660d97572b70388cc1b0fd869b86a6"
     },
     {
       "key": "Types.PolygonCollider2D",
@@ -4424,7 +4576,9 @@
         32
       ],
       "semantic": "PolygonCollider2D",
-      "sha256": "247f22358e5382e6b3848ba499b9d60b5b53be1137db10f85a9c5622302cdef0"
+      "sha256": "96602b9a1ec1dda3d8f8aedf876e370cbb372848db63e9a09573b9d7ee2de37d",
+      "lightFile": "Light/Types/PolygonCollider2D.png",
+      "lightSha256": "6d1f0a1cb920ee92baf56b895bd9974e2567a6e4d527c51c5e8eace1f0f30f18"
     },
     {
       "key": "Types.CharacterController",
@@ -4437,7 +4591,9 @@
         32
       ],
       "semantic": "CharacterController",
-      "sha256": "cca0231d69f95214f47566aea7ee1b4c1a48029e03fbb8f4c1e923dff257acbb"
+      "sha256": "24a7a6df41f1ede3508738098eac9086a99c2cc0a2ac9ad3f38d138bb7848280",
+      "lightFile": "Light/Types/CharacterController.png",
+      "lightSha256": "a5ffbf9201a5ca5ba141bd9cfe2ca7d1ab735f75d58c367e0d36e25df13e5dfb"
     },
     {
       "key": "Types.CompositeCollider2D",
@@ -4450,7 +4606,9 @@
         32
       ],
       "semantic": "CompositeCollider2D",
-      "sha256": "4d5237f5bb4ae474deeee16e166d25309f0466ad8ac9777f5e700cb493865cb4"
+      "sha256": "80919e77f8330fcdc7d0bfc140bddccf606ae18559c51ea6da3972bbe973349a",
+      "lightFile": "Light/Types/CompositeCollider2D.png",
+      "lightSha256": "36e5fda0dc96180d41827516fa7b811fafc486dc7c026cd44330d16a490a4009"
     },
     {
       "key": "Types.EdgeCollider2D",
@@ -4463,7 +4621,9 @@
         32
       ],
       "semantic": "EdgeCollider2D",
-      "sha256": "6773ddfeeec6f0c076788feba80deea9745453a8bc0c91f3449db4e5658cc657"
+      "sha256": "4cc19f8a91e52ba027fb14e0da3c0a343f35aa25a64952b434062ed551969e4b",
+      "lightFile": "Light/Types/EdgeCollider2D.png",
+      "lightSha256": "edf7ccb8996f1f149b4a0a644eb4f899467b44dfb62018cfea719dd77f521144"
     },
     {
       "key": "Chrome.EditCollider",
@@ -4476,7 +4636,7 @@
         32
       ],
       "semantic": "EditCollider",
-      "sha256": "277789f2de0099f794d5fa03ab7b8e3e736771a701408423efdfbcb8e9858c91"
+      "sha256": "a87aee64bd0f2a3c6af9028a773b35298faac1273a9911c11351f047b9409991"
     },
     {
       "key": "Chrome.FitCollider",
@@ -4489,7 +4649,7 @@
         32
       ],
       "semantic": "FitCollider",
-      "sha256": "994eacd0e3e9b0f842720cc69fb2a42bf8fcedccd0935d01b40a5d93d7580b07"
+      "sha256": "904218c6b5c6b09badff07246b386c20fce065e7e37a72abfb0a656f03d11e37"
     },
     {
       "key": "Types.NavMesh",
@@ -4502,7 +4662,9 @@
         32
       ],
       "semantic": "NavMesh",
-      "sha256": "1e9b2dbe5cfed5d88f49f9a70c387ab3c4ce313d229cc8decb755539cf0a6066"
+      "sha256": "a7600b235ee50e9d78e6484edb542315e060177934ac18289079aab5df6b7105",
+      "lightFile": "Light/Types/NavMesh.png",
+      "lightSha256": "1765b627d5c72beb806060eb8b7d8c23fce646944a8c01545e0516704a3e1fdf"
     },
     {
       "key": "Types.PhysicMaterial",
@@ -4515,7 +4677,9 @@
         32
       ],
       "semantic": "PhysicMaterial",
-      "sha256": "8630b21d13cd94d6b77eecb1ce2fa8a42e406e0efb47bc069ffe145c545ab5d6"
+      "sha256": "43d6ea2e97cbf57bd6a6e7a247b7c214fbc685037aae9aec8a3a4cb4c4c7ecb7",
+      "lightFile": "Light/Types/PhysicMaterial.png",
+      "lightSha256": "f46f9173c93070502ef8b371bc9488962f359c2c894456bf52a90060f7b61cd4"
     },
     {
       "key": "Types.PhysicMaterial2D",
@@ -4528,7 +4692,9 @@
         32
       ],
       "semantic": "PhysicsMaterial2D",
-      "sha256": "3efff4107249408c3c69f4289e60d79926c8401f67cfba5d3552d877d4c233ed"
+      "sha256": "be7b6ff8965a72be05cba033d7dd90a1b9e778baab2792aa5348f65730e0f1e4",
+      "lightFile": "Light/Types/PhysicMaterial2D.png",
+      "lightSha256": "a795aa459ee00e3fc74abae039ef1d8000676c9c12b70f81e1e82cafe682191b"
     },
     {
       "key": "Types.PlatformEffector2D",
@@ -4541,7 +4707,9 @@
         32
       ],
       "semantic": "PlatformEffector2D",
-      "sha256": "0956c5b191d2c579e8a1e9a2032a7d3181c2b41f6fd5b8edad8fb588df6c5598"
+      "sha256": "cb9e3a862948db586e14a5415c00e559978941f0950517443b9190bc41f27f78",
+      "lightFile": "Light/Types/PlatformEffector2D.png",
+      "lightSha256": "1771c0dade4ec451036fb03d5f9145248a7da90ca88a4df639932c48fef78a3f"
     },
     {
       "key": "Types.WheelCollider",
@@ -4554,7 +4722,9 @@
         32
       ],
       "semantic": "WheelCollider",
-      "sha256": "fecf5e33943b8b1bc2919047aa36f4fc5d1333f871a98d276039e1651dccc3fc"
+      "sha256": "b6eb0de4aa507b6b7f8a9aea8247c130d5564f98567ba4ed1419111a4ca67b3b",
+      "lightFile": "Light/Types/WheelCollider.png",
+      "lightSha256": "ecc39e75cad45ceb2a55dc105c288170ed0103238a01f47f7d0c8abec675c0a2"
     },
     {
       "key": "Types.WindZone",
@@ -4567,7 +4737,9 @@
         32
       ],
       "semantic": "WindZone",
-      "sha256": "bdaebdb128dde4121d1968fa1b9db03518db4aa7cad6542b82c414e2a5f051d1"
+      "sha256": "0648a6fe9655f2c4a57d3a40be33eac4d916aa8f04a1464ec4f7e616def49d7f",
+      "lightFile": "Light/Types/WindZone.png",
+      "lightSha256": "0fa2e270cc90b4d0409162a5a2560af386372e6dbad8bf518061a0ba89a68b5d"
     },
     {
       "key": "Types.Terrain",
@@ -4580,7 +4752,9 @@
         32
       ],
       "semantic": "Terrain",
-      "sha256": "fdfc9eec0a2bc2b1516d1f4af67c6a3a7e9110efce471ccb1010b1d5152562bd"
+      "sha256": "2ea3383944c8800f5f1ec47975cbf5c9353ca46994a98a8f372cc35a27b3b7b9",
+      "lightFile": "Light/Types/Terrain.png",
+      "lightSha256": "56fd5e395954d0a8583d98d2d62142227b41a22b77f00845c9e18127977f5031"
     },
     {
       "key": "Types.TerrainData",
@@ -4593,7 +4767,9 @@
         32
       ],
       "semantic": "TerrainData",
-      "sha256": "97ae58a26f056a062bd61dbaceb854c2ce65bc6c6a0f025b1778a37abc651ce7"
+      "sha256": "49b5889eb0427fb9482ddd9b070035e55e6d3ec822990bbc46f06a4255dda33e",
+      "lightFile": "Light/Types/TerrainData.png",
+      "lightSha256": "afbc43cb79328c3de2a2a4759b2cf201d94089d50e109915fe62eeb80e9894af"
     },
     {
       "key": "Types.TerrainCollider",
@@ -4606,7 +4782,9 @@
         32
       ],
       "semantic": "TerrainCollider",
-      "sha256": "719eb32a92884948d6b233499eb53ed01ee8e7633d732fc30771699872633562"
+      "sha256": "3ab7c0b11e81bcf5ee518222e13a735cc99dcfc97ad1cfbf099211815b589430",
+      "lightFile": "Light/Types/TerrainCollider.png",
+      "lightSha256": "116acad2d8e4e728538659cb4df9a02e274155c5ff4ae13302f23e1962c463a4"
     },
     {
       "key": "Types.Grid",
@@ -4619,7 +4797,9 @@
         32
       ],
       "semantic": "Grid",
-      "sha256": "c94110bddc09eb9c112196ada62cf5bf2985d0beca7390afb9272b5783ee4fc5"
+      "sha256": "8cfbc63d696cc4954a8e2b3fa568ad56af808753917fbc875a51d26e3f2caa80",
+      "lightFile": "Light/Types/Grid.png",
+      "lightSha256": "64b31f56958287ea024843da1daa606124c76e303e57ba4fd35317844e16afb8"
     },
     {
       "key": "Types.Tilemap",
@@ -4632,7 +4812,7 @@
         32
       ],
       "semantic": "Tilemap",
-      "sha256": "65d157be4ad30ab6e32b3e5e971272ded75c79b5aa6d6ddffd74e5f15cd22002"
+      "sha256": "ffa7b00db43bec925ed1ef5d380581040ad7f8a92bd45b0d293e97416ea4c410"
     },
     {
       "key": "Types.Sprite",
@@ -4645,7 +4825,7 @@
         32
       ],
       "semantic": "Sprite",
-      "sha256": "5cf973032613b82b45e0df541dc37e6bc83d6ceb3eda4c9d5d05c1bdd6ea5eea"
+      "sha256": "d2e28a3afa48211a9f607bd3f9fa258688b058d82aa98da3b1e1d8b41c91aba2"
     },
     {
       "key": "Types.SpriteAtlas",
@@ -4658,7 +4838,7 @@
         32
       ],
       "semantic": "SpriteAtlas",
-      "sha256": "369178e7edce9ee24fffa79ae219f2566ae016535774420f3f932094a7986ce5"
+      "sha256": "cdefd171da726a451adb2ddc3d896e492a8450e71ffc63da46406010c44f99e1"
     },
     {
       "key": "Types.SpriteRenderer",
@@ -4671,7 +4851,7 @@
         32
       ],
       "semantic": "SpriteRenderer",
-      "sha256": "433363a380c61eb413a2d8ee75f1b4c4098ee88fa88f6ae5a30c03c9de32a024"
+      "sha256": "54ec2712267139dc22b7701a20bcb3c39c3cbd1505059f02b95f67bf2d40a0d6"
     },
     {
       "key": "Types.Leaf",
@@ -4684,7 +4864,7 @@
         32
       ],
       "semantic": "Leaf",
-      "sha256": "ad5e464daa4a4a0e074c909c297d9fa8d82d03d29497ec451a0bf29f68fb3929"
+      "sha256": "f728f4ddb80b7129953d25b38312a520543c83c3ced6e9d12c75ae41250bf204"
     },
     {
       "key": "Types.Seedling",
@@ -4697,7 +4877,7 @@
         32
       ],
       "semantic": "Seedling",
-      "sha256": "453b36f609c054d5262ed570f419a073557dfeb179fe0d760572354d74cbd585"
+      "sha256": "4269d100bbcdfff4ebbb412686ee9d698401fe9bd503d06ba93acd313b6bda32"
     },
     {
       "key": "Types.SpriteMask",
@@ -4710,7 +4890,9 @@
         32
       ],
       "semantic": "SpriteMask",
-      "sha256": "5fa6c2731b7b76f5f753870730ca51fab019987af644adf130e775b795a6903d"
+      "sha256": "d75275873a2b2f0f8e2f04bffb42853202174a1a77c32bb7cb4bdfe388ad4da2",
+      "lightFile": "Light/Types/SpriteMask.png",
+      "lightSha256": "098a35aedaf6698fd0fec466bf7715707977daa0e965ed6ec7e24dd26284234d"
     },
     {
       "key": "Types.TilemapCollider2D",
@@ -4723,7 +4905,7 @@
         32
       ],
       "semantic": "TilemapCollider2D",
-      "sha256": "9160fef3173f4d39604c0e6631e3fab9b37ae3cca6e1f1b4588e92b935cdbcfb"
+      "sha256": "958279e5ee785ddd0a456c42a5291bf6b666e3784073db5b8aa5e653049b4cb0"
     },
     {
       "key": "Types.TilemapRenderer",
@@ -4736,7 +4918,7 @@
         32
       ],
       "semantic": "TilemapRenderer",
-      "sha256": "bd27fbaf85fee585a09c5e347202535cd4a8e3e8b6c3da6a612465d18ec2b256"
+      "sha256": "d5fdfaab4e59b0ce340948a1f586abc54c56398cc22ba549804ac68d784d848b"
     },
     {
       "key": "Types.Canvas",
@@ -4749,7 +4931,9 @@
         32
       ],
       "semantic": "Canvas",
-      "sha256": "fe52cbb3504afbe7ec784c4fa58fba256f37133ba1528ec769f2d43fe5dda936"
+      "sha256": "201a69552241a02676b6ae031f2cfa6de23ed0a2708bd9ba02b5b74a0a9861cb",
+      "lightFile": "Light/Types/Canvas.png",
+      "lightSha256": "9b1bc8ce77a4ad41090bd7a6f70685d97db8625709b4ad4d31a50ed50b83c3a5"
     },
     {
       "key": "Types.Button",
@@ -4762,7 +4946,7 @@
         32
       ],
       "semantic": "Button",
-      "sha256": "a33aca9c359c9bc7b555b283b04c53b95dc8bc2593c1d304c5f30c225fc8fe9a"
+      "sha256": "aacbde5b2db2455502c18400bc62c37780fe633f595ee53c6ef14b5a33591d9e"
     },
     {
       "key": "Types.Slider",
@@ -4775,7 +4959,7 @@
         32
       ],
       "semantic": "Slider",
-      "sha256": "b026110ea02853fa3e7310b4a0feb207d4e51830a9cf06ac01d561a7f14e417f"
+      "sha256": "2918c3d67da64b03f00a2f8cab7b49356e08bde0610e607c5eb859eff81460a4"
     },
     {
       "key": "Types.TextField",
@@ -4788,7 +4972,7 @@
         32
       ],
       "semantic": "TextField",
-      "sha256": "8bdd81b725df09c06c725002a7e4c85366552219f0f4aab655025137c4605cd1"
+      "sha256": "018f2420761f28a26c5735da8b6d601155ec464e860a3b4fb18f351c58640226"
     },
     {
       "key": "Types.DropdownField",
@@ -4801,7 +4985,7 @@
         32
       ],
       "semantic": "DropdownField",
-      "sha256": "eb52dae803fbebb594f87873f030d46c9ebad981739c7547601d9cb6583d0478"
+      "sha256": "1f2b93fd55c1fa5fb08bb3050c129dd7054832431c3fc4ecf1b3ffceabb84c87"
     },
     {
       "key": "Chrome.EditorPreset",
@@ -4814,7 +4998,7 @@
         32
       ],
       "semantic": "EditorPreset",
-      "sha256": "dda4a6cb34fb3630ec2380c9e4b0118c6c6561e5317b78b9115fb8c1d2463b70"
+      "sha256": "e64c470659fda4b46e7f5f01887b26d48cec3050e5d95dc1e61a1e711d3730fb"
     },
     {
       "key": "Types.EditorPreset",
@@ -4827,7 +5011,7 @@
         32
       ],
       "semantic": "EditorPreset",
-      "sha256": "c7744d244f238cd7e28dbecef1a0e1586b869f03cba88332f2af656ad0b07119"
+      "sha256": "19a203517c4e52b8fa7e86a166a569abeeeb52b31461967e3ff6009002f576f4"
     },
     {
       "key": "Types.Font",
@@ -4840,7 +5024,9 @@
         32
       ],
       "semantic": "Font",
-      "sha256": "e5e7dd8a3bda6a7960b0949be3a1d9a820e09d446e5620e736070edbe1bbdd7e"
+      "sha256": "a9b6ed0247cdafa37bcc9ba822309c8c7994404d7f75706d1b0904e703195524",
+      "lightFile": "Light/Types/Font.png",
+      "lightSha256": "e626b5b02d5192a075c2e0d5096842e58ef5a9c3eb7af59c8bdd14c6b2e40fd6"
     },
     {
       "key": "Chrome.DropdownToggle",
@@ -4853,7 +5039,7 @@
         32
       ],
       "semantic": "IconDropdown",
-      "sha256": "5517950a78ecfe035f54492e5abf816b623534fc6864dec03584928467567998"
+      "sha256": "c52a2cf7ccea7803a0d00f70b5cdc74ea8f3313f20c4e8882832ae46680dd681"
     },
     {
       "key": "Types.Scroller",
@@ -4866,7 +5052,9 @@
         32
       ],
       "semantic": "Scroller",
-      "sha256": "82f22db77e30f99624d10e13d4929f5de976041d6c879848029f8ab246391b38"
+      "sha256": "ca0b522fa883954f214b2ea1a9d5a24d6a94b4ed20a492e5d442e244b6cea1e8",
+      "lightFile": "Light/Types/Scroller.png",
+      "lightSha256": "03d7ab01c7a3a726a54d703d02dbf3b9852b906dc1be3f1cfc9ca36abfb616e4"
     },
     {
       "key": "Chrome.PanelScene",
@@ -4879,7 +5067,7 @@
         32
       ],
       "semantic": "PanelScene",
-      "sha256": "d7d690e26eb036cf803d8eb6bf560331d9744fde4b74832ad0b028dd2181ef34"
+      "sha256": "35f1dd03639ee5d2cc59d7ad061a4c932fc736e0d8ac65fae67164527719606a"
     },
     {
       "key": "Chrome.PanelGame",
@@ -4892,7 +5080,7 @@
         32
       ],
       "semantic": "PanelGame",
-      "sha256": "064f07dcb96eb71f27eaa26e3ca3a5debe0b9f28158322ebddb36c8de5754ca1"
+      "sha256": "05a4a8c17681351840052fd1b421f2cb42adab9c574e99f1598bc33b1a7b00e8"
     },
     {
       "key": "Chrome.PanelHierarchy",
@@ -4905,7 +5093,7 @@
         32
       ],
       "semantic": "PanelHierarchy",
-      "sha256": "7200f72a6eefb25dfe4bdd3dfd0b6d7ee6def893eda24c961df0d86809b71ae1"
+      "sha256": "e374ffff71792081cb609ee44b44c55899d3d250c6b02452be8568cb751dc58c"
     },
     {
       "key": "Chrome.PanelInspector",
@@ -4918,7 +5106,7 @@
         32
       ],
       "semantic": "PanelInspector",
-      "sha256": "ef78745836dca4ee49f4371e9697ced03c2920480150bb9ea9c2baf41e02fe44"
+      "sha256": "3e231b235c7e1428fefc75f5bc29cd93395e13969421c3720b59c094e6780e79"
     },
     {
       "key": "Chrome.PanelProject",
@@ -4931,7 +5119,7 @@
         32
       ],
       "semantic": "PanelProject",
-      "sha256": "b2a0833a48d4a1409f92d8f78d8307e2270bcaaac635e526a82db9b447bd97d6"
+      "sha256": "38c87d9f07f9eda24a52925b258829371d407f46debe63ed2cb1eabd7fdd2d20"
     },
     {
       "key": "Chrome.PanelConsole",
@@ -4944,7 +5132,7 @@
         32
       ],
       "semantic": "PanelConsole",
-      "sha256": "675e986d8d02dcf8bd52727724d23a03e8db26f07890c099ca65294823e45255"
+      "sha256": "6a7d5e5f736b59aff73aa30746812e17907429dac35f80c43555e2200f98d62e"
     },
     {
       "key": "Chrome.PanelAnimation",
@@ -4957,7 +5145,7 @@
         32
       ],
       "semantic": "PanelAnimation",
-      "sha256": "fd1b973b49b2eb2d576ad216cc1a14072d823b6eefdb64bce764134adb4ae274"
+      "sha256": "57a13a6020466355b3f662dd565577f8ef9f92279604337df3f5148c8799f00e"
     },
     {
       "key": "Chrome.PanelAnimator",
@@ -4970,7 +5158,7 @@
         32
       ],
       "semantic": "PanelAnimator",
-      "sha256": "8b841f9155ef5d128526b16ac98d58f402b023ba56ee215eff620124a4dd1ffc"
+      "sha256": "5c64bd8d6b01978927dc14fe96efdae014e84a20ec9e949186aa6e25b611e23c"
     },
     {
       "key": "Chrome.PanelProfiler",
@@ -4983,7 +5171,7 @@
         32
       ],
       "semantic": "PanelProfiler",
-      "sha256": "4b77d022342a7454f3ae3cea79ffe0f7c30ccdb1d8e0bf0249dc168e2c9e7977"
+      "sha256": "cb9e79bd0ae0f3821faf0d18e7014f5116d7700cf02bf43a5aa21fb0567438b3"
     },
     {
       "key": "Types.Building",
@@ -4996,7 +5184,7 @@
         32
       ],
       "semantic": "Building",
-      "sha256": "a6c2bcd998b1e309a70db7db2b83cf6ce54fa92bae980d47353369b8e2645118"
+      "sha256": "4f599c8f93058f353a6849f737cdcd906e2bd6a7c7508613069c678253e277f8"
     },
     {
       "key": "Types.BuildProfile",
@@ -5009,7 +5197,7 @@
         32
       ],
       "semantic": "BuildProfile",
-      "sha256": "b52337b7ddf890f939d2d4cb16ec1cef05aa156e79f855cc6361096ae04290c3"
+      "sha256": "49ef3cc316b8df646df51e45e94c13c8107e659803566aa0da6c33cd26edcb6f"
     },
     {
       "key": "Chrome.SearchWindow",
@@ -5022,7 +5210,7 @@
         32
       ],
       "semantic": "SearchWindow",
-      "sha256": "b35c2851e78877b2ccc3d998d69b78d41294cd13e454b1cd9c46422a34e20344"
+      "sha256": "ed0305b365de81855ec64fdeda2545650e6182821421615d289f9bafb132eac4"
     },
     {
       "key": "Types.PlatformAndroid",
@@ -5035,7 +5223,7 @@
         32
       ],
       "semantic": "Platform.Android",
-      "sha256": "276bcbb5913fa3fc296af7d36c3bdcb5133d3333a54188fcecae3d40beffda55"
+      "sha256": "2df33873151c7381297d5d715ec426ef83429a0fa243357e4db8d97e7d0bdf9c"
     },
     {
       "key": "Types.PlatformiPhone",
@@ -5048,7 +5236,7 @@
         32
       ],
       "semantic": "Platform.iPhone",
-      "sha256": "57a9a20d9a11d187e1b383bbb8c948d3b2d757e6ef734673552755faa376c1b9"
+      "sha256": "7bc918e120e8ec3b14836e954ecaa66f2d85fb1a818dc9ab14996c8d746f6597"
     },
     {
       "key": "Types.PlatformStandalone",
@@ -5061,7 +5249,9 @@
         32
       ],
       "semantic": "Platform.Standalone",
-      "sha256": "5e9a6ad47d6ddbeb5ff88b4389f9e9cda5eece011cac657bb7d253ef08dace2c"
+      "sha256": "cd06f40c1481a96085352b7176242fe56e01378b4fbfd47af7436732294ade07",
+      "lightFile": "Light/Types/PlatformStandalone.png",
+      "lightSha256": "59b45ae7d6069ec22bf4ade6c75b1a1847e9cd2a98d6e554b8e977bfbbee5049"
     },
     {
       "key": "Types.PlatformWebGL",
@@ -5074,7 +5264,7 @@
         32
       ],
       "semantic": "Platform.WebGL",
-      "sha256": "9877898e9729149df87c7425a02e910f39b408ff4452c77f6b654fe7b87165e8"
+      "sha256": "23888afe3f29c4ff743adf5e22bd23b289b932a33a8ec50936e99cc27d9b6fc1"
     }
   ]
 }
