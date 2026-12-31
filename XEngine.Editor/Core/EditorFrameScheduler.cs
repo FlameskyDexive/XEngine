@@ -1,4 +1,5 @@
 using System;
+using XEngine.Vector;
 
 namespace XEngine.Editor.Core;
 
@@ -40,6 +41,7 @@ public sealed class EditorFrameScheduler
 
     private bool _focused = true;
     private bool _interactiveRequested;
+    private Int2? _routedPointer;
     private bool _repaintQueued;
     private double _animationUntil;
     private double _uiFollowUpUntil;
@@ -76,6 +78,17 @@ public sealed class EditorFrameScheduler
     /// </summary>
     public void SetInteractiveActive(bool active)
         => _interactiveRequested = active;
+
+    // An unrouted pointer has no position on this surface. Repaint once on exit to
+    // clear hover, then ignore motion until the pointer returns or a drag is captured.
+    internal void UpdatePointer(Int2? position, bool interacting)
+    {
+        bool changed = position != _routedPointer;
+        _routedPointer = position;
+        if (changed)
+            Invalidate(EditorSurfaceDirtyReason.Input);
+        SetInteractiveActive(interacting || (changed && position.HasValue));
+    }
 
     public void RegisterAnimation(double until)
     {
