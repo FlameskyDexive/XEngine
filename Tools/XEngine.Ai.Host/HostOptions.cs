@@ -250,7 +250,17 @@ internal static class HostCommandParser
     // cancellation, edition filtering and tools as their long forms.
     public static string[] ExpandShortcuts(string[] args)
     {
-        args = Array.ConvertAll(args, a => a == "--project-path" ? "--project" : a);
+        var normalized = new List<string>(args.Length);
+        foreach (string arg in args)
+        {
+            if (arg.StartsWith("--graphics=", StringComparison.Ordinal))
+            {
+                normalized.Add("--graphics");
+                normalized.Add(arg["--graphics=".Length..]);
+            }
+            else normalized.Add(arg == "--project-path" ? "--project" : arg);
+        }
+        args = normalized.ToArray();
         int index = CommandIndex(args);
         if (index < 0) return args;
         if (SceneCli.Expand(args, index) is { } sceneCommand) return sceneCommand;

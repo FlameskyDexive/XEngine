@@ -74,9 +74,12 @@ xengine close
 
 `xengine play` 运行当前场景，包含尚未保存的修改。进入 Play 前请先关闭 Prefab。`xengine stop` 会恢复运行前的场景和未保存状态，运行期间的改动不会写入场景文件。
 
-macOS 上可在编辑或 Play 时执行 `xengine screenshot`，截取显示器 1 的游戏相机画面。Play 时还会合成游戏 UI。命令返回 1920×1080 的 PNG 路径，文件保存在工程的 `.xengine/screenshots/`。首次截图时才创建图形设备，可能需要编译着色器。设备会复用到工程关闭，仅请求截图时渲染。
+在编辑或 Play 时执行 `xengine screenshot`，可截取显示器 1 的游戏相机画面。Play 时还会合成游戏 UI。命令返回 1920×1080 的 PNG 路径，文件保存在工程的 `.xengine/screenshots/`。首次截图时才创建图形设备，可能需要编译着色器。设备会复用到工程关闭，仅请求截图时渲染。
 
-macOS 默认使用 Metal。如需通过 MoltenVK 使用 Vulkan，执行 `xengine open --headless --graphics vulkan`。工程已打开时，先保存改动，再运行 `xengine restart --headless --graphics vulkan`。直接执行 `xengine restart` 会保留所选后端。`xengine status` 的 `captureBackend` 显示当前选择，截图后用 `xengine command runtime_state` 的 `graphicsDevice` 核对实际设备。
+- Windows 默认使用 Vulkan。执行 `xengine open --headless --graphics d3d11` 选择 Direct3D 11，也可用 `--graphics d3d12` 选择 Direct3D 12。
+- macOS 默认使用 Metal。执行 `xengine open --headless --graphics vulkan` 可通过 MoltenVK 使用 Vulkan。
+
+切换已打开工程的后端前，请先保存改动，再运行 `xengine restart --headless --graphics vulkan` 等命令。直接执行 `xengine restart` 会保留所选后端。`xengine status` 的 `captureBackend` 显示当前选择，截图后用 `xengine command runtime_state` 的 `graphicsDevice` 核对实际设备。若指定的后端不可用，截图会报错。
 
 ### 指定工程和编辑器
 

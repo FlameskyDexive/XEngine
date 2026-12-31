@@ -16,7 +16,7 @@ The examples use `xengine` and `xengine-cli` as shorthand. If the command isn't 
 | **Attach** | `xengine serve --editor-mode attach` | Connect to an existing editor without starting one |
 | **Offline Host** | `xengine-cli serve` | No engine needed: read/write `.scene`/`.meta`/log/code files directly |
 | **In-process server** | `XEngine.Editor --serve` | Drive a **running** editor: runtime state, logs, Play mode, live scene |
-| **Headless editor** | `xengine serve --headless --project ./MoonDemo` | Edit and play without a window. Capture frames with Metal or Vulkan on macOS |
+| **Headless editor** | `xengine serve --headless --project ./MoonDemo` | Edit, play and capture game frames without a window |
 
 Offline tools edit assets and scenes. A connected editor also provides runtime tools such as
 `runtime_state`, `runtime_logs`, `runtime_playmode` and `runtime_live_scene`.
@@ -48,9 +48,12 @@ Run `xengine editor refresh` after external asset changes. For script changes, u
 
 `xengine play` runs the current scene, including unsaved changes. Close any prefab first. `xengine stop` restores the pre-Play scene and its unsaved state. Changes made during Play are temporary.
 
-On macOS, `xengine screenshot` captures the active cameras on Display 1 at 1920×1080 in Edit or Play mode. Play captures include game UI. The command returns a PNG path under `.xengine/screenshots/` in the project. The first capture creates the graphics device and may compile shaders. The session reuses the device until close and renders only on request.
+`xengine screenshot` captures the active cameras on Display 1 at 1920×1080 in Edit or Play mode. Play captures include game UI. The command returns a PNG path under `.xengine/screenshots/` in the project. The first capture creates the graphics device and may compile shaders. The session reuses the device until close and renders only on request.
 
-Metal is the macOS default. To use Vulkan through MoltenVK, run `xengine open --headless --graphics vulkan`. For an open project, save changes and run `xengine restart --headless --graphics vulkan`. A plain `xengine restart` keeps the selected backend. Check `captureBackend` in `xengine status` and, after a capture, `graphicsDevice` in `xengine command runtime_state`.
+- Windows defaults to Vulkan. Run `xengine open --headless --graphics d3d11` for Direct3D 11 or use `--graphics d3d12` for Direct3D 12.
+- macOS defaults to Metal. Run `xengine open --headless --graphics vulkan` to use Vulkan through MoltenVK.
+
+To switch backends for an open project, save changes and run a command such as `xengine restart --headless --graphics vulkan`. A plain `xengine restart` keeps the selected backend. Check `captureBackend` in `xengine status` and, after a capture, `graphicsDevice` in `xengine command runtime_state`. Capture fails if the selected backend is unavailable.
 
 ## Editions
 

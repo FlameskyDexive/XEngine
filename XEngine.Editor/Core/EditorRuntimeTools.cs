@@ -601,7 +601,7 @@ public static partial class EditorRuntimeTools
     }
 
     [McpServerTool(Name = "runtime_screenshot", UseStructuredContent = true)]
-    [Description("Capture the game cameras and UI as a PNG. Uses a Game View panel or an on-demand offscreen frame in a headless Metal or Vulkan session. Returns the path and dimensions.")]
+    [Description("Capture the game cameras and UI as a PNG. Uses a Game View panel or an on-demand headless frame with Metal, Vulkan, Direct3D 11 or Direct3D 12. Returns the path and dimensions.")]
     public static async Task<ScreenshotResult> Screenshot(MainThreadDispatcher dispatcher)
     {
         if (Application.IsHeadless)

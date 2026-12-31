@@ -1057,7 +1057,9 @@ public static class Program
                 arg.Equals("--hub-info", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--project-command", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--hub-command", StringComparison.OrdinalIgnoreCase) ||
-                arg.Equals("--headless", StringComparison.OrdinalIgnoreCase) ||
+                // A persistent IPC session has no console output and must stay detached.
+                (arg.Equals("--headless", StringComparison.OrdinalIgnoreCase) &&
+                    !Array.Exists(args, static a => a.Equals("--ipc", StringComparison.OrdinalIgnoreCase))) ||
                 arg.Equals("--refresh-assets", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--materialize-prefabs", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--inspect-package", StringComparison.OrdinalIgnoreCase) ||

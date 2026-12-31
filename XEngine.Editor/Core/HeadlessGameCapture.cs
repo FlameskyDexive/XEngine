@@ -46,10 +46,10 @@ internal sealed class HeadlessGameCapture : IDisposable
 
         if (Graphics.IsHeadless)
         {
-            // Both backends provide a scratch target for Initialize(null). Do not fall back
-            // to a different device if the selected driver is unavailable.
-            if (Backend is not (GraphicsBackend.Metal or GraphicsBackend.Vulkan))
-                throw new NotSupportedException("Headless screenshots require Metal or Vulkan.");
+            // Require a scratch target for Initialize(null). Never substitute another driver.
+            if (Backend is not (GraphicsBackend.Metal or GraphicsBackend.Vulkan
+                or GraphicsBackend.Direct3D11 or GraphicsBackend.Direct3D12))
+                throw new NotSupportedException("Headless screenshots require Metal, Vulkan, Direct3D 11 or Direct3D 12.");
             GraphicsBackendSelection.Preferred = Backend;
             Graphics.Initialize(false);
         }
