@@ -135,6 +135,12 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
 
     public GraphicsBackend Backend => GraphicsBackend.WebGPU;
     public GraphicsDeviceCapabilities Capabilities => _capabilities;
+
+    // On this Android Vulkan adapter wgpu-native 29 completes the depth
+    // pass but the compacted color pass leaves only silhouettes. Keep
+    // GPU expansion and use the original draw ranges on this combination.
+    internal static bool AvoidGeometryCompaction(bool android, uint vendorId, uint deviceId) =>
+        android && vendorId == 0x5143u && deviceId == 0x44050A31u;
     public bool IsInitialized => _initialized;
     public bool IsDeviceLost => _deviceLoss.IsLost;
     internal nint NativeInstance => _instance;
@@ -677,6 +683,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         return new GraphicsDeviceCapabilities
         {
             LocalMemoryBytes = AdapterLocalMemory(vendorId, deviceId),
+            DisableVirtualGeometryCompaction = AvoidGeometryCompaction(OperatingSystem.IsAndroid(), vendorId, deviceId),
             MaxTextureSize = (int)Math.Min(int.MaxValue, limits.maxTextureDimension2D),
             MaxCubeMapTextureSize = (int)Math.Min(int.MaxValue, limits.maxTextureDimension2D),
             MaxArrayTextureLayers = (int)Math.Min(int.MaxValue, limits.maxTextureArrayLayers),

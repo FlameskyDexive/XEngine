@@ -99,7 +99,8 @@ public sealed partial class VirtualGeometryBatch
         Camera? camera = null, int width = 0, int height = 0)
     {
         if (Volatile.Read(ref s_visibilityOwners) == 0 || Graphics.MaxFramebufferColorAttachments < 3 ||
-            Graphics.BackendDevice?.Backend is not (GraphicsBackend.WebGPU or GraphicsBackend.Vulkan))
+            Graphics.BackendDevice?.Backend is not (GraphicsBackend.WebGPU or GraphicsBackend.Vulkan) ||
+            Graphics.BackendDevice.Capabilities.DisableVirtualGeometryCompaction)
             return null;
         VirtualGeometryBatch? owner = null;
         bool any = false;

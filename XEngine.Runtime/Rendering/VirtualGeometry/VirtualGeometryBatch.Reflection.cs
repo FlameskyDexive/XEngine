@@ -80,10 +80,12 @@ public sealed partial class VirtualGeometryBatch
         ArgumentNullException.ThrowIfNull(depthNormals);
         ArgumentException.ThrowIfNullOrWhiteSpace(passName);
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var backend = Graphics.BackendDevice?.Backend;
+        var device = Graphics.BackendDevice;
+        var backend = device?.Backend;
         if (!_storage.FilterReflections || !SectionFilteringEnabled || _textures != null ||
             _storage.FilterVisibleSections != SectionFilter.Disabled ||
             backend is not (GraphicsBackend.WebGPU or GraphicsBackend.Vulkan) ||
+            device!.Capabilities.DisableVirtualGeometryCompaction ||
             !view.Valid || !CanCompact || depthNormals.Width < 32 || depthNormals.Height < 32 ||
             depthNormals.SampleCount > 1 || depthNormals.InternalDepth == null || depthNormals.InternalTextures.Length == 0)
         {

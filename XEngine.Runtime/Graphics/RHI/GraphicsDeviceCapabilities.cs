@@ -61,6 +61,11 @@ public sealed class GraphicsDeviceCapabilities
     /// <summary>True when compute/ray-tracing shaders can write to <c>RWTexture2D</c> storage textures.</summary>
     public bool SupportsStorageTextures { get; init; }
 
+    /// <summary>Use the full GPU-expanded indices when same-frame compaction
+    /// is known to lose color draws on this adapter. Independent of compute
+    /// support and of ordinary indirect draws.</summary>
+    public bool DisableVirtualGeometryCompaction { get; init; }
+
     /// <summary>Ray-tracing hardware and compute capability snapshot for this device.</summary>
     public RayTracingCapabilities RayTracing { get; init; } = RayTracingCapabilities.Unsupported;
 

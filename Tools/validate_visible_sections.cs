@@ -20,6 +20,12 @@ static void Require(bool ok, string reason)
     if (!ok) throw new InvalidOperationException(reason);
 }
 
+Require(WebGPUGraphicsDevice.AvoidGeometryCompaction(true, 0x5143, 0x44050A31) &&
+    !WebGPUGraphicsDevice.AvoidGeometryCompaction(false, 0x5143, 0x44050A31) &&
+    !WebGPUGraphicsDevice.AvoidGeometryCompaction(true, 0x5143, 0x44050A32) &&
+    !WebGPUGraphicsDevice.AvoidGeometryCompaction(true, 0x10de, 0x44050A31),
+    "Virtual geometry adapter exception leaked to other devices");
+
 static byte[] Read(GraphicsBuffer buffer, int bytes) => Graphics.BackendDevice switch
 {
     VulkanGraphicsDevice vk => vk.ReadBuffer(vk.Buffers[buffer.Handle], 0, bytes),
