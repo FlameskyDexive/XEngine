@@ -63,11 +63,12 @@ try
         }
 
         long tested = 0;
-        void Verify(int n, int source = -1)
+        void Verify(int n, int source = -1, bool prepared = false)
         {
             var draw = (VirtualGeometryBatch.BatchDraw)draws[n];
-            using (var cmd = Graphics.GetCommandBuffer())
+            if (!prepared)
             {
+                using var cmd = Graphics.GetCommandBuffer();
                 draw.Batch.Expand(cmd);
                 Graphics.SubmitAndWait(cmd);
             }
@@ -81,6 +82,11 @@ try
         Publish(2);
         Verify(0);
         Publish(slots * 2 + 3);
+        // Material sorting may draw the last partition first. Its command
+        // must have populated every independent slot before any draw.
+        Verify(2);
+        if (budget >= 2) Verify(0, prepared: true);
+        if (budget == 3) Verify(1, prepared: true);
         foreach (int part in new[] { 0, 1, 2, 0, 2, 1, 1, 0 }) Verify(part);
         // Exercise repeated ownership changes within one command buffer.
         using (var cmd = Graphics.GetCommandBuffer())

@@ -173,6 +173,8 @@ public sealed partial class VirtualGeometryBatch : IDisposable
     private bool _hasNext;
     private long _resident;
     private bool _disposed;
+    private readonly VirtualGeometryBatch _root;
+    private bool _pendingExpansion;
     private bool _dirty;
     internal int PublishedSections { get; private set; }
     internal int PublishedClusters { get; private set; }
@@ -205,6 +207,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             throw new ArgumentException("Empty virtual geometry batch.");
         if (textures == null && !VirtualGeometryGpuCulling.IsSupported)
             throw new NotSupportedException("An indexed storage-buffer graphics backend is required.");
+        _root = parent?._root ?? this;
         _storage = storage;
         _textures = textures;
         // Texture-backed index updates are issued by the CPU. They need
@@ -446,6 +449,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             cut = next;
             part = part._next;
         }
+        _pendingExpansion = _textureExpansion == null && _remainingSlots > 0 && _hasNext;
     }
 
     private void PublishPart(Cut cut)
@@ -527,8 +531,30 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         return (x, ((uint)count + x - 1) / x);
     }
 
+    // A published view can span several independent index buffers. Prepare
+    // them in one compute phase before the first draw, even when material
+    // sorting starts with a later partition. Do not interrupt the graphics
+    // pass at every page boundary. Spill partitions still stream through
+    // their one shared buffer in actual draw order.
+    private bool NeedsExpansion => PublishedIndices != 0 && (_dirty || _slot.Contents != this);
+    private VirtualGeometryBatch? NextExclusive =>
+        _hasNext && _next is { _ownsSlot: true } next && (next._remainingSlots > 0 || !next._hasNext)
+        ? next : null;
+
+    private void PrepareExpansion(CommandBuffer cmd)
+    {
+        for (var part = this; part != null; part = part.NextExclusive)
+            if (part.NeedsExpansion) part.PrepareInput(cmd);
+        for (var part = this; part != null; part = part.NextExclusive)
+            if (part.NeedsExpansion) part.DispatchExpansion(cmd);
+        for (var part = this; part != null; part = part.NextExclusive)
+            if (part.NeedsExpansion) part.FinishExpansion(cmd);
+        _pendingExpansion = false;
+    }
+
     internal void Expand(CommandBuffer cmd)
     {
+        if (_root._pendingExpansion) _root.PrepareExpansion(cmd);
         if (PublishedIndices == 0 || (!_dirty && (_textureExpansion != null || _slot.Contents == this))) return;
         if (_textureExpansion != null)
         {
@@ -536,19 +562,35 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             _dirty = false;
             return;
         }
-        var grid = ExpansionGrid(PublishedWorkgroups);
+        PrepareInput(cmd);
+        DispatchExpansion(cmd);
+        FinishExpansion(cmd);
+    }
+
+    private void PrepareInput(CommandBuffer cmd)
+    {
         if (_dirty)
         {
+            var grid = ExpansionGrid(PublishedWorkgroups);
             _clusterTable[0] = new Cluster((uint)PublishedWorkgroups, grid.X, _storage.PackedIndices ? 1u : 0u, 0);
             cmd.UpdateBuffer<Section>(_sections!, _sectionTable.AsSpan(0, PublishedSections));
             cmd.UpdateBuffer<Cluster>(_clusters!, _clusterTable.AsSpan(0, PublishedWorkgroups + 1));
         }
         if (_slot.Contents != null) cmd.ResourceBarrier(GpuBarrierKind.VertexToCompute, _indices!);
+    }
+
+    private void DispatchExpansion(CommandBuffer cmd)
+    {
+        var grid = ExpansionGrid(PublishedWorkgroups);
         cmd.SetComputeShader(_expand!);
         cmd.SetBuffer("_PageIndices", _storage.Indices);
         cmd.SetBuffer("_ExpandedIndices", _indices!);
         cmd.SetBuffer("_PageClusters", _clusters!);
         cmd.DispatchCompute(grid.X, grid.Y, 1);
+    }
+
+    private void FinishExpansion(CommandBuffer cmd)
+    {
         cmd.ResourceBarrier(GpuBarrierKind.ComputeToVertex, _indices!);
         RenderStats.RecordVirtualGeometryPages(PublishedClusters, _dirty ? 16L * (PublishedSections + PublishedWorkgroups + 1) : 0L);
         _slot.Contents = this;
