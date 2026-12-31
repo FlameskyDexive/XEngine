@@ -93,20 +93,14 @@ public static class CrashHandler
     }
 
     /// <summary>
-    /// Decides whether the non-blocking floating BugReporterPanel should auto-open on startup
-    /// when unreported crashes are found. Suppressed in all automated / headless / MCP modes.
+    /// Decides whether the floating BugReporterPanel should auto-open on startup when unreported
+    /// crashes are found. Always returns <c>false</c>: pending crashes surface only through the
+    /// top-right red-dot system indicator and open on demand when the user clicks it.
     /// </summary>
     internal static bool ShouldAutoOpenCrashReporter(
         bool serve, bool buildMode, bool refreshAssets,
-        string? panelScreenshotType, string? noDialogEnv, bool userPreferenceAutoOpen = true)
-    {
-        if (!userPreferenceAutoOpen) return false;
-        if (serve || buildMode || refreshAssets || !string.IsNullOrEmpty(panelScreenshotType))
-            return false;
-        if (!string.IsNullOrEmpty(noDialogEnv))
-            return false;
-        return true;
-    }
+        string? panelScreenshotType, string? noDialogEnv, bool userPreferenceAutoOpen = false)
+        => false;
 
     public static void Install()
     {
@@ -198,6 +192,7 @@ public static class CrashHandler
                 _recentHistory.Insert(0, record);
                 _pendingCrashPrefill = CreatePrefillForRecord(record);
             }
+            EditorApplication.Instance?.InvalidateSurface(EditorSurfaceDirtyReason.ExplicitRepaint);
             EmitHubCrashEvent(record, project);
             return record;
         }
@@ -630,6 +625,8 @@ public static class CrashHandler
                 }
             }
         }
+
+        EditorApplication.Instance?.InvalidateSurface(EditorSurfaceDirtyReason.ExplicitRepaint);
     }
 
     /// <summary>Marks all currently pending crash records as Dismissed so badges/prompts clear.</summary>
@@ -688,14 +685,18 @@ public static class CrashHandler
 
     /// <summary>
     /// Refreshes pending/historical crashes after a project opens (including recovering any
-    /// abrupt/native exits via <see cref="CrashSessionSentinel"/>). Pending records remain
-    /// <see cref="CrashReportStatus.Pending"/> until the user sends or dismisses them.
+    /// abrupt/native exits via <see cref="CrashSessionSentinel"/>). Never auto-opens dialogs or
+    /// toasts on project open; pending records surface solely via the top-right red-dot indicator
+    /// and remain <see cref="CrashReportStatus.Pending"/> until the user inspects, sends, or
+    /// dismisses them.
     /// </summary>
     public static void PromptUnreportedCrashes()
+        => ReloadPendingCrashes(ActiveCrashDirectories(Project.Current));
+
+    internal static int ReloadPendingCrashes(string[] dirs)
     {
         try
         {
-            string[] dirs = ActiveCrashDirectories(Project.Current);
             CrashSessionSentinel.RecoverAbruptExits(dirs);
             for (int i = 0; i < dirs.Length; i++)
                 PruneOldCrashFiles(dirs[i], DefaultMaxRetainedCrashes);
@@ -715,43 +716,19 @@ public static class CrashHandler
                 _pendingCrashPrefill = pending.Count > 0 ? CreatePrefillForRecord(pending[0]) : null;
             }
 
-            if (pending.Count == 0) return;
+            EditorApplication.Instance?.InvalidateSurface(EditorSurfaceDirtyReason.ExplicitRepaint);
+
+            if (pending.Count == 0) return 0;
 
             CrashRecord latest = pending[0];
-            string fileName = Path.GetFileName(latest.TextPath);
             Debug.LogWarning(
-                $"[CrashRecovery] Detected {pending.Count} unreported crash(es). Latest: {latest.TextPath} ({latest.ShortSummary()})");
-
-            bool autoOpen = ShouldAutoOpenCrashReporter(
-                Program.Serve,
-                Program.BuildMode,
-                Program.RefreshAssetsMode,
-                Program.PanelScreenshotType,
-                Environment.GetEnvironmentVariable("XENGINE_NO_CRASH_DIALOG"),
-                Theming.EditorSettings.Instance.CrashAutoOpenReporter);
-
-            if (autoOpen)
-            {
-                // BugReporterPanel is a non-blocking floating DockPanel (never pushes a Modal
-                // backdrop), so interactive users immediately see the crash and can send, dismiss,
-                // or keep editing in parallel.
-                GUI.Popups.BugReporterDialog.Open(CreatePrefillForRecord(latest));
-            }
-            else if (!Program.Serve &&
-                     !Program.BuildMode &&
-                     !Program.RefreshAssetsMode &&
-                     string.IsNullOrEmpty(Program.PanelScreenshotType))
-            {
-                Toasts.Warning(
-                    Loc.Get("bugreport.crash.title"),
-                    Loc.Get("bugreport.crash.toast_click", new { file = fileName }),
-                    onClick: () => GUI.Popups.BugReporterDialog.Open(CreatePrefillForRecord(latest)),
-                    duration: 8f);
-            }
+                $"[CrashRecovery] Detected {pending.Count} unreported crash(es). Latest: {latest.TextPath} ({latest.ShortSummary()}). Click the top-right indicator to view.");
+            return pending.Count;
         }
         catch
         {
-            // Crash prompting is advisory; never block editor startup.
+            // Crash recovery is advisory; never block editor startup.
+            return 0;
         }
     }
 

@@ -156,8 +156,8 @@ public class EditorSettings
     public string BugReportCrashDsn { get; set; } = "";
     /// <summary>GitHub repository slug used for pre-filled bug/crash issue links.</summary>
     public string BugReportGitHubRepo { get; set; } = "FlameskyDexive/XEngine";
-    /// <summary>Auto-open the non-blocking BugReporterPanel on interactive startup when pending crashes exist.</summary>
-    public bool CrashAutoOpenReporter { get; set; } = true;
+    /// <summary>Legacy setting retained for JSON compatibility. Crash reports no longer auto-open on startup; they surface via the top-right red-dot indicator.</summary>
+    public bool CrashAutoOpenReporter { get; set; } = false;
     /// <summary>Redact local user home directory paths before exporting or uploading reports.</summary>
     public bool CrashRedactUserPaths { get; set; } = true;
     /// <summary>Include the trailing Editor.log snapshot in crash &amp; bug diagnostic bundles.</summary>

@@ -1222,30 +1222,8 @@ public partial class EditorApplication : Game
                 .OnClick(0, (_, _) => Origami.ContextMenu(
                     (float)paper.PointerPos.X, (float)paper.PointerPos.Y, BuildLayoutMenu));
 
-            // Pending Crash Report badge (persists until the user sends or dismisses pending crashes)
-            int pendingCrashes = Core.BugReport.CrashHandler.PendingCrashCount;
-            if (pendingCrashes > 0)
-            {
-                string badgeLabel = pendingCrashes == 1
-                    ? Loc.Get("bugreport.badge.single")
-                    : Loc.Get("bugreport.badge.multi", new { count = pendingCrashes });
-                using (paper.Row("hdr_crash_badge").Width(UnitValue.Auto).Height(clH).Rounded(r)
-                    .Padding(7, 7, 0, 0).RowBetween(5)
-                    .BackgroundColor(System.Drawing.Color.FromArgb(46, 245, 158, 11))
-                    .BorderColor(EditorTheme.Amber400).BorderWidth(1)
-                    .Hovered.BackgroundColor(System.Drawing.Color.FromArgb(84, 245, 158, 11)).End()
-                    .Tooltip(Loc.Get("bugreport.badge.tooltip"))
-                    .OnClick(0, (_, _) => GUI.Popups.BugReporterDialog.Open())
-                    .Enter())
-                {
-                    paper.Box("hdr_crash_ico").Width(12).Height(clH).IsNotInteractable()
-                        .Text(EditorIcons.TriangleExclamation, font).TextColor(EditorTheme.Amber400).FontSize(11f)
-                        .Alignment(TextAlignment.MiddleCenter);
-                    paper.Box("hdr_crash_txt").Width(UnitValue.Auto).Height(clH).IsNotInteractable()
-                        .Text(badgeLabel, font).TextColor(EditorTheme.Amber400).FontSize(EditorTheme.FontSizeSmall)
-                        .Alignment(TextAlignment.MiddleLeft);
-                }
-            }
+            // Pending Crash Report red-dot system indicator (silent on project open; click to inspect)
+            DrawHeaderCrashBadge(paper, clH, r, font, Core.BugReport.CrashHandler.PendingCrashCount);
 
             // Help (?) quick button
             paper.Box("hdr_help").Width(24).Height(clH).Rounded(r)
@@ -1257,6 +1235,44 @@ public partial class EditorApplication : Game
                 .Tooltip("Help & Shortcuts")
                 .OnClick(0, (_, _) => Origami.ContextMenu(
                     (float)paper.PointerPos.X, (float)paper.PointerPos.Y, BuildHelpQuickMenu));
+        }
+    }
+
+    internal static void DrawHeaderCrashBadge(
+        Paper paper, float clH, float r, XEngine.Scribe.FontFile font, int pendingCrashes, Action? onClick = null)
+    {
+        if (pendingCrashes <= 0) return;
+
+        string countLabel = pendingCrashes == 1
+            ? Loc.Get("bugreport.badge.single")
+            : Loc.Get("bugreport.badge.multi", new { count = pendingCrashes });
+        string tooltip = $"{countLabel} — {Loc.Get("bugreport.badge.tooltip")}";
+
+        using (paper.Box("hdr_crash_badge").Width(24).Height(clH).Rounded(r)
+            .Hovered.BackgroundColor(EditorTheme.Hover).End()
+            .Tooltip(tooltip)
+            .OnClick(0, (_, _) =>
+            {
+                if (onClick != null) onClick();
+                else GUI.Popups.BugReporterDialog.Open();
+            })
+            .Enter())
+        {
+            paper.Box("hdr_crash_ico").Width(24).Height(clH).IsNotInteractable()
+                .Text(EditorIcons.Bell, font)
+                .TextColor(EditorTheme.Ink500)
+                .FontSize(12f).Alignment(TextAlignment.MiddleCenter);
+
+            // Crisp red notification dot at the top-right corner of the icon button.
+            paper.Box("hdr_crash_dot")
+                .PositionType(PositionType.SelfDirected)
+                .Position(14f, 3f)
+                .Size(7f, 7f)
+                .Rounded(3.5f)
+                .BackgroundColor(EditorTheme.Red500)
+                .BorderColor(EditorTheme.Toolbar)
+                .BorderWidth(1f)
+                .IsNotInteractable();
         }
     }
 

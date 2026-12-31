@@ -839,9 +839,6 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
 
         EditorGUI.SectionHeader(paper, "pref_diag_crash_hdr", Loc.Get("pref.crash_reporting_hdr"));
 
-        EditorGUI.SettingsToggle(paper, "pref_crash_auto_open", Loc.Get("pref.crash_auto_open"),
-            s.CrashAutoOpenReporter, v => { s.CrashAutoOpenReporter = v; s.Save(); });
-
         EditorGUI.SettingsToggle(paper, "pref_crash_redact", Loc.Get("pref.crash_redact_paths"),
             s.CrashRedactUserPaths, v => { s.CrashRedactUserPaths = v; s.Save(); });
 
