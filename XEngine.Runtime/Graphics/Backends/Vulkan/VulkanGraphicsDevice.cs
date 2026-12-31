@@ -1483,20 +1483,36 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
 
     // ─────────────────────── Resource helpers used by translator ───────────────────────
 
-    internal uint FindMemoryType(uint typeFilter, MemoryPropertyFlags properties)
+    internal uint FindMemoryType(uint typeFilter, MemoryPropertyFlags properties, MemoryPropertyFlags preferred = 0)
     {
         _vk.GetPhysicalDeviceMemoryProperties(_physicalDevice, out PhysicalDeviceMemoryProperties memProps);
+        return SelectMemoryType(ref memProps, typeFilter, properties, preferred);
+    }
+
+    internal static uint SelectMemoryType(ref PhysicalDeviceMemoryProperties memProps, uint typeFilter,
+        MemoryPropertyFlags required, MemoryPropertyFlags preferred)
+    {
+        uint fallback = uint.MaxValue;
         for (uint i = 0; i < memProps.MemoryTypeCount; i++)
         {
-            if ((typeFilter & (1u << (int)i)) != 0 &&
-                (memProps.MemoryTypes[(int)i].PropertyFlags & properties) == properties)
-                return i;
+            if ((typeFilter & (1u << (int)i)) == 0) continue;
+            var flags = memProps.MemoryTypes[(int)i].PropertyFlags;
+            if ((flags & required) != required) continue;
+            if ((flags & preferred) == preferred) return i;
+            if (fallback == uint.MaxValue) fallback = i;
         }
+        if (fallback != uint.MaxValue) return fallback;
         throw new InvalidOperationException("Failed to find suitable Vulkan memory type.");
     }
 
+    // Write-combined staging is suited to uploads, but a CPU read of a large
+    // image can stall for hundreds of milliseconds. Prefer cached readback
+    // memory if available. Coherency is still required for both paths.
+    private static MemoryPropertyFlags ReadbackPreference =>
+        OperatingSystem.IsWindows() || OperatingSystem.IsAndroid() ? MemoryPropertyFlags.HostCachedBit : 0;
+
     internal void CreateBuffer(ulong size, BufferUsageFlags usage, MemoryPropertyFlags memProps,
-        out Buffer buffer, out DeviceMemory memory)
+        out Buffer buffer, out DeviceMemory memory, MemoryPropertyFlags preferred = 0)
     {
         var info = new BufferCreateInfo
         {
@@ -1517,7 +1533,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
         {
             SType = StructureType.MemoryAllocateInfo,
             AllocationSize = reqs.Size,
-            MemoryTypeIndex = FindMemoryType(reqs.MemoryTypeBits, memProps),
+            MemoryTypeIndex = FindMemoryType(reqs.MemoryTypeBits, memProps, preferred),
             PNext = needsAddress ? &allocFlags : null,
         };
         AllocateDeviceMemory(in alloc, out memory, "vkAllocateMemory");
@@ -1856,7 +1872,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
             BufferUsageFlags.TransferDstBit,
             MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit,
             out Buffer readbackBuffer,
-            out DeviceMemory readbackMemory);
+            out DeviceMemory readbackMemory, ReadbackPreference);
         try
         {
             VkCommandBuffer commandBuffer = AllocateTransientCommandBuffer();
@@ -1957,7 +1973,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
             BufferUsageFlags.TransferDstBit,
             MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit,
             out Buffer readbackBuffer,
-            out DeviceMemory readbackMemory);
+            out DeviceMemory readbackMemory, ReadbackPreference);
         try
         {
             VkCommandBuffer commandBuffer = AllocateTransientCommandBuffer();

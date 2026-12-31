@@ -4,12 +4,32 @@
 #:property PublishAot=false
 
 // dotnet run --file Tools/validate_vulkan_readback.cs
+using MemoryFlags = Silk.NET.Vulkan.MemoryPropertyFlags;
 using XEngine.Runtime;
 using XEngine.Runtime.Backends.Vulkan;
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Resources;
 using XEngine.Runtime.RHI;
 using XEngine.Vector;
+
+const MemoryFlags required = MemoryFlags.HostVisibleBit | MemoryFlags.HostCoherentBit;
+const MemoryFlags preferred = MemoryFlags.HostCachedBit;
+var heap = new Silk.NET.Vulkan.PhysicalDeviceMemoryProperties { MemoryTypeCount = 4 };
+heap.MemoryTypes[0].PropertyFlags = preferred | MemoryFlags.HostVisibleBit; // not coherent
+heap.MemoryTypes[1].PropertyFlags = required;
+heap.MemoryTypes[2].PropertyFlags = required;
+heap.MemoryTypes[3].PropertyFlags = required | preferred;
+if (VulkanGraphicsDevice.SelectMemoryType(ref heap, 15, required, preferred) != 3 ||
+    VulkanGraphicsDevice.SelectMemoryType(ref heap, 15, required, 0) != 1 ||
+    VulkanGraphicsDevice.SelectMemoryType(ref heap, 7, required, preferred) != 1 ||
+    VulkanGraphicsDevice.SelectMemoryType(ref heap, 5, required, preferred) != 2)
+    throw new Exception("Vulkan memory preference, compatibility mask or first eligible fallback failed.");
+try
+{
+    VulkanGraphicsDevice.SelectMemoryType(ref heap, 1, required, preferred);
+    throw new Exception("Readback must never silently accept noncoherent memory.");
+}
+catch (InvalidOperationException) { }
 
 int validationErrors = 0;
 Debug.OnLog += (message, _, level) =>
@@ -32,6 +52,28 @@ else Graphics.Initialize(debug: true);
 try
 {
     var device = (VulkanGraphicsDevice)Graphics.BackendDevice!;
+    if (args.Contains("--measure"))
+    {
+        const int width = 3840, height = 2160;
+        using var source = new Texture2D(width, height, false, TextureImageFormat.Color4b);
+        byte[] expected = new byte[width * height * 4];
+        new Random(2026).NextBytes(expected);
+        source.SetData<byte>(expected);
+        byte[] result = new byte[expected.Length];
+        var times = new double[12];
+        for (int i = -2; i < times.Length; i++)
+        {
+            Array.Clear(result);
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            source.GetData<byte>(result);
+            double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            if (!result.AsSpan().SequenceEqual(expected))
+                throw new Exception($"4K Vulkan readback {i} changed texture data.");
+            if (i >= 0) times[i] = elapsed;
+        }
+        Array.Sort(times);
+        Console.WriteLine($"4K RGBA8 verified reads={times.Length}, median={(times[5] + times[6]) * 0.5:F3} ms, max={times[^1]:F3} ms.");
+    }
     using var target = new RenderTexture(8, 8, true, [TextureImageFormat.Color4b]);
     var image = target.MainTexture;
     byte[] pixels = new byte[8 * 8 * 4];
