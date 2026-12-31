@@ -20,7 +20,8 @@ internal sealed class TilePreview
     private readonly Dictionary<(int, int), int> _tiles = [];
     private readonly Float2[] _corners = new Float2[4];
     private TileArea _bounds;
-    private TileTool _tool;
+    private bool _erase, _floodErase;
+    private static readonly Color32 EraseTint = new(255, 102, 84, 90);
     private static readonly Color32 Tint = new(255, 255, 255, 188);
     private static readonly Color32 Red = new(255, 102, 84, 255);
     private static readonly Color32 Blue = new(105, 222, 255, 255);
@@ -31,23 +32,25 @@ internal sealed class TilePreview
     {
         _edits.Clear();
         _tiles.Clear();
-        _tool = gesture.Active ? gesture.Tool : TileTools.Effective;
-        _bounds = !gesture.Active && _tool is TileTool.Pick or TileTool.Box or TileTool.BoxErase or TileTool.Fill
-            ? new TileArea(x, y, 1, 1) : gesture.Area(x, y);
-        if (gesture.Active ? gesture.Erasing : _tool == TileTool.BoxErase || (_tool == TileTool.Box && Input.IsShiftPressed))
-            _tool = TileTool.Erase;
-        if (_tool is TileTool.Pick or TileTool.Pan || _bounds.Count > Budget) return;
-        if (_tool == TileTool.Fill)
+        var action = gesture.Active ? gesture.Action : TileTools.Effective;
+        _erase = action.Erasing;
+        _floodErase = _erase && action.IsFill;
+        _bounds = gesture.Active ? gesture.Area(x, y)
+            : action.Tool == TileTool.Pick || action.IsBox || action.IsFill
+                ? new TileArea(x, y, 1, 1) : action.StampAt(x, y);
+        if (action.Tool is TileTool.Pick or TileTool.Pan || _bounds.Count > Budget) return;
+        if (action.IsFill)
         {
-            if (TileTools.Width * TileTools.Height != 1 || !Flood(map, x, y)) return;
+            // Fill is applied once on press. Don't preview a second region while the button is held.
+            if (gesture.Active || !TileFill.Plan(map, x, y, _erase, Budget, _edits, _queue)) return;
         }
         else
         {
             for (int row = 0; row < _bounds.Height; row++)
                 for (int col = 0; col < _bounds.Width; col++)
                 {
-                    int value = _tool == TileTool.Erase ? 0 : TileTools.At(col, row);
-                    if (value != 0 || _tool == TileTool.Erase) _edits[(_bounds.X + col, _bounds.Y - row)] = value;
+                    int value = _erase ? 0 : TileTools.At(col, row);
+                    if (value != 0 || _erase) _edits[(_bounds.X + col, _bounds.Y - row)] = value;
                 }
         }
         foreach (var (cx, cy) in _edits.Keys)
@@ -61,29 +64,6 @@ internal sealed class TilePreview
                     int tile = map.GetTileIndex(key.Item1, key.Item2, _edits);
                     if (tile != map.GetTileIndex(key.Item1, key.Item2)) _tiles[key] = tile;
                 }
-        }
-    }
-
-    private bool Flood(TerrainTilemap map, int x, int y)
-    {
-        int source = map.GetCell(x, y);
-        if (source == TileTools.Value) return false;
-        _queue.Clear();
-        Visit(x, y);
-        for (int i = 0; i < _queue.Count; i++)
-        {
-            (int u, int v) = _queue[i];
-            Visit(u - 1, v);
-            Visit(u + 1, v);
-            Visit(u, v - 1);
-            Visit(u, v + 1);
-            if (_queue.Count > Budget) return false;
-        }
-        return true;
-
-        void Visit(int a, int b)
-        {
-            if (map.GetCell(a, b) == source && _edits.TryAdd((a, b), TileTools.Value)) _queue.Add((a, b));
         }
     }
 
@@ -113,16 +93,26 @@ internal sealed class TilePreview
             }
             canvas.ClearBrushTexture();
         }
+        if (_floodErase)
+        {
+            canvas.SetFillColor(EraseTint);
+            foreach (var (x, y) in _edits.Keys)
+            {
+                if (!Project(x, y, 1, 1)) continue;
+                Path(canvas);
+                canvas.Fill();
+            }
+        }
         if (Project(_bounds.X, _bounds.Y, _bounds.Width, _bounds.Height))
         {
             Path(canvas);
-            if (_tool == TileTool.Erase)
+            if (_erase && !_floodErase)
             {
-                canvas.SetFillColor(new Color32(255, 102, 84, 70));
+                canvas.SetFillColor(EraseTint);
                 canvas.Fill();
                 Path(canvas);
             }
-            canvas.SetStrokeColor(_tool == TileTool.Erase ? Red : Blue);
+            canvas.SetStrokeColor(_erase ? Red : Blue);
             canvas.SetStrokeWidth(2);
             canvas.Stroke();
         }
@@ -153,7 +143,10 @@ internal sealed class TilePreview
     {
         float x = ox + _bounds.X * zoom, y = oy - (_bounds.Y + 1) * zoom;
         float w = _bounds.Width * zoom, h = _bounds.Height * zoom;
-        var color = _tool == TileTool.Erase ? Red : Blue;
+        if (_floodErase)
+            foreach (var (cx, cy) in _edits.Keys)
+                canvas.RectFilled(ox + cx * zoom, oy - (cy + 1) * zoom, zoom, zoom, EraseTint);
+        var color = _erase ? Red : Blue;
         canvas.RectFilled(x, y, w, 2, color);
         canvas.RectFilled(x, y + h - 2, w, 2, color);
         canvas.RectFilled(x, y, 2, h, color);

@@ -116,7 +116,9 @@ public sealed partial class TerrainPainter
             }
             else
             {
-                string selection = TileTools.Width * TileTools.Height > 1 ? $"{TileTools.Width} × {TileTools.Height}"
+                string selection = TileTools.Tool == TileTool.Erase
+                    ? Ui($"橡皮 {TileTools.Eraser.Width} × {TileTools.Eraser.Height}", $"Erase {TileTools.Eraser.Width} × {TileTools.Eraser.Height}")
+                    : TileTools.Width * TileTools.Height > 1 ? $"{TileTools.Width} × {TileTools.Height}"
                     : TileTools.Value < 0 ? $"Tile {~TileTools.Value}" : $"ID {TileTools.Value}";
                 string status = _atlas ? $"{selection}   ·   {map.AtlasColumns} × {map.AtlasRows}"
                     : Ui($"{map.CellCount} 格   ·   拖入图集可更换", $"{map.CellCount} cells   ·   Drop to replace atlas");
@@ -197,7 +199,7 @@ public sealed partial class TerrainPainter
         var (x, y) = At(e.RelativePosition);
         if (_atlas ? x >= _map.AtlasColumns || y >= _map.AtlasRows : x >= _perRow || y * _perRow + x >= _map.Brushes.Count) return;
         Activate(_map);
-        if (_atlas) TileTools.Atlas(_map, x, y, x, y, fromPalette: true);
+        if (_atlas) TileTools.Atlas(_map, x, y, x, y);
         else TileTools.Terrain(_map.Brushes[y * _perRow + x]?.Id ?? 0);
     }
 
@@ -221,16 +223,17 @@ public sealed partial class TerrainPainter
         if (!_selecting || _map is not { IsDisposed: false }) return;
         PaletteDrag(e);
         Activate(_map);
-        TileTools.Atlas(_map, _from.x, _from.y, _to.x, _to.y, fromPalette: true);
+        TileTools.Atlas(_map, _from.x, _from.y, _to.x, _to.y);
     }
 
     private void DrawPalette(Canvas canvas, Rect r)
     {
         if (_map is not { IsDisposed: false } map || map.GetAtlas() is not { IsDisposed: false } texture) return;
-        int startX = _selecting ? Math.Min(_from.x, _to.x) : TileTools.Left;
-        int startY = _selecting ? Math.Min(_from.y, _to.y) : TileTools.Top;
-        int endX = _selecting ? Math.Max(_from.x, _to.x) : startX + TileTools.Width - 1;
-        int endY = _selecting ? Math.Max(_from.y, _to.y) : startY + TileTools.Height - 1;
+        var selection = TileTools.PaletteSelection;
+        int startX = _selecting ? Math.Min(_from.x, _to.x) : selection.X;
+        int startY = _selecting ? Math.Min(_from.y, _to.y) : selection.Y;
+        int endX = _selecting ? Math.Max(_from.x, _to.x) : startX + selection.Width - 1;
+        int endY = _selecting ? Math.Max(_from.y, _to.y) : startY + selection.Height - 1;
         var (left, top) = At(default);
         var (right, bottom) = At(r.Size);
         right = Math.Min(right, (_atlas ? map.AtlasColumns : _perRow) - 1);
@@ -243,7 +246,7 @@ public sealed partial class TerrainPainter
                 float x = r.Min.X + 6 + (col - _paletteScroll.X) * _stride;
                 float y = r.Min.Y + 4 + (row - _paletteScroll.Y) * _thumb;
                 bool selected = _atlas ? startX >= 0 && col >= startX && col <= endX && row >= startY && row <= endY
-                    : map.Brushes[i]?.Id == TileTools.Value && TileTools.Width * TileTools.Height == 1;
+                    : TileTools.Tool != TileTool.Erase && map.Brushes[i]?.Id == TileTools.Value && TileTools.Width * TileTools.Height == 1;
                 if (!_atlas)
                 {
                     canvas.RectFilled(x, y, _stride - 4, _thumb, selected ? new Color32(24, 91, 137, 255) : new Color32(54, 57, 63, 255));

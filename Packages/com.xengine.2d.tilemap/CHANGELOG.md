@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Paint and Erase now combine independently with Freehand, Box and Fill in both toolbars. Pick restores the previous combination and leaves the eraser size untouched.
+- Added connected erase with a red preview and a single undo step. A multi-tile brush can now fill a connected region with a repeating pattern.
 - Middle-drag to pan the Scene, Tile Painter board or palette without switching brushes. Panning cancels pending rectangles.
 - Added Box Erase, palette-sized erasers and Shift-drag erasing. Keep the target layer selected when a stroke ends or is cancelled.
 - Added Undo and Redo to Tile Painter with shared editor history, separate atlas edits, named strokes, and a macOS Shift+Cmd+Z shortcut over painting surfaces.

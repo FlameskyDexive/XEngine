@@ -94,6 +94,8 @@ public sealed class PainterChecks : MonoBehaviour
         Frame(-1, 31);
         Expect(map.CellCount == start, "D");
         Frame(4, -1, KeyCode.U);
+        Expect(TileTools.Tool == TileTool.Erase && TileTools.Mode == TileMode.Box, "D + U");
+        Frame(4, -1, KeyCode.B);
         Frame(4, -1, hold: true);
         Frame(2, 1, hold: true);
         Expect(map.CellCount == start, "early box write");
@@ -113,6 +115,7 @@ public sealed class PainterChecks : MonoBehaviour
             Expect(TileTools.Value == 2 && map.GetCell(3, 0) == 2, "temporary pick");
         }
 
+        Frame(0, 0, KeyCode.P);
         TileTools.Atlas(map, 1, 1, 0, 0);
         Frame(30, 3, hold: true);
         Frame(33, 3, hold: true);
@@ -135,14 +138,16 @@ public sealed class PainterChecks : MonoBehaviour
         Frame(31, 2, KeyCode.ShiftLeft);
         Expect(map.GetCell(30, 3) == 0 && map.GetCell(32, 3) != 0, "late Shift box erase");
         Frame(3, 0, KeyCode.D);
-        TileTools.Atlas(map, 0, 0, 1, 1, fromPalette: true);
+        Expect(TileTools.Mode == TileMode.Box, "switching to eraser lost box");
+        Frame(3, 0, KeyCode.P);
+        TileTools.Atlas(map, 0, 0, 1, 1);
         Expect(TileTools.Tool == TileTool.Erase, "palette switched off eraser");
         Frame(4, -1, KeyCode.ShiftLeft, true);
         Frame(3, 1, KeyCode.ShiftLeft, true);
         Expect(map.GetCell(4, -1) == 2, "premature erase");
         Expect(Frame(3, 1) && TileTools.Tool == TileTool.Erase && map.GetCell(4, -1) == 0 &&
             map.GetCell(3, 0) == 0 && map.GetCell(2, 1) == 2, "reverse eraser box");
-        TileTools.Choose(TileTool.BoxErase);
+        Frame(2, 1, KeyCode.U);
         using (var view = new EditorCamera())
         {
             foreach (bool mode2D in new[] { false, true })
@@ -161,7 +166,7 @@ public sealed class PainterChecks : MonoBehaviour
                 input.Delta = default;
                 Navigate();
                 Expect(!view.IsNavigating && Frame(2, -1) && map.GetCell(2, 1) == 2 &&
-                    TileTools.Tool == TileTool.BoxErase && TileTools.Enabled, "pan committed box or changed tool");
+                    TileTools.Tool == TileTool.Erase && TileTools.Mode == TileMode.Box && TileTools.Enabled, "pan committed box or changed tool");
             }
         }
         Frame(2, 1, hold: true);
@@ -172,13 +177,82 @@ public sealed class PainterChecks : MonoBehaviour
         Expect(Frame(2, -1) && map.GetCell(2, 1) == 2, "viewport re-entry leaked selection click");
         Frame(2, 1, hold: true);
         Expect(Frame(2, -1) && map.GetCell(2, 1) == 0 && map.GetCell(2, -1) == 0, "explicit box eraser");
-        Frame(32, 3, KeyCode.D);
+        Frame(32, 3, KeyCode.P);
         Frame(32, 3, hold: true);
         Expect(Frame(32, 3) && map.GetCell(33, 2) == 0, "eraser footprint");
+        // Both orders select the same combination. Picking is temporary, even on
+        // an empty cell or if the modifier is released before the mouse.
+        map.FillRect(90, 10, 92, 11, 2);
+        map.SetCell(93, 12, 2);
+        map.SetCell(93, 11, 1);
+        int beforePick = map.CellCount;
+        foreach (var op in new[] { KeyCode.B, KeyCode.D })
+        {
+            Frame(90, 10, op);
+            var tool = op == KeyCode.B ? TileTool.Paint : TileTool.Erase;
+            foreach (var shape in new[] { KeyCode.P, KeyCode.U, KeyCode.G })
+            {
+                Frame(90, 10, shape);
+                var mode = shape == KeyCode.P ? TileMode.Freehand : shape == KeyCode.U ? TileMode.Box : TileMode.Fill;
+                Frame(90, 10, KeyCode.I);
+                Frame(90, 10, hold: true);
+                Frame(91, 11);
+                Expect(TileTools.Tool == tool && TileTools.Mode == mode && TileTools.Width == 2 &&
+                    TileTools.Height == 2 && map.CellCount == beforePick, "rectangle pick changed combination");
+                Frame(90, 10, KeyCode.SuperLeft, true);
+                Frame(90, 10);
+                Expect(TileTools.Tool == tool && TileTools.Mode == mode && TileTools.Value == 2 &&
+                    TileTools.Width == 1 && map.GetCell(90, 10) == 2, "temporary pick changed combination");
+                Frame(95, 10, KeyCode.I);
+                Frame(95, 10, hold: true);
+                Frame(95, 10);
+                Expect(TileTools.Tool == tool && TileTools.Mode == mode && TileTools.Value == 2 &&
+                    map.CellCount == beforePick, "empty pick changed combination");
+            }
+        }
+        Expect(TileTools.Eraser.Width == 2 && TileTools.Eraser.Height == 2, "pick resized eraser");
+        Frame(90, 10, KeyCode.P);
+        TileTools.Atlas(map, 2, 0, 2, 0);
+        Expect(TileTools.Value == 2 && TileTools.Eraser.Width == 1, "resizing eraser changed brush");
+        Frame(90, 10, KeyCode.I);
+        Frame(90, 10, hold: true);
+        Frame(92, 11);
+        Expect(TileTools.Width == 3 && TileTools.Height == 2 && TileTools.Tool == TileTool.Erase,
+            "sample did not update the paint stamp");
+        preview.Prepare(map, gesture, 90, 10);
+        Expect(preview.TryTile(90, 10, out int erased) && erased == -1 &&
+            (!preview.TryTile(91, 10, out int adjacent) || adjacent != -1), "pick enlarged eraser preview");
+        Frame(90, 10, hold: true);
+        Frame(90, 10);
+        Expect(map.CellCount == beforePick - 1 && map.GetCell(91, 10) == 2, "pick enlarged eraser");
+        map.SetCell(90, 10, 2);
+        Frame(90, 10, KeyCode.G);
+        TileTools.Atlas(map, 0, 0, 1, 1);
+        preview.Prepare(map, gesture, 90, 10);
+        Expect(preview.TryTile(92, 11, out int cleared) && cleared == -1 &&
+            !preview.TryTile(93, 12, out _) && map.CellCount == beforePick, "flood erase preview");
+        Frame(90, 10, hold: true);
+        Frame(93, 11);
+        Expect(map.CellCount == beforePick - 6 && map.GetCell(93, 11) == 1 && map.GetCell(93, 12) == 2,
+            "erase fill crossed different or diagonal neighbour");
+        Frame(91, 10, hold: true);
+        Frame(91, 10);
+        Expect(map.CellCount == beforePick - 6, "erasing empty space");
+        Frame(90, 10, KeyCode.B);
+        Expect(TileTools.Width == 3 && TileTools.Height == 2 && TileTools.Value == 2, "erase lost sampled stamp");
+        TileTools.Atlas(map, 0, 0, 1, 1);
+        map.FillRect(90, 10, 92, 11, 1);
+        preview.Prepare(map, gesture, 91, 10);
+        Expect(preview.TryTile(90, 11, out int corner) && corner == 9, "pattern preview");
+        Frame(91, 10, hold: true);
+        Frame(91, 10);
+        Expect(TileTools.Mode == TileMode.Fill && map.GetCell(90, 11) == ~9 && map.GetCell(91, 10) == ~0,
+            "multi-tile fill after switching to paint");
+        Frame(90, 10, KeyCode.P);
         Frame(0, 0, KeyCode.Escape);
         Expect(!editor.SuppressesTransformGizmo && !Frame(2, 1, hold: true) && !Frame(2, 1), "Esc");
         editor.OnDeactivate();
-        CheckPanelPan(map);
+        CheckPanelPan(map, input);
 
         var settings = new SpriteImportSettings();
         Expect(TerrainPainter.Slice(128, 64, settings) == (4, 2), "default slice");
@@ -191,7 +265,7 @@ public sealed class PainterChecks : MonoBehaviour
         Expect(TerrainPainter.Slice(192, 432, settings) == (8, 18), "prefer imported 24 px slices over 16 px heuristic");
     }
 
-    private static void CheckPanelPan(TerrainTilemap map)
+    private static void CheckPanelPan(TerrainTilemap map, BrushInput input)
     {
         const int w = 740, h = 640;
         Selection.Select(map.GameObject);
@@ -245,6 +319,18 @@ public sealed class PainterChecks : MonoBehaviour
             Pointer(450, 410, PaperMouseBtn.Left, true);
             Pointer(450, 410, PaperMouseBtn.Left, false);
             Expect(map.GetCell(0, 0) == ~16 && map.CellCount == before + 1, "paint missed panned board cell");
+            TileTools.Choose(TileMode.Fill);
+            TileTools.Terrain(2);
+            TileTools.Choose(TileTool.Erase);
+            input.Key = KeyCode.SuperLeft;
+            Pointer(450, 410, PaperMouseBtn.Left, true);
+            input.Key = null;
+            Pointer(450, 410, PaperMouseBtn.Left, false);
+            Expect(TileTools.Tool == TileTool.Erase && TileTools.Mode == TileMode.Fill &&
+                TileTools.Value == ~16 && map.GetCell(0, 0) == ~16, "early Cmd release leaked into erase fill");
+            Pointer(450, 410, PaperMouseBtn.Left, true);
+            Pointer(450, 410, PaperMouseBtn.Left, false);
+            Expect(map.GetCell(0, 0) == 0 && map.CellCount == before, "panel did not resume eraser");
         }
         finally
         {

@@ -106,7 +106,7 @@ def check(root, graphics, output):
         assert result == "PASS", result
         if output:
             output.write_bytes(expected)
-        print("PASS", graphics, "256 masks, rules, closed fill, 2 layers, save/reopen, brush, undo/redo, Play/Stop, atlas, shortcuts, stamp, preview, slicing, 2D/3D pan")
+        print("PASS", graphics, "256 masks, rules, closed fill, 2 layers, save/reopen, brush, undo/redo, Play/Stop, atlas, shortcuts, stamp, preview, slicing, 2D/3D pan, six brush combinations, pick recovery, flood erase")
     finally:
         cli("close", "--if-dirty", "save")
 

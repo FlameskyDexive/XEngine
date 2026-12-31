@@ -22,8 +22,6 @@ public sealed class TerrainScenePainter : ISceneViewEditor
     private bool _visible;
     private Rect _viewport;
     private Float4x4 _mvp;
-    private static readonly string[] Icons =
-        [EditorIcons.Paintbrush, EditorIcons.VectorSquare, EditorIcons.EyeDropper, EditorIcons.Eraser, EditorIcons.SquareMinus, EditorIcons.FillDrip];
 
     /// <inheritdoc/>
     public bool SuppressesTransformGizmo => TileTools.Enabled && !Application.IsPlaying
@@ -54,15 +52,16 @@ public sealed class TerrainScenePainter : ISceneViewEditor
                 .Text(EditorIcons.ArrowsUpDownLeftRight, EditorTheme.FontIconSolid ?? font)
                 .Alignment(TextAlignment.MiddleCenter).TextColor(EditorTheme.Ink500).FontSize(13)
                 .Tooltip("Move (Esc)").OnClick(_ => { _gesture.Finish(); TileTools.Enabled = false; });
-        int count = !ready ? 0 : TileTools.Enabled ? Icons.Length : 1;
+        int count = !ready ? 0 : TileTools.Enabled ? TileTools.Buttons.Length : 1;
         for (int i = 0; i < count; i++)
         {
-            TileTool tool = (TileTool)i;
-            paper.Box(id + TileTools.Names[i]).Size(24, 24).Rounded(4)
-                .BackgroundColor(TileTools.Enabled && TileTools.Tool == tool ? EditorTheme.ToolbarActive : EditorTheme.Hover)
-                .Text(Icons[i], EditorTheme.FontIconSolid ?? font)
+            var button = TileTools.Buttons[i];
+            if (button.Tool == TileTool.Pan) continue; // SceneView owns camera navigation.
+            paper.Box(id + button.Name).Size(24, 24).Rounded(4)
+                .BackgroundColor(TileTools.Enabled && button.Selected ? EditorTheme.ToolbarActive : EditorTheme.Hover)
+                .Text(button.Icon, EditorTheme.FontIconSolid ?? font)
                 .Alignment(TextAlignment.MiddleCenter).TextColor(EditorTheme.Ink500).FontSize(13)
-                .Tooltip(TileTools.Hints[i]).OnClick(tool, static (t, _) => TileTools.Choose(t));
+                .Tooltip(button.Hint).OnClick(button, static (b, _) => b.Select());
         }
         paper.Box(id + "_palette").Size(24, 24).Rounded(4).BackgroundColor(EditorTheme.Hover)
             .Text(EditorIcons.Palette, EditorTheme.FontIconSolid ?? font)
