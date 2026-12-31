@@ -66,6 +66,134 @@ public partial class EditorModelImporter : AssetImporter
     private const int BaseVersion = 52;
     public override int Version => BaseVersion + MeshFeatureRegistry.AggregateVersion;
 
+    // ---- Strongly-typed importer properties for AssetPostprocessor & scripting ----
+
+    public bool IsReadable
+    {
+        get => GetBoolSetting(ReadWriteEnabledKey, false);
+        set => SetBoolSetting(ReadWriteEnabledKey, value);
+    }
+
+    public MeshCompressionLevel MeshCompression
+    {
+        get => (MeshCompressionLevel)Math.Clamp(GetIntSetting("meshCompression", 0), 0, 3);
+        set => SetIntSetting("meshCompression", (int)value);
+    }
+
+    public ModelImportIndexFormat IndexFormat
+    {
+        get => (ModelImportIndexFormat)Math.Clamp(GetIntSetting("indexFormat", 0), 0, 2);
+        set => SetIntSetting("indexFormat", (int)value);
+    }
+
+    public bool GenerateColliders
+    {
+        get => GetBoolSetting("addColliders", false);
+        set => SetBoolSetting("addColliders", value);
+    }
+
+    public bool PreBakeConvexCollisionMesh
+    {
+        get => GetBoolSetting(PreBakeConvexCollisionKey, false);
+        set => SetBoolSetting(PreBakeConvexCollisionKey, value);
+    }
+
+    public bool PreBakeTriangleCollisionMesh
+    {
+        get => GetBoolSetting(PreBakeTriangleCollisionKey, false);
+        set => SetBoolSetting(PreBakeTriangleCollisionKey, value);
+    }
+
+    public bool ImportCameras
+    {
+        get => GetBoolSetting("importCameras", true);
+        set => SetBoolSetting("importCameras", value);
+    }
+
+    public bool ImportLights
+    {
+        get => GetBoolSetting("importLights", true);
+        set => SetBoolSetting("importLights", value);
+    }
+
+    public bool ImportVisibility
+    {
+        get => GetBoolSetting("importVisibility", true);
+        set => SetBoolSetting("importVisibility", value);
+    }
+
+    public bool ImportBlendShapes
+    {
+        get => GetBoolSetting("importBlendShapes", true);
+        set => SetBoolSetting("importBlendShapes", value);
+    }
+
+    public bool ImportAnimation
+    {
+        get => GetBoolSetting("importAnimation", true);
+        set => SetBoolSetting("importAnimation", value);
+    }
+
+    public bool PreserveHierarchy
+    {
+        get => GetBoolSetting("preserveHierarchy", false);
+        set => SetBoolSetting("preserveHierarchy", value);
+    }
+
+    public bool SortHierarchyByName
+    {
+        get => GetBoolSetting("sortHierarchyByName", true);
+        set => SetBoolSetting("sortHierarchyByName", value);
+    }
+
+    public float GlobalScale
+    {
+        get => GetFloatSetting("unitScale", 1.0f);
+        set => SetFloatSetting("unitScale", value);
+    }
+
+    public bool ConvertFileUnits
+    {
+        get => GetBoolSetting("convertFileUnits", true);
+        set => SetBoolSetting("convertFileUnits", value);
+    }
+
+    public bool GenerateLightmapUVs
+    {
+        get => GetBoolSetting("generateLightmapUVs", false);
+        set => SetBoolSetting("generateLightmapUVs", value);
+    }
+
+    public ModelNormalImportMode NormalImportMode
+    {
+        get => (ModelNormalImportMode)Math.Clamp(GetIntSetting("normalImportMode", 0), 0, 2);
+        set => SetIntSetting("normalImportMode", (int)value);
+    }
+
+    public ModelTangentImportMode TangentImportMode
+    {
+        get => (ModelTangentImportMode)GetIntSetting("tangentImportMode", (int)ModelTangentImportMode.CalculateMikk);
+        set => SetIntSetting("tangentImportMode", (int)value);
+    }
+
+    public int AnimationType
+    {
+        get => GetIntSetting("animationType", 0);
+        set => SetIntSetting("animationType", value);
+    }
+
+    public bool WeldVertices
+    {
+        get => GetBoolSetting("weldVertices", true);
+        set => SetBoolSetting("weldVertices", value);
+    }
+
+    public bool FlipUVs
+    {
+        get => GetBoolSetting("flipUVs", true);
+        set => SetBoolSetting("flipUVs", value);
+    }
+
     public override bool Import(ImportContext ctx)
     {
         try
@@ -312,6 +440,12 @@ public partial class EditorModelImporter : AssetImporter
             // engine-owned backing data for uploads, previews, and device recreation.
             for (int i = 0; i < data.Meshes.Count; i++)
                 data.Meshes[i].SetReadWriteEnabled(readWriteEnabled);
+
+            // 2c. User AssetPostprocessor model hooks (OnAssignMaterialModel, OnPostprocessMaterial,
+            //     OnPostprocessAnimation, OnPostprocessMeshHierarchy, OnPostprocessModel).
+            //     Runs BEFORE RootGO is serialized into PrefabAsset.GameObjectData so mutations
+            //     (components, materials, hierarchy edits, clip tweaks) are baked into the cache.
+            AssetPostprocessorPipeline.RunModelImportPostprocess(this, ctx, data);
 
             // 3. Serialize GO hierarchy sub-assets have correct IDs, AssetRefs serialize as GUIDs.
             //    Tracked (matching SceneImporter/PrefabImporter) so the prefab's own dependency list

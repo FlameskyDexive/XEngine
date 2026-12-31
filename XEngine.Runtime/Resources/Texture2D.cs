@@ -138,6 +138,88 @@ public sealed class Texture2D : Texture, ISerializable
     public bool EnableRandomWrite => Handle.EnableRandomWrite;
 
     /// <summary>
+    /// Reads CPU-accessible raw pixel bytes into <paramref name="destination"/>. Prefers cached
+    /// import-time pixels when available (works even in headless environments without a GPU device),
+    /// otherwise falls back to GPU readback.
+    /// </summary>
+    public bool TryGetRawPixels(Span<byte> destination)
+    {
+        EnsureNotDisposed();
+        int expected = GetSize();
+        if (destination.Length < expected)
+            return false;
+
+        if (_importedPixels is { Length: > 0 } imported && imported.Length == expected)
+        {
+            imported.AsSpan().CopyTo(destination);
+            return true;
+        }
+
+        if (Graphics.IsHeadless)
+            return false;
+
+        unsafe
+        {
+            fixed (byte* ptr = destination)
+                GetDataPtr(ptr);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Returns a copy of the texture's raw pixel bytes (prefers import-time pixels when present).
+    /// </summary>
+    public byte[] GetRawPixelDataCopy()
+    {
+        EnsureNotDisposed();
+        int expected = GetSize();
+        byte[] copy = new byte[expected];
+        if (!TryGetRawPixels(copy))
+            return Array.Empty<byte>();
+        return copy;
+    }
+
+    private unsafe void SyncImportedPixelsOnWrite(void* ptr, int rectX, int rectY, uint rectWidth, uint rectHeight)
+    {
+        if (_importedPixels == null)
+            return;
+
+        int expected = GetSize();
+        if (_importedPixels.Length != expected || expected == 0 || Width == 0 || Height == 0)
+        {
+            _importedPixels = null;
+            return;
+        }
+
+        int bpp = expected / checked((int)(Width * Height));
+        if (bpp <= 0 || checked((long)bpp * Width * Height) != expected)
+        {
+            _importedPixels = null;
+            return;
+        }
+
+        int rowBytes = checked((int)rectWidth * bpp);
+        int stride = checked((int)Width * bpp);
+        byte* src = (byte*)ptr;
+        fixed (byte* dstBase = _importedPixels)
+        {
+            if (rectX == 0 && rectY == 0 && rectWidth == Width && rectHeight == Height)
+            {
+                Buffer.MemoryCopy(src, dstBase, expected, expected);
+            }
+            else
+            {
+                for (uint y = 0; y < rectHeight; y++)
+                {
+                    byte* dstRow = dstBase + ((rectY + (int)y) * stride) + (rectX * bpp);
+                    byte* srcRow = src + (y * rowBytes);
+                    Buffer.MemoryCopy(srcRow, dstRow, rowBytes, rowBytes);
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Sets the data of an area of the <see cref="Texture2D"/>.
     /// </summary>
     /// <param name="ptr">The pointer from which the pixel data will be read.</param>
@@ -150,7 +232,9 @@ public sealed class Texture2D : Texture, ISerializable
         EnsureNotDisposed();
         ValidateRectOperation(rectX, rectY, rectWidth, rectHeight);
 
-        Graphics.TexSubImage2D(Handle, 0, rectX, rectY, rectWidth, rectHeight, ptr);
+        SyncImportedPixelsOnWrite(ptr, rectX, rectY, rectWidth, rectHeight);
+        if (!Graphics.IsHeadless)
+            Graphics.TexSubImage2D(Handle, 0, rectX, rectY, rectWidth, rectHeight, ptr);
     }
 
     /// <summary>
@@ -170,7 +254,11 @@ public sealed class Texture2D : Texture, ISerializable
             throw new ArgumentException("Not enough pixel data", nameof(data));
 
         fixed (void* ptr = data.Span)
-            Graphics.TexSubImage2D(Handle, 0, rectX, rectY, rectWidth, rectHeight, ptr);
+        {
+            SyncImportedPixelsOnWrite(ptr, rectX, rectY, rectWidth, rectHeight);
+            if (!Graphics.IsHeadless)
+                Graphics.TexSubImage2D(Handle, 0, rectX, rectY, rectWidth, rectHeight, ptr);
+        }
     }
 
     /// <summary>
@@ -450,6 +538,9 @@ public sealed class Texture2D : Texture, ISerializable
                 throw new InvalidDataException($"Texture expected {expected} bytes, payload has {memory.Length}.");
             memory = memory[..expected]; // Some old single-channel caches have trailing padding.
         }
+
+        if (!compressed && Graphics.IsHeadless)
+            _importedPixels = memory.ToArray();
 
         try
         {

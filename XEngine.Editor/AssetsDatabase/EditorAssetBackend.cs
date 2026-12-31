@@ -2512,6 +2512,8 @@ public partial class EditorAssetBackend : AssetBackendBase
         echo["importerVersion"] = new EchoObject(meta.ImporterVersion);
         if (meta.Settings != null)
             echo["settings"] = CanonicalizeEcho(meta.Settings);
+        if (!string.IsNullOrEmpty(meta.UserData))
+            echo["userData"] = new EchoObject(meta.UserData);
 
         byte[] bytes = Encoding.UTF8.GetBytes(echo.WriteToString());
         ulong hash = 14695981039346656037UL;

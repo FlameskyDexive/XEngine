@@ -105,9 +105,12 @@ public partial class EditorAssetBackend
         }
 
         // Classification must instantiate the importer — Activator on the main thread keeps the
-        // registry dictionaries comfortably single-threaded.
+        // registry dictionaries comfortably single-threaded. When any user AssetPostprocessor hooks
+        // this importer type, force main-thread execution so user scripts never run on the worker thread.
         var resolved = EditorRegistries.CreateImporterByName(entry.ImporterType) ?? new DefaultImporter();
-        if (resolved.RequiresMainThread || !_importsInFlight.Add(entry.Guid))
+        bool requiresMainThread = resolved.RequiresMainThread
+            || AssetPostprocessorPipeline.HasAssetHooksForImporter(resolved.GetType());
+        if (requiresMainThread || !_importsInFlight.Add(entry.Guid))
         {
             // Inline import must carry the same dependent re-import the queued path gets in
             // ApplyCompletedImports (e.g. an .hlsl change must recompile dependent shaders) —
@@ -307,6 +310,7 @@ public partial class EditorAssetBackend
             Runtime.Debug.Log($"[AssetDatabase] Importing '{entry.Path}' via {importer.GetType().Name}");
 
             EchoObject? settings = null;
+            string userData = "";
             string metaPath = MetaFile.GetMetaPath(absolutePath);
             if (File.Exists(metaPath))
             {
@@ -317,6 +321,7 @@ public partial class EditorAssetBackend
                         || (readMeta.Settings != null && readMeta.Settings.TagType != EchoType.Compound)))
                         throw new InvalidDataException("Model meta has a mismatched GUID or invalid settings.");
                     settings = readMeta.Settings;
+                    userData = readMeta.UserData;
                     result.MetaFingerprint = ComputeMetaFingerprint(readMeta);
                 }
                 catch (Exception ex)
@@ -343,7 +348,9 @@ public partial class EditorAssetBackend
                 }
             }
 
+            importer.BindImportState(entry.Guid, entry.Path, settings, userData);
             var ctx = context = new ImportContext(entry.Guid, absolutePath, settings);
+            AssetPostprocessorPipeline.RunPreprocess(importer, ctx);
             // Capture the source stamp before notifying the compiler. If the
             // source changes during import the next scan must still see it.
             long sourceTicks = TracksOnlySource(importer) ? File.GetLastWriteTimeUtc(absolutePath).Ticks : 0;
@@ -362,6 +369,8 @@ public partial class EditorAssetBackend
                     result.Error = ctx.Error ?? $"{importer.GetType().Name} reported an import failure.";
                 return result;
             }
+
+            AssetPostprocessorPipeline.RunPostprocess(importer, ctx);
 
             ctx.MainAsset.AssetPath = entry.Path;
             if (string.IsNullOrEmpty(ctx.MainAsset.Name))
