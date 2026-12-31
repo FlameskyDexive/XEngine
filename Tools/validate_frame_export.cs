@@ -79,7 +79,35 @@ try
         CheckPng(PngEncoder.Encode(input, width, height), width, height, input, true);
         Check(CaptureColorSpace.PixelDigest(input) == expected, "Input was modified or digest changed");
     }
-    Console.WriteLine("PASS capture round trips, PNG filters, transparent pixels, CRCs, buffer reuse and RGBA digest.");
+    using var output = new MemoryStream();
+    var options = new XEngine.Runtime.CaptureOptions
+    {
+        Width = 3, Height = 7, OutputDirectory = directory.FullName, RawFrameStream = output
+    };
+    MemoryStream? compression = null;
+    byte[] first = new byte[options.Width * options.Height * 4];
+    random.NextBytes(first);
+    byte[] second = (byte[])first.Clone();
+    Array.Reverse(second);
+    options.WriteFrame(0, first, ref compression);
+    options.WriteFrame(1, second, ref compression);
+    Check(compression == null && !File.Exists(Path.Join(directory.FullName, "frame-000000.png")),
+        "Streaming created a PNG or allocated compression state");
+    var bytes = output.ToArray().AsSpan();
+    Check(output.CanWrite && bytes[..first.Length].SequenceEqual(first) && bytes[first.Length..].SequenceEqual(second),
+        "Invalid raw frames");
+    try
+    {
+        options.WriteFrame(2, first[..^1], ref compression);
+        throw new InvalidDataException("Partial streamed frame accepted");
+    }
+    catch (ArgumentException) { }
+    Check(output.Length == first.Length * 2, "Partial frame reached output");
+    options.RawFrameStream = null;
+    options.WriteFrame(0, first, ref compression);
+    compression?.Dispose();
+    CheckPng(File.ReadAllBytes(Path.Join(directory.FullName, "frame-000000.png")), 3, 7, first, false);
+    Console.WriteLine("PASS PNG round trips, CRCs, buffer reuse, ordered RGBA streaming and partial-frame rejection.");
 }
 finally
 {

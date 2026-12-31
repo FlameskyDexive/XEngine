@@ -678,6 +678,7 @@ public class DesktopBuildPipeline : BuildPipeline
             {
                 var __opts = new XEngine.Runtime.HeadlessRunOptions();
                 string __captureDir = null;
+                string __capturePipe = null;
                 int __captureFrames = 0;
                 int __captureWarmup = 0;
                 int __captureFps = 30;
@@ -694,6 +695,7 @@ public class DesktopBuildPipeline : BuildPipeline
                     else if (__args[__i] == "--telemetry") __opts.TelemetryPath = __args[__i + 1];
                     else if (__args[__i] == "--stop-on-error") __opts.StopOnError = true;
                     else if (__args[__i] == "--capture-dir") __captureDir = __args[__i + 1];
+                    else if (__args[__i] == "--capture-pipe-handle") __capturePipe = __args[__i + 1];
                     else if (__args[__i] == "--capture-warmup" && int.TryParse(__args[__i + 1], out var __pre)) __captureWarmup = __pre;
                     else if (__args[__i] == "--capture-frames" && int.TryParse(__args[__i + 1], out var __cf)) __captureFrames = __cf;
                     else if (__args[__i] == "--capture-fps" && int.TryParse(__args[__i + 1], out var __cfps)) __captureFps = __cfps;
@@ -702,9 +704,12 @@ public class DesktopBuildPipeline : BuildPipeline
                 }
                 if (!string.IsNullOrWhiteSpace(__captureDir))
                 {
+                    using var __rawOutput = __capturePipe == null ? null :
+                        new System.IO.Pipes.AnonymousPipeClientStream(System.IO.Pipes.PipeDirection.Out, __capturePipe);
                     __game.RunCapture(new XEngine.Runtime.CaptureOptions
                     {
                         OutputDirectory = __captureDir,
+                        RawFrameStream = __rawOutput,
                         Frames = __captureFrames > 0 ? __captureFrames : 90,
                         WarmupFrames = __captureWarmup,
                         Fps = __captureFps,

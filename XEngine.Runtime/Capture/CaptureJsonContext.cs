@@ -15,6 +15,7 @@ internal sealed record CaptureManifest(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int WarmupFrames,
     int CapturedFrames,
     IReadOnlyList<string> FrameHashes,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RawRgbaStream,
     string? InputScript,
     string? InputScriptHash,
     int? Seed,

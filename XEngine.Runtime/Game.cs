@@ -162,6 +162,8 @@ public abstract class Game
         if (options.Width <= 0 || options.Height <= 0 || options.Frames <= 0 || options.WarmupFrames < 0 ||
             options.Fps <= 0 || (long)options.Width * options.Height > Array.MaxLength / 4)
             throw new ArgumentOutOfRangeException(nameof(options), "Invalid dimensions or duration.");
+        if (options.RawFrameStream is { CanWrite: false })
+            throw new ArgumentException("The capture stream must be writable.", nameof(options));
         _platformOwnsCaptureLoop = platformOwnsLoop;
         _captureOptions = options;
         _captureFrameIndex = 0;
@@ -497,10 +499,7 @@ public abstract class Game
             Texture2D.FlipRows(pixels, options.Width, options.Height);
         CaptureColorSpace.PrepareCapturedRgbInPlace(pixels, _captureTarget.MainTexture.Srgb ||
             TextureSamplingMetadata.IsHardwareSrgb(_captureTarget.MainTexture.ImageFormat));
-        string directory = Path.GetFullPath(options.OutputDirectory);
-        Directory.CreateDirectory(directory);
-        string path = Path.Combine(directory, $"frame-{_captureFrameIndex:000000}.png");
-        PngEncoder.Write(path, pixels, options.Width, options.Height, _captureCompression ??= new MemoryStream());
+        options.WriteFrame(_captureFrameIndex, pixels, ref _captureCompression);
         _captureFrameHashes.Add(CaptureColorSpace.PixelDigest(pixels));
         _captureFrameIndex++;
         if (_captureFrameIndex >= options.Frames)
@@ -529,6 +528,7 @@ public abstract class Game
     {
         CaptureOptions? options = _captureOptions;
         if (options is null) return;
+        options.RawFrameStream?.Flush();
         Directory.CreateDirectory(options.OutputDirectory);
         string manifestPath = Path.Combine(options.OutputDirectory, "capture.json");
         var manifest = new CaptureManifest(
@@ -539,6 +539,7 @@ public abstract class Game
             WarmupFrames: options.WarmupFrames,
             CapturedFrames: _captureFrameIndex,
             FrameHashes: _captureFrameHashes,
+            RawRgbaStream: options.RawFrameStream != null,
             InputScript: options.InputScriptPath,
             InputScriptHash: TryHashFile(options.InputScriptPath),
             Seed: options.Seed,
@@ -1124,6 +1125,27 @@ public sealed class CaptureOptions
     /// frame indices include this lead-in. Frames counts only the saved images.</summary>
     public int WarmupFrames;
     public string OutputDirectory = "capture";
+    /// <summary>
+    /// Optional caller-owned stream for tightly packed, top-down RGBA8 frames in
+    /// display order, without headers or warmup frames. Replaces PNG files only.
+    /// Writes apply backpressure and finish before the next simulation step.
+    /// The caller keeps the stream open through capture and disposes it after.
+    /// </summary>
+    public Stream? RawFrameStream;
+    internal void WriteFrame(int index, byte[] pixels, ref MemoryStream? compression)
+    {
+        if (pixels.Length != checked(Width * Height * 4))
+            throw new ArgumentException("Expected one complete RGBA8 frame.", nameof(pixels));
+        if (RawFrameStream is { } output)
+        {
+            output.Write(pixels, 0, pixels.Length);
+            return;
+        }
+        string directory = Path.GetFullPath(OutputDirectory);
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, $"frame-{index:000000}.png");
+        PngEncoder.Write(path, pixels, Width, Height, compression ??= new MemoryStream());
+    }
     public float FixedDeltaSeconds = 1f / 30f;
     public string? InputScriptPath;
     public int? Seed;
