@@ -40,25 +40,25 @@ internal static class EditorPreviewIcons
     private const string LampBase = "M6.3 12.8 H9.7 M6.9 14.2 H9.1";
     private const string LampRays = "M8 0.8 V1.8 M2.4 2.4 L3.2 3.2 M13.6 2.4 L12.8 3.2";
 
-    private static readonly EditorChromeIcon Sphere = ChromeGlyph.Duotone(ChromeHue.Purple, (SphereBody, ChromeSlot.Body), (SphereFace, ChromeSlot.Face));
-    private static readonly EditorChromeIcon Cube = ChromeGlyph.Duotone(ChromeHue.Purple, (CubeTop, ChromeSlot.Face), (CubeLeft, ChromeSlot.Body), (CubeRight, ChromeSlot.Body));
-    private static readonly EditorChromeIcon Cylinder = ChromeGlyph.Duotone(ChromeHue.Purple, (CylinderBody, ChromeSlot.Body), (CylinderTop, ChromeSlot.Face));
+    private static readonly EditorChromeIcon Sphere = ChromeGlyph.Duotone(ChromeHue.Purple, (SphereBody, ChromeSlot.Body), (SphereFace, ChromeSlot.Face)).WithArtwork("Chrome.PreviewSphere");
+    private static readonly EditorChromeIcon Cube = ChromeGlyph.Duotone(ChromeHue.Purple, (CubeTop, ChromeSlot.Face), (CubeLeft, ChromeSlot.Body), (CubeRight, ChromeSlot.Body)).WithArtwork("Chrome.PreviewCube");
+    private static readonly EditorChromeIcon Cylinder = ChromeGlyph.Duotone(ChromeHue.Purple, (CylinderBody, ChromeSlot.Body), (CylinderTop, ChromeSlot.Face)).WithArtwork("Chrome.PreviewCylinder");
     private static readonly EditorChromeIcon Torus = EditorChromeIcon.Builder.OfHue(ChromeHue.Purple, mono: false)
         .Fill(TorusBody, ChromeSlot.Body)
         .Stroke(TorusFace, ChromeSlot.Face, 1.8f)
-        .ToIcon();
-    private static readonly EditorChromeIcon Quad = ChromeGlyph.Duotone(ChromeHue.Purple, (QuadTop, ChromeSlot.Face), (QuadSide, ChromeSlot.Body));
+        .ToIcon().WithArtwork("Chrome.PreviewTorus");
+    private static readonly EditorChromeIcon Quad = ChromeGlyph.Duotone(ChromeHue.Purple, (QuadTop, ChromeSlot.Face), (QuadSide, ChromeSlot.Body)).WithArtwork("Chrome.PreviewQuad");
 
     private static readonly EditorChromeIcon LightOn = EditorChromeIcon.Builder.OfHue(ChromeHue.Amber, mono: false)
         .Fill(Bulb, ChromeSlot.Accent)
         .Stroke(LampBase, ChromeSlot.Body, 1.2f)
         .Stroke(LampRays, ChromeSlot.Face, 1.3f)
-        .ToIcon();
+        .ToIcon().WithArtwork("Chrome.PreviewLightOn");
     private static readonly EditorChromeIcon LightOff = EditorChromeIcon.Builder.OfHue(ChromeHue.Ink, mono: true)
         .Fill(Bulb, ChromeSlot.Accent)
         .Stroke(LampBase, ChromeSlot.Accent, 1.2f)
         .Stroke(LampRays, ChromeSlot.Accent, 1.3f)
-        .ToIcon();
+        .ToIcon().WithArtwork("Chrome.PreviewLightOff");
 
     /// <summary>The glyph for a material preview shape button ("Sphere", "Cube", "Cylinder",
     /// "Torus", "Quad") or fill-light toggle ("Light0" off, "Light1" on).</summary>

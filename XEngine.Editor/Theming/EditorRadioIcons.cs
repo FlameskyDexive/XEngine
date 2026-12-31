@@ -12,10 +12,10 @@ internal static class EditorRadioIcons
         "M3.2 8 A4.8 4.8 0 1 0 12.8 8 A4.8 4.8 0 1 0 3.2 8 Z";
     private const string Dot = "M5.1 8 A2.9 2.9 0 1 0 10.9 8 A2.9 2.9 0 1 0 5.1 8 Z";
 
-    private static readonly EditorChromeIcon Off = ChromeGlyph.Duotone(ChromeHue.Ink, (Ring, ChromeSlot.Accent));
-    private static readonly EditorChromeIcon OffActive = ChromeGlyph.Duotone(ChromeHue.Blue, (Ring, ChromeSlot.Accent));
-    private static readonly EditorChromeIcon On = ChromeGlyph.Duotone(ChromeHue.Blue, (Ring, ChromeSlot.Accent), (Dot, ChromeSlot.Body));
-    private static readonly EditorChromeIcon OnActive = ChromeGlyph.Duotone(ChromeHue.Blue, (Ring, ChromeSlot.Face), (Dot, ChromeSlot.Body));
+    private static readonly EditorChromeIcon Off = ChromeGlyph.Duotone(ChromeHue.Ink, (Ring, ChromeSlot.Accent)).WithArtwork("Chrome.RadioOff");
+    private static readonly EditorChromeIcon OffActive = ChromeGlyph.Duotone(ChromeHue.Blue, (Ring, ChromeSlot.Accent)).WithArtwork("Chrome.RadioOff");
+    private static readonly EditorChromeIcon On = ChromeGlyph.Duotone(ChromeHue.Blue, (Ring, ChromeSlot.Accent), (Dot, ChromeSlot.Body)).WithArtwork("Chrome.RadioOn");
+    private static readonly EditorChromeIcon OnActive = ChromeGlyph.Duotone(ChromeHue.Blue, (Ring, ChromeSlot.Face), (Dot, ChromeSlot.Body)).WithArtwork("Chrome.RadioOn");
 
     /// <summary>The glyph for one radio state. The dpi scale is accepted for call-site symmetry;
     /// vector art is already crisp at every scale.</summary>

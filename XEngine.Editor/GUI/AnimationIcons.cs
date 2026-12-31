@@ -35,34 +35,39 @@ internal enum AnimationGlyph
     EyeOff
 }
 
-/// <summary>A single-colour line glyph for the Animation and Animator window chrome (style gate B:
-/// toolbar buttons are line glyphs and the ink colour comes from the theme at draw time). The
-/// geometry is authored once on the shared 16×16 grid and painted through Quill, so it is crisp at
-/// any DPI without per-scale bitmaps. This replaces the embedded Unity7.Animation.* and
-/// Unity7.Animator.* chrome bitmaps with original XEngine artwork.</summary>
+/// <summary>Animation controls share the editor's tinted artwork. Keep the procedural
+/// paths available when a requested image is absent.</summary>
 internal sealed class AnimationIcons : IStableOrigamiIcon
 {
     public object? PaintDependency => null;
     private readonly AnimationGlyph _glyph;
 
-    private AnimationIcons(AnimationGlyph glyph) => _glyph = glyph;
+    private readonly EditorRasterIcon? _artwork;
+    internal EditorRasterIcon? Artwork => _artwork;
 
-    public static readonly AnimationIcons AddKey = new(AnimationGlyph.AddKey);
-    public static readonly AnimationIcons AddEvent = new(AnimationGlyph.AddEvent);
-    public static readonly AnimationIcons Create = new(AnimationGlyph.Create);
-    public static readonly AnimationIcons Dropdown = new(AnimationGlyph.Dropdown);
-    public static readonly AnimationIcons Filter = new(AnimationGlyph.Filter);
-    public static readonly AnimationIcons Options = new(AnimationGlyph.Options);
-    public static readonly AnimationIcons Record = new(AnimationGlyph.Record);
-    public static readonly AnimationIcons TransportFirst = new(AnimationGlyph.TransportFirst);
-    public static readonly AnimationIcons TransportPrevious = new(AnimationGlyph.TransportPrevious);
-    public static readonly AnimationIcons TransportPlay = new(AnimationGlyph.TransportPlay);
-    public static readonly AnimationIcons TransportNext = new(AnimationGlyph.TransportNext);
-    public static readonly AnimationIcons TransportLast = new(AnimationGlyph.TransportLast);
-    public static readonly AnimationIcons LockOpen = new(AnimationGlyph.LockOpen);
-    public static readonly AnimationIcons LockClosed = new(AnimationGlyph.LockClosed);
-    public static readonly AnimationIcons EyeOn = new(AnimationGlyph.EyeOn);
-    public static readonly AnimationIcons EyeOff = new(AnimationGlyph.EyeOff);
+    private AnimationIcons(AnimationGlyph glyph, string key)
+    {
+        _glyph = glyph;
+        _artwork = EditorRasterIcon.TryLoad(key);
+    }
+
+    public static readonly AnimationIcons AddKey = new(AnimationGlyph.AddKey, "Chrome.AddKey");
+    public static readonly AnimationIcons AddEvent = new(AnimationGlyph.AddEvent, "Chrome.AddEvent");
+    public static readonly AnimationIcons Create = new(AnimationGlyph.Create, "Chrome.Plus");
+    public static readonly AnimationIcons Dropdown = new(AnimationGlyph.Dropdown, "Chrome.CaretDown");
+    public static readonly AnimationIcons Filter = new(AnimationGlyph.Filter, "Chrome.Filter");
+    public static readonly AnimationIcons FilterSelection = new(AnimationGlyph.Filter, "Chrome.FilterSelection");
+    public static readonly AnimationIcons Options = new(AnimationGlyph.Options, "Chrome.EllipsisVertical");
+    public static readonly AnimationIcons Record = new(AnimationGlyph.Record, "Chrome.Record");
+    public static readonly AnimationIcons TransportFirst = new(AnimationGlyph.TransportFirst, "Chrome.TransportFirst");
+    public static readonly AnimationIcons TransportPrevious = new(AnimationGlyph.TransportPrevious, "Chrome.TransportPrevious");
+    public static readonly AnimationIcons TransportPlay = new(AnimationGlyph.TransportPlay, "Chrome.Play");
+    public static readonly AnimationIcons TransportNext = new(AnimationGlyph.TransportNext, "Chrome.TransportNext");
+    public static readonly AnimationIcons TransportLast = new(AnimationGlyph.TransportLast, "Chrome.TransportLast");
+    public static readonly AnimationIcons LockOpen = new(AnimationGlyph.LockOpen, "Chrome.LockOpen");
+    public static readonly AnimationIcons LockClosed = new(AnimationGlyph.LockClosed, "Chrome.LockClosed");
+    public static readonly AnimationIcons EyeOn = new(AnimationGlyph.EyeOn, "Chrome.Eye");
+    public static readonly AnimationIcons EyeOff = new(AnimationGlyph.EyeOff, "Chrome.EyeSlash");
 
     /// <summary>Theme ink for the Animation window chrome, which follows the editor theme. The
     /// tint alpha (used for disabled states) is preserved; the RGB comes from the theme.</summary>
@@ -73,6 +78,11 @@ internal sealed class AnimationIcons : IStableOrigamiIcon
     {
         float width = (float)rect.Size.X, height = (float)rect.Size.Y;
         if (width <= 0f || height <= 0f) return;
+        if (_artwork != null)
+        {
+            _artwork.Draw(canvas, rect, color);
+            return;
+        }
         float scale = MathF.Min(width, height) / 16f;
         float originX = (float)(rect.Min.X + (width - 16f * scale) * 0.5);
         float originY = (float)(rect.Min.Y + (height - 16f * scale) * 0.5);

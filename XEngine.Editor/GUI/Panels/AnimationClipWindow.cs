@@ -32,6 +32,7 @@ namespace XEngine.Editor.GUI.Panels;
 public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
 {
     public override string Title => "Animation";
+    public override string Icon => EditorIconBindings.PanelAnimation;
 
     private readonly AnimationClipEditorModel _model = new();
     private readonly AnimationCurve?[] _curveBuf = new AnimationCurve?[4];

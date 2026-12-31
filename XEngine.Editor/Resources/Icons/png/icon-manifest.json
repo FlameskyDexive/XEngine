@@ -1,30 +1,5080 @@
 {
-  "schema": 1,
+  "schema": 2,
   "pipeline": "XEngine.IconPipeline",
   "format": "png",
-  "sourcePolicy": "XEngine-owned procedural proxy atlas plus model-generated candidates; no third-party pixels",
-  "candidate": {
-    "modelProvider": "OpenAI",
-    "modelRequested": "GPT image 2.5",
-    "modelActual": null,
-    "modelVerification": "pending provider report; do not treat requested model as confirmed",
-    "generationMode": "semantic atlas constrained by reference proxy",
-    "background": "transparent",
-    "masterSize": 256,
-    "stateDerivation": "caller tint and opacity"
-  },
+  "sourcePolicy": "Original XEngine vector drawings",
+  "masterSize": 256,
+  "background": "transparent",
   "icons": [
-    { "key": "DrawDebug", "family": "Chrome", "file": "Chrome/DrawDebug.png", "variants": [16,20,24,32], "semantic": "four-way debug transform arrows" },
-    { "key": "DrawUnlit", "family": "Chrome", "file": "Chrome/DrawUnlit.png", "variants": [16,20,24,32], "semantic": "slashed circle for unlit drawing" },
-    { "key": "Grid", "family": "Chrome", "file": "Chrome/Grid.png", "variants": [16,20,24,32], "semantic": "square grid" },
-    { "key": "HandleLocal", "family": "Chrome", "file": "Chrome/HandleLocal.png", "variants": [16,20,24,32], "semantic": "local three-axis handle" },
-    { "key": "MoveTool", "family": "Chrome", "file": "Chrome/MoveTool.png", "variants": [16,20,24,32], "semantic": "move arrow" },
-    { "key": "ScaleTool", "family": "Chrome", "file": "Chrome/ScaleTool.png", "variants": [16,20,24,32], "semantic": "scale frame with corner handles" },
-    { "key": "Animation", "family": "Types", "file": "Types/Animation.png", "variants": [16,20,24,32], "semantic": "film strip and play marker" },
-    { "key": "AnimatorController", "family": "Types", "file": "Types/AnimatorController.png", "variants": [16,20,24,32], "semantic": "connected controller nodes" },
-    { "key": "FolderEmpty", "family": "Types", "file": "Types/FolderEmpty.png", "variants": [16,20,24,32], "semantic": "empty folder" },
-    { "key": "PhysicMaterial", "family": "Types", "file": "Types/PhysicMaterial.png", "variants": [16,20,24,32], "semantic": "material sphere" },
-    { "key": "PhysicMaterial2D", "family": "Types", "file": "Types/PhysicMaterial2D.png", "variants": [16,20,24,32], "semantic": "2D material square" },
-    { "key": "PrefabModel", "family": "Types", "file": "Types/PrefabModel.png", "variants": [16,20,24,32], "semantic": "prefab house" }
+    {
+      "key": "Types.XEngineLogo",
+      "family": "Types",
+      "file": "Types/XEngineLogo.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "XEngineLogo",
+      "sha256": "f770d7d3a32c3412ac04455cdb4481e337a01c0fb40eaef4dbc2d7a30a2e5aa9"
+    },
+    {
+      "key": "Chrome.HandTool",
+      "family": "Chrome",
+      "file": "Chrome/HandTool.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Hand",
+      "sha256": "c1b99693df519bb8e642b58a33ceec6087030ed181ed4a2c151d2337f5037d28"
+    },
+    {
+      "key": "Chrome.MoveTool",
+      "family": "Chrome",
+      "file": "Chrome/MoveTool.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "MoveTool",
+      "sha256": "0a64bd5b51046609100de1ae04312656c9e30a4d016d2ef6a5247edfd54a85fd"
+    },
+    {
+      "key": "Chrome.RotateTool",
+      "family": "Chrome",
+      "file": "Chrome/RotateTool.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "RotateTool",
+      "sha256": "fbb96e333340d35d4cb4d66d9e7e2b17d3c2eab411a2108489d18e16d7c64d18"
+    },
+    {
+      "key": "Chrome.ScaleTool",
+      "family": "Chrome",
+      "file": "Chrome/ScaleTool.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ScaleTool",
+      "sha256": "8f41a8bc318c10d179d1483f8e4473db9283e693a481144cde4328fe4e793a83"
+    },
+    {
+      "key": "Chrome.RectTool",
+      "family": "Chrome",
+      "file": "Chrome/RectTool.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "RectTool",
+      "sha256": "fd60e77ec95d6f186241d54363068ea685e767e9b66bc344acd8e941e5ffca95"
+    },
+    {
+      "key": "Chrome.TransformTool",
+      "family": "Chrome",
+      "file": "Chrome/TransformTool.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "TransformTool",
+      "sha256": "ad0857cf9fc13f11ee48a8ad901dc0c814740cb2fbd1c489ba0953ea962ba8ba"
+    },
+    {
+      "key": "Chrome.HandleGlobal",
+      "family": "Chrome",
+      "file": "Chrome/HandleGlobal.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "HandleGlobal",
+      "sha256": "938b47bf3f36bd658cbf1dd94a34e81b03cf91dac61209a9bcaee89932e53c8f"
+    },
+    {
+      "key": "Chrome.HandleLocal",
+      "family": "Chrome",
+      "file": "Chrome/HandleLocal.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "HandleLocal",
+      "sha256": "d7ca3305d0bed1b8398d88f89204464e272aea0ebcc5cf8ace2c762fcb5e2d7c"
+    },
+    {
+      "key": "Chrome.HandlePivot",
+      "family": "Chrome",
+      "file": "Chrome/HandlePivot.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "HandlePivot",
+      "sha256": "8960a1d809a68a466d2c7089ec866e0cfa99d90caecff8d04876222e3a3d475a"
+    },
+    {
+      "key": "Chrome.HandleCenter",
+      "family": "Chrome",
+      "file": "Chrome/HandleCenter.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "HandleCenter",
+      "sha256": "fc771a8f794ac52218e23bc94fc9d6bf9546386fbc1081123268863f39940a85"
+    },
+    {
+      "key": "Chrome.Snap",
+      "family": "Chrome",
+      "file": "Chrome/Snap.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Snap",
+      "sha256": "879f8fc7b9900e1aa9d0295370172b8cd4b94adaff2bd5e23c0679d51ee9ee54"
+    },
+    {
+      "key": "Chrome.Grid",
+      "family": "Chrome",
+      "file": "Chrome/Grid.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "GridToggle",
+      "sha256": "06861ed5fc634e05a69318209ffad630cc216598f724b6f129335e4afc42eb9b"
+    },
+    {
+      "key": "Chrome.GridAndSnap",
+      "family": "Chrome",
+      "file": "Chrome/GridAndSnap.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "GridAndSnap",
+      "sha256": "3f1264a534e4e6f9085733f578b963e5a71ab8cf998ed4e2d36725ef3f98343d"
+    },
+    {
+      "key": "Chrome.Angle",
+      "family": "Chrome",
+      "file": "Chrome/Angle.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Angle",
+      "sha256": "c0714cc9176e9944cb7a153f4407cd3d7b0ef7c43c16709fde018b894c7d5836"
+    },
+    {
+      "key": "Chrome.Increment",
+      "family": "Chrome",
+      "file": "Chrome/Increment.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Increment",
+      "sha256": "2c9dbc6cb80e3d39bec3822eabaccaa70df339aab0a55363ec09b4c85472859f"
+    },
+    {
+      "key": "Chrome.TwoD",
+      "family": "Chrome",
+      "file": "Chrome/TwoD.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "TwoD",
+      "sha256": "eb49f49d821df2bff4d504ee4d0f78fb837bbfc9b7d0187509bb68656fc20405"
+    },
+    {
+      "key": "Chrome.Effects",
+      "family": "Chrome",
+      "file": "Chrome/Effects.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Effects",
+      "sha256": "0ec89409c99fdd0dec300d0ea1503aff254078ca0648d865321873c228c1b976"
+    },
+    {
+      "key": "Chrome.Lighting",
+      "family": "Chrome",
+      "file": "Chrome/Lighting.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "LightingToggle",
+      "sha256": "7134bdaecf0c7068ca7bc5afada48100a933a4a563c311c1f1cb44ffba0fb4cc"
+    },
+    {
+      "key": "Chrome.ViewOptions",
+      "family": "Chrome",
+      "file": "Chrome/ViewOptions.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ViewOptions",
+      "sha256": "b437f8869c17fda9d2aa85cd178a52a103e23f755fdaa15486143376db13f211"
+    },
+    {
+      "key": "Chrome.CameraPreview",
+      "family": "Chrome",
+      "file": "Chrome/CameraPreview.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CameraPreview",
+      "sha256": "7651f022b629339e94ec0f21d5940e106880851a3fd490511c1ae5f0abbe1b62"
+    },
+    {
+      "key": "Chrome.SceneViewTools",
+      "family": "Chrome",
+      "file": "Chrome/SceneViewTools.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "SceneViewTools",
+      "sha256": "f44185e2d0e04f297e2b1bce02641b32a7682c0c492172d52f6fa1a0c2b8e0de"
+    },
+    {
+      "key": "Chrome.ToolSettings",
+      "family": "Chrome",
+      "file": "Chrome/ToolSettings.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ToolSettings",
+      "sha256": "ba70b44921ea3fee20ea5bef90b9c6b6945bf3e3cae5df359711a2c3cc2a6e37"
+    },
+    {
+      "key": "Chrome.OverlayMenu",
+      "family": "Chrome",
+      "file": "Chrome/OverlayMenu.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "OverlayMenu",
+      "sha256": "720bebdda0c4c536fc4d6fd7cb35fa1b2459dc6b5ae6550ff9babcae42dd650e"
+    },
+    {
+      "key": "Chrome.ShortcutsOn",
+      "family": "Chrome",
+      "file": "Chrome/ShortcutsOn.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Keyboard",
+      "sha256": "65fd4e19bf3112a2b3cfc9eb6a2b50ec3fc0236a04d8958be876069a30dc30e8"
+    },
+    {
+      "key": "Chrome.ShortcutsOff",
+      "family": "Chrome",
+      "file": "Chrome/ShortcutsOff.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "KeyboardOff",
+      "sha256": "c03ee65a6380f910720151b1c157a7e4544ec64cfad076040ace1814c534800d"
+    },
+    {
+      "key": "Chrome.Eye",
+      "family": "Chrome",
+      "file": "Chrome/Eye.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Eye",
+      "sha256": "47f3115c794b5d8e88e13944fd879b52b1b8a7728e9db7eaf328590a23c505cc"
+    },
+    {
+      "key": "Chrome.EyeSlash",
+      "family": "Chrome",
+      "file": "Chrome/EyeSlash.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "EyeSlash",
+      "sha256": "2460989f63d375db306fea6b65ac2cbad7aa3694a1e48ee1d555509892985672"
+    },
+    {
+      "key": "Chrome.ArrowPointer",
+      "family": "Chrome",
+      "file": "Chrome/ArrowPointer.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ArrowPointer",
+      "sha256": "60445f71f68e08baf78abcea3995ba9bc88587ddc6b58c31b8b508f51aa99e7b"
+    },
+    {
+      "key": "Chrome.PickingOff",
+      "family": "Chrome",
+      "file": "Chrome/PickingOff.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PickingOff",
+      "sha256": "16adb0335c3b190bb5fe06026650ac88ecad51bdf3e2a136cb60001bd83d7eb2"
+    },
+    {
+      "key": "Chrome.SceneMarker",
+      "family": "Chrome",
+      "file": "Chrome/SceneMarker.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "SceneMarker",
+      "sha256": "7427ad50d43754a02b48fefb45a26b8f69a1cfb94cf37b702ce54108a6b90d0f"
+    },
+    {
+      "key": "Chrome.DrawShaded",
+      "family": "Chrome",
+      "file": "Chrome/DrawShaded.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "DrawShaded",
+      "sha256": "4cd541b5872c2ea653e5bc615fd04057e6e63933337723414f52fa48b1005452"
+    },
+    {
+      "key": "Chrome.DrawWireframe",
+      "family": "Chrome",
+      "file": "Chrome/DrawWireframe.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "DrawWireframe",
+      "sha256": "5c11f3453bbcfb6d537a0c982cfb802d21a2893561a694c8b0bf90a234c5ad92"
+    },
+    {
+      "key": "Chrome.DrawShadedWireframe",
+      "family": "Chrome",
+      "file": "Chrome/DrawShadedWireframe.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "DrawShadedWireframe",
+      "sha256": "c12ea9ffa8bfb89426a6e11b9403911a7f66d2feddd7a2ae82d779250a6053e0"
+    },
+    {
+      "key": "Chrome.DrawUnlit",
+      "family": "Chrome",
+      "file": "Chrome/DrawUnlit.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "DrawUnlit",
+      "sha256": "ce72bfa110356d24836612f20ab06521056725d27f68a8ef964ba109ccd445f2"
+    },
+    {
+      "key": "Chrome.DrawDebug",
+      "family": "Chrome",
+      "file": "Chrome/DrawDebug.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "DrawDebug",
+      "sha256": "4b5cce8931b244309974be52e11e4cb16e81ebf567fc4923d133c65803c71dc2"
+    },
+    {
+      "key": "Chrome.PreviewSphere",
+      "family": "Chrome",
+      "file": "Chrome/PreviewSphere.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PreviewSphere",
+      "sha256": "6e58c1ebda5231b000e9d9d2ab59930ef56d9d655faad9c9cf270bd061ed8b87"
+    },
+    {
+      "key": "Chrome.PreviewCube",
+      "family": "Chrome",
+      "file": "Chrome/PreviewCube.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PreviewCube",
+      "sha256": "a4ef1930818dbba2fe7d0992e9d8447cdea15e0ba00261afd602bb3ee182ccef"
+    },
+    {
+      "key": "Chrome.PreviewCylinder",
+      "family": "Chrome",
+      "file": "Chrome/PreviewCylinder.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PreviewCylinder",
+      "sha256": "672b7a131a021d2a989d0a03b28eaae48bcb503137d930711d65cf3f8b7bd9e0"
+    },
+    {
+      "key": "Chrome.PreviewTorus",
+      "family": "Chrome",
+      "file": "Chrome/PreviewTorus.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PreviewTorus",
+      "sha256": "ea10fdfd66a9810c11ef294d8959a979a2b08a97ecf0b15fbdeccb5bbda92a4f"
+    },
+    {
+      "key": "Chrome.PreviewQuad",
+      "family": "Chrome",
+      "file": "Chrome/PreviewQuad.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PreviewQuad",
+      "sha256": "f7df6e52c9d9942889593a4a5228d6500ee0427de0413814216a8ae63fea50b0"
+    },
+    {
+      "key": "Chrome.PreviewLightOn",
+      "family": "Chrome",
+      "file": "Chrome/PreviewLightOn.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PreviewLightOn",
+      "sha256": "3f0d4f2079b76fa573a69225b5589cdf444fda32b21c0a7987b26cb7338c47b4"
+    },
+    {
+      "key": "Chrome.PreviewLightOff",
+      "family": "Chrome",
+      "file": "Chrome/PreviewLightOff.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PreviewLightOff",
+      "sha256": "f3d84c8e09a24df1897f83bdcf328f8ea20e10e338fec18a8e665a4283ded432"
+    },
+    {
+      "key": "Chrome.PreviewResize",
+      "family": "Chrome",
+      "file": "Chrome/PreviewResize.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PreviewResize",
+      "sha256": "6c6f6b6b6ec328b38b8e293ed3d63112d2ae3313e652d9c8f1bf57758c4c4aeb"
+    },
+    {
+      "key": "Chrome.Scale",
+      "family": "Chrome",
+      "file": "Chrome/Scale.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Scale",
+      "sha256": "8f9bfe628551c229e5c0721b5907e25d330378a15ffe3db0a17b15f485722122"
+    },
+    {
+      "key": "Chrome.Play",
+      "family": "Chrome",
+      "file": "Chrome/Play.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Play",
+      "sha256": "e4e8a50fd72a9a07dbc1f5025283f463720e5cc7e9138eb8494dfee477525f6d"
+    },
+    {
+      "key": "Chrome.Pause",
+      "family": "Chrome",
+      "file": "Chrome/Pause.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Pause",
+      "sha256": "4de9b382a9b8859d50d4b28457dd15301ecfb39c7f59d1ccc96221168cc78aad"
+    },
+    {
+      "key": "Chrome.Stop",
+      "family": "Chrome",
+      "file": "Chrome/Stop.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Stop",
+      "sha256": "86ab22cea4ee3a5b90cbabb7498be9768ba063314632c0e486127b958a42581a"
+    },
+    {
+      "key": "Chrome.ForwardStep",
+      "family": "Chrome",
+      "file": "Chrome/ForwardStep.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ForwardStep",
+      "sha256": "38b11bd5be2023de74dc688a3744b65777fb1554f0010546350a5662ab395f20"
+    },
+    {
+      "key": "Chrome.BackwardStep",
+      "family": "Chrome",
+      "file": "Chrome/BackwardStep.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "BackwardStep",
+      "sha256": "65a98a90c3def30ac562cea90f3d8d73aeb34160c9e672c84aea183f86a21eff"
+    },
+    {
+      "key": "Chrome.Record",
+      "family": "Chrome",
+      "file": "Chrome/Record.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Record",
+      "sha256": "4e372dc0ef45bfaa71ca3c218e0fa7e534f1c9b38297d55125242c40018ccd82"
+    },
+    {
+      "key": "Chrome.AddKey",
+      "family": "Chrome",
+      "file": "Chrome/AddKey.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "AddKey",
+      "sha256": "bd6ca26e3a9a42ba37756b0d15c4e0f7a9e4e6208e51b184e6046e5d91499744"
+    },
+    {
+      "key": "Chrome.AddEvent",
+      "family": "Chrome",
+      "file": "Chrome/AddEvent.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "AddEvent",
+      "sha256": "fa1d0c1bca4378d1a27cdcf44a4c5428f42c64d13b7d39529176d1fa9046eba8"
+    },
+    {
+      "key": "Chrome.TransportFirst",
+      "family": "Chrome",
+      "file": "Chrome/TransportFirst.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "TransportFirst",
+      "sha256": "81a9f09dd55f9a58d75175e2c2adea7de605cbce9a7fe7dbdec4aa8c3f337b9d"
+    },
+    {
+      "key": "Chrome.TransportPrevious",
+      "family": "Chrome",
+      "file": "Chrome/TransportPrevious.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "TransportPrevious",
+      "sha256": "9c3b0fceeca340759496ecef3c9e81f0aec1222548ccf3ac8abd7ef3c02cf7f5"
+    },
+    {
+      "key": "Chrome.TransportNext",
+      "family": "Chrome",
+      "file": "Chrome/TransportNext.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "TransportNext",
+      "sha256": "117ab73da11961db2a37ce6ba88dee97daac32b63b67dd384e27ab6b20860e68"
+    },
+    {
+      "key": "Chrome.TransportLast",
+      "family": "Chrome",
+      "file": "Chrome/TransportLast.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "TransportLast",
+      "sha256": "abfe8940a67db03da8ab09cee46b051a0def93fc292c780233efdf92d9d97de9"
+    },
+    {
+      "key": "Chrome.Diamond",
+      "family": "Chrome",
+      "file": "Chrome/Diamond.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Diamond",
+      "sha256": "9d5af73e700ddb4395c7e6cfb34821408136bf9b1e1a22386459bebebafcdb95"
+    },
+    {
+      "key": "Chrome.EventMarker",
+      "family": "Chrome",
+      "file": "Chrome/EventMarker.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "EventMarker",
+      "sha256": "6bdfa61a781cf697a0576ddbba9da2afb5969cf4787bbf709335bcfb0739d148"
+    },
+    {
+      "key": "Chrome.FilterSelection",
+      "family": "Chrome",
+      "file": "Chrome/FilterSelection.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FilterSelection",
+      "sha256": "665afe9148c70a05d9e6962f8609802213a1f6261eefdd474611be56c97eac43"
+    },
+    {
+      "key": "Chrome.AudioOn",
+      "family": "Chrome",
+      "file": "Chrome/AudioOn.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "VolumeHigh",
+      "sha256": "500cf1f0a5e7c876a355ccd0ebf3a0e70a829bfb6b8fba57bf198659e9a669a3"
+    },
+    {
+      "key": "Chrome.GameAudioOn",
+      "family": "Chrome",
+      "file": "Chrome/GameAudioOn.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "VolumeHigh",
+      "sha256": "500cf1f0a5e7c876a355ccd0ebf3a0e70a829bfb6b8fba57bf198659e9a669a3"
+    },
+    {
+      "key": "Chrome.VolumeHigh",
+      "family": "Chrome",
+      "file": "Chrome/VolumeHigh.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "VolumeHigh",
+      "sha256": "500cf1f0a5e7c876a355ccd0ebf3a0e70a829bfb6b8fba57bf198659e9a669a3"
+    },
+    {
+      "key": "Chrome.AudioOff",
+      "family": "Chrome",
+      "file": "Chrome/AudioOff.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "VolumeXmark",
+      "sha256": "a5f63d2fdd0ba018340ed565a814724bd232e522db3727fc258b8c5120052b4c"
+    },
+    {
+      "key": "Chrome.GameAudioOff",
+      "family": "Chrome",
+      "file": "Chrome/GameAudioOff.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "VolumeXmark",
+      "sha256": "a5f63d2fdd0ba018340ed565a814724bd232e522db3727fc258b8c5120052b4c"
+    },
+    {
+      "key": "Chrome.VolumeXmark",
+      "family": "Chrome",
+      "file": "Chrome/VolumeXmark.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "VolumeXmark",
+      "sha256": "a5f63d2fdd0ba018340ed565a814724bd232e522db3727fc258b8c5120052b4c"
+    },
+    {
+      "key": "Chrome.AudioLoop",
+      "family": "Chrome",
+      "file": "Chrome/AudioLoop.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "AudioLoop",
+      "sha256": "558b31a1b9becfe33fd58c0a19242a0027ccd17d955d2dd4de93d4a7fd37c82b"
+    },
+    {
+      "key": "Chrome.MagnifyingGlass",
+      "family": "Chrome",
+      "file": "Chrome/MagnifyingGlass.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "MagnifyingGlass",
+      "sha256": "187ab609b1b911cea7489feefcf1048f1098336a7ad59c92a5d739c838b3b4c4"
+    },
+    {
+      "key": "Chrome.Filter",
+      "family": "Chrome",
+      "file": "Chrome/Filter.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Filter",
+      "sha256": "05a53ca08d68c66b73b7d1a2d4b0591005d61ea82e08831ff54e74882d60c26c"
+    },
+    {
+      "key": "Chrome.FilterByType",
+      "family": "Chrome",
+      "file": "Chrome/FilterByType.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FilterByType",
+      "sha256": "08bf1ded4851ce21b3e88dced6ef5047d340202d3d24535670d65f58c0fbd573"
+    },
+    {
+      "key": "Chrome.SearchJump",
+      "family": "Chrome",
+      "file": "Chrome/SearchJump.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "SearchJump",
+      "sha256": "7f26b99f2007e1f90c472219cd8186a1181053f905a3c8cfd77833d0f0156a59"
+    },
+    {
+      "key": "Chrome.Sort",
+      "family": "Chrome",
+      "file": "Chrome/Sort.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Sort",
+      "sha256": "5c97a0cd6ea3103f62602f4630d753a2058f82d3ad5ab468d4176507409af37d"
+    },
+    {
+      "key": "Chrome.SortUp",
+      "family": "Chrome",
+      "file": "Chrome/SortUp.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "SortUp",
+      "sha256": "90a1a70bacb1b65d4a268fd4b09b080e227c6e5a9068525db3c8362239f39288"
+    },
+    {
+      "key": "Chrome.SortDown",
+      "family": "Chrome",
+      "file": "Chrome/SortDown.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "SortDown",
+      "sha256": "f84b496de7393cf6ee44af1412b5a5d2098fdb3ee82d2650d07191be920b9f3b"
+    },
+    {
+      "key": "Chrome.ListView",
+      "family": "Chrome",
+      "file": "Chrome/ListView.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ListView",
+      "sha256": "645df517d780963ca061be6271f0c18716b334be54bfc20a3c14100ab79d24cc"
+    },
+    {
+      "key": "Chrome.TableView",
+      "family": "Chrome",
+      "file": "Chrome/TableView.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "TableView",
+      "sha256": "05d79af9e61f37b8dd543d2548fc7486c42352738da9a20a1451b37f6c1fc1ae"
+    },
+    {
+      "key": "Chrome.GridView",
+      "family": "Chrome",
+      "file": "Chrome/GridView.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "GridView",
+      "sha256": "57a6d7717916ae708b772ecfc8b777adead920de9c8d6aa692dc93c325294144"
+    },
+    {
+      "key": "Chrome.Gear",
+      "family": "Chrome",
+      "file": "Chrome/Gear.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Gear",
+      "sha256": "9d685f18e65009abe8256ef4724cba8ae995711250afa9839f0aa96277d3a060"
+    },
+    {
+      "key": "Chrome.Sliders",
+      "family": "Chrome",
+      "file": "Chrome/Sliders.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Sliders",
+      "sha256": "8a376a4b45d123c1815f70521b897952a024a5f5de9858946af5cbba4a28a7e1"
+    },
+    {
+      "key": "Chrome.LockClosed",
+      "family": "Chrome",
+      "file": "Chrome/LockClosed.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "LockClosed",
+      "sha256": "ae59a82b12c80ef704c56a7fa4af8eac3748746a789c32b6eb38a4e2dc78c4ff"
+    },
+    {
+      "key": "Chrome.LockOpen",
+      "family": "Chrome",
+      "file": "Chrome/LockOpen.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "LockOpen",
+      "sha256": "f16ca366c5fc1b99353a031aa803cb81eef350b5380a8bf9bbcf960c9312bf25"
+    },
+    {
+      "key": "Chrome.LockInspector",
+      "family": "Chrome",
+      "file": "Chrome/LockInspector.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "LockInspector",
+      "sha256": "73708c821b88e5e9303b0ea5d02a4c3b9e5d03f84c930e0118e8d273ab6d331d"
+    },
+    {
+      "key": "Chrome.Link",
+      "family": "Chrome",
+      "file": "Chrome/Link.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Link",
+      "sha256": "be422166fa0b1ae843202d6894a400ff513c2f3ff78d374808dd99a8409aefc3"
+    },
+    {
+      "key": "Chrome.LinkSlash",
+      "family": "Chrome",
+      "file": "Chrome/LinkSlash.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "LinkSlash",
+      "sha256": "dd00cb6a78c5892063c6ae13799e739b5e66a1d784e4e3f201f9ee77cf95e9a5"
+    },
+    {
+      "key": "Chrome.Check",
+      "family": "Chrome",
+      "file": "Chrome/Check.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Check",
+      "sha256": "484da22c46f870beccac3bef818a6bc2d2ad193f0cd65c0dfd35c1d5d308970e"
+    },
+    {
+      "key": "Chrome.Xmark",
+      "family": "Chrome",
+      "file": "Chrome/Xmark.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Xmark",
+      "sha256": "5bcda8476ef6ca22f9de83bc768dcc4d5032c34a013b5c41d71434bfb949f8f5"
+    },
+    {
+      "key": "Chrome.Plus",
+      "family": "Chrome",
+      "file": "Chrome/Plus.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Plus",
+      "sha256": "3a6901ecc93bc705a2eda56a2e3bb01626cbfd969b11ea06f4582715d14a77e0"
+    },
+    {
+      "key": "Chrome.MorePlus",
+      "family": "Chrome",
+      "file": "Chrome/MorePlus.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "MorePlus",
+      "sha256": "8c109697044901ab7c04379bbe29a8c56c9a0eb99ce799cf89a4bfa32da360ae"
+    },
+    {
+      "key": "Chrome.EllipsisVertical",
+      "family": "Chrome",
+      "file": "Chrome/EllipsisVertical.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "EllipsisVertical",
+      "sha256": "4eb7f4d8abc4f0f20278ca17877e47e093a89cca092d1555da4ddeaba97e9f28"
+    },
+    {
+      "key": "Chrome.CircleInfo",
+      "family": "Chrome",
+      "file": "Chrome/CircleInfo.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CircleInfo",
+      "sha256": "964d56ba88398dba2046fe7b21233b4ff088a64e7aa91a925caa4c9f00b9af8f"
+    },
+    {
+      "key": "Chrome.TriangleExclamation",
+      "family": "Chrome",
+      "file": "Chrome/TriangleExclamation.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "TriangleExclamation",
+      "sha256": "e351e4bbe72ddb6be40c6e454348c6b06f144118e8f83c929fdf03798d27c65c"
+    },
+    {
+      "key": "Chrome.CircleExclamation",
+      "family": "Chrome",
+      "file": "Chrome/CircleExclamation.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CircleExclamation",
+      "sha256": "090f66ff1990dea1cb05d9099ee00eaeb583afbae3cdd1f7064c999f565c5771"
+    },
+    {
+      "key": "Chrome.AlignCenter",
+      "family": "Chrome",
+      "file": "Chrome/AlignCenter.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "AlignCenter",
+      "sha256": "5692348f6927b1b8b9a2c89b477c0a6840829b7d0615e383f6d903460b8ea21e"
+    },
+    {
+      "key": "Chrome.AlignLeft",
+      "family": "Chrome",
+      "file": "Chrome/AlignLeft.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "AlignLeft",
+      "sha256": "fd0a7a25b27e53810ad2b232a6a5653a1a249eeec7bda9107a8bf77f9516ad43"
+    },
+    {
+      "key": "Chrome.AlignRight",
+      "family": "Chrome",
+      "file": "Chrome/AlignRight.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "AlignRight",
+      "sha256": "100f7e0896f6bed5762d6ca470c52fa34cb9b0fdf9cea6a2a62d7e54b3771e70"
+    },
+    {
+      "key": "Chrome.ArrowDown",
+      "family": "Chrome",
+      "file": "Chrome/ArrowDown.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ArrowDown",
+      "sha256": "15a2752dddaa9107f4a8b70aae4863adb44ee76464d8fc31e18774c4b84bd79b"
+    },
+    {
+      "key": "Chrome.ArrowLeft",
+      "family": "Chrome",
+      "file": "Chrome/ArrowLeft.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ArrowLeft",
+      "sha256": "796ae563474998dcd6b366f5de85d9c0f6a9441aa52d38d636080cbf456f7b2d"
+    },
+    {
+      "key": "Chrome.ArrowRight",
+      "family": "Chrome",
+      "file": "Chrome/ArrowRight.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ArrowRight",
+      "sha256": "9e539ca70fd535159e38276f0903a6e1923bb4d735295d8a57a9cfa824013bfd"
+    },
+    {
+      "key": "Chrome.ArrowRotateLeft",
+      "family": "Chrome",
+      "file": "Chrome/ArrowRotateLeft.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ArrowRotateLeft",
+      "sha256": "c0baad7df6a30cd6ae12fa245489cdf30aa71186bf96bc7a1201ff433cc7870f"
+    },
+    {
+      "key": "Chrome.ArrowRotateRight",
+      "family": "Chrome",
+      "file": "Chrome/ArrowRotateRight.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ArrowRotateRight",
+      "sha256": "6e9e8942110334c35513388023bd975270f05fa5b13920823e409436ca9ddaeb"
+    },
+    {
+      "key": "Chrome.ArrowsLeftRight",
+      "family": "Chrome",
+      "file": "Chrome/ArrowsLeftRight.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ArrowsLeftRight",
+      "sha256": "7fab504bc54179ece89c706a419f1e2a32cf2c1de98e9975bf86caed195d2101"
+    },
+    {
+      "key": "Chrome.ArrowsRotate",
+      "family": "Chrome",
+      "file": "Chrome/ArrowsRotate.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ArrowsRotate",
+      "sha256": "eaa9c98c1f6a56eece0ec470ff71b6cb2aa6c3290360f6c398900718514dc8ad"
+    },
+    {
+      "key": "Chrome.ArrowsSpin",
+      "family": "Chrome",
+      "file": "Chrome/ArrowsSpin.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ArrowsSpin",
+      "sha256": "55ff8805d8759fe49c19981a865b4ea01ed4b528d8c1c85c70dd37c27d52acb1"
+    },
+    {
+      "key": "Chrome.ArrowsToCircle",
+      "family": "Chrome",
+      "file": "Chrome/ArrowsToCircle.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ArrowsToCircle",
+      "sha256": "a651a1e90894de13ed5541e5ea92ac2957f4b2efad063da813d738c9590cc2e3"
+    },
+    {
+      "key": "Chrome.ArrowsUpDownLeftRight",
+      "family": "Chrome",
+      "file": "Chrome/ArrowsUpDownLeftRight.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ArrowsUpDownLeftRight",
+      "sha256": "ad7cc43091c2418f92e1663a9bfee173975c8d559e4175fa2c0b878e063129d2"
+    },
+    {
+      "key": "Chrome.ArrowUp",
+      "family": "Chrome",
+      "file": "Chrome/ArrowUp.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ArrowUp",
+      "sha256": "b23ca513f4f994fc0768e40414af7e9d6bddccd26b9dd28a4d1c1aa19c031cc6"
+    },
+    {
+      "key": "Chrome.ArrowUpRightFromSquare",
+      "family": "Chrome",
+      "file": "Chrome/ArrowUpRightFromSquare.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ArrowUpRightFromSquare",
+      "sha256": "a1f767263be74e9caf2cf787740d9fad0cf96e60bbea4c17361f4d71e78f2d2a"
+    },
+    {
+      "key": "Chrome.Atom",
+      "family": "Chrome",
+      "file": "Chrome/Atom.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Atom",
+      "sha256": "130b83dfd2d04fb014f9fa829a3a0671f57afe21acf7c0da4e8ab571164debdf"
+    },
+    {
+      "key": "Chrome.Ban",
+      "family": "Chrome",
+      "file": "Chrome/Ban.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Ban",
+      "sha256": "c96bc85d1e14d2c976ff759783e1d7517767c884d058a5e687e3731967b32093"
+    },
+    {
+      "key": "Chrome.Bars",
+      "family": "Chrome",
+      "file": "Chrome/Bars.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Bars",
+      "sha256": "0ee7f94301ff1285da7bcfdf5b3ed21faf421efcfb32a4970c292de827b2c374"
+    },
+    {
+      "key": "Chrome.BarsProgress",
+      "family": "Chrome",
+      "file": "Chrome/BarsProgress.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "BarsProgress",
+      "sha256": "6f70a9520a34c86e9b8bd7221a28c2131fe3ffb6ecb7710b6f8489cc74255b22"
+    },
+    {
+      "key": "Chrome.Bolt",
+      "family": "Chrome",
+      "file": "Chrome/Bolt.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Bolt",
+      "sha256": "5c4f518b8826f1c364a008cb8cefec542e10b78e0c9c20d50b53b53bd24f3d42"
+    },
+    {
+      "key": "Chrome.BookOpen",
+      "family": "Chrome",
+      "file": "Chrome/BookOpen.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "BookOpen",
+      "sha256": "e825f04a30a379f36e414d4390aa01e3c3f24f46c64c4b4c7f631a9377db338a"
+    },
+    {
+      "key": "Chrome.BorderAll",
+      "family": "Chrome",
+      "file": "Chrome/BorderAll.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "BorderAll",
+      "sha256": "fe3a1ab0b2c6ea56a0488cbe155e353254ae60a9897718bf07366b8242831ba0"
+    },
+    {
+      "key": "Chrome.Box",
+      "family": "Chrome",
+      "file": "Chrome/Box.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Box",
+      "sha256": "5e803bb78157408a68eed40e66082eeb726cb4ab125ead8616eddfa874d58f98"
+    },
+    {
+      "key": "Chrome.BoxOpen",
+      "family": "Chrome",
+      "file": "Chrome/BoxOpen.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "BoxOpen",
+      "sha256": "cd21c3ca8a6cbe9b274649ecef4f5b6f94520ae8a4b176707e40dadd01d85067"
+    },
+    {
+      "key": "Chrome.Bug",
+      "family": "Chrome",
+      "file": "Chrome/Bug.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Bug",
+      "sha256": "651bc700541ceef91b1d9dd830aa80b118b79417ad739fb66955ec65faf6364c"
+    },
+    {
+      "key": "Chrome.Bullseye",
+      "family": "Chrome",
+      "file": "Chrome/Bullseye.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Bullseye",
+      "sha256": "9c31c47688c3ae913e1a3c9eace2fd1f777510c9355cf56fbea62c617b7e3117"
+    },
+    {
+      "key": "Chrome.Burst",
+      "family": "Chrome",
+      "file": "Chrome/Burst.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Burst",
+      "sha256": "d133230b8fffa6f675c8e3d18d3e9e21d7d9fcd36c7ec798e48da45fe72829e0"
+    },
+    {
+      "key": "Chrome.Capsules",
+      "family": "Chrome",
+      "file": "Chrome/Capsules.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Capsules",
+      "sha256": "0fa2b6905f72c329472cca5add7b5cab86d84193c4d718c3ca5d05fcee046bf5"
+    },
+    {
+      "key": "Chrome.Caret",
+      "family": "Chrome",
+      "file": "Chrome/Caret.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CaretDown",
+      "sha256": "57522af80fa47e667a522c87065e4b21d1e391e2a55146e3d4b3a328b9e64b07"
+    },
+    {
+      "key": "Chrome.CaretDown",
+      "family": "Chrome",
+      "file": "Chrome/CaretDown.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CaretDown",
+      "sha256": "57522af80fa47e667a522c87065e4b21d1e391e2a55146e3d4b3a328b9e64b07"
+    },
+    {
+      "key": "Chrome.Pulldown",
+      "family": "Chrome",
+      "file": "Chrome/Pulldown.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CaretDown",
+      "sha256": "57522af80fa47e667a522c87065e4b21d1e391e2a55146e3d4b3a328b9e64b07"
+    },
+    {
+      "key": "Chrome.CaretLeft",
+      "family": "Chrome",
+      "file": "Chrome/CaretLeft.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CaretLeft",
+      "sha256": "0220e3b790bfce206686f297bb6090720b83ad5b672414bc6345625907502bcb"
+    },
+    {
+      "key": "Chrome.CaretRight",
+      "family": "Chrome",
+      "file": "Chrome/CaretRight.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CaretRight",
+      "sha256": "9f9ad65ab4d46bfd9fe8d690fb1d347615cf635eebcaea1bb9637296bba268e6"
+    },
+    {
+      "key": "Chrome.CarSide",
+      "family": "Chrome",
+      "file": "Chrome/CarSide.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CarSide",
+      "sha256": "afc598734c4f9811d4434bcf368ded5b3162b1013006b8047c7f70ed7a7be195"
+    },
+    {
+      "key": "Chrome.ChartLine",
+      "family": "Chrome",
+      "file": "Chrome/ChartLine.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ChartLine",
+      "sha256": "73d5f39f66ec3be9d39fce8541f5037ee6d33ea211e35f0f916ecbeafd5aba4d"
+    },
+    {
+      "key": "Chrome.CheckDouble",
+      "family": "Chrome",
+      "file": "Chrome/CheckDouble.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CheckDouble",
+      "sha256": "a87f3b9861043a1633e331480d7f9c32da5b9b2c961d91d3e71aff32f219d32a"
+    },
+    {
+      "key": "Chrome.CheckMixed",
+      "family": "Chrome",
+      "file": "Chrome/CheckMixed.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CheckMixed",
+      "sha256": "753994845d5e9e2a3fd6ec7ff604cc9b3263ef7365baa46880c1d56810b55f39"
+    },
+    {
+      "key": "Chrome.CheckOff",
+      "family": "Chrome",
+      "file": "Chrome/CheckOff.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CheckOff",
+      "sha256": "0c8c820ef9b8099ca24f01ec22a87ee2450e5dfd29c8bf1236ee8abd3e8ee54b"
+    },
+    {
+      "key": "Chrome.CheckOn",
+      "family": "Chrome",
+      "file": "Chrome/CheckOn.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CheckOn",
+      "sha256": "4a548edc9dd388b8953546ba3e2e39fb1c0ede5f5b3f206fb5c2513e297cc853"
+    },
+    {
+      "key": "Chrome.ChevronDown",
+      "family": "Chrome",
+      "file": "Chrome/ChevronDown.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ChevronDown",
+      "sha256": "497deee8a5674a5d06295a70f3f033679f8188bfc51de1c7158fa396cb3220d4"
+    },
+    {
+      "key": "Chrome.FoldDown",
+      "family": "Chrome",
+      "file": "Chrome/FoldDown.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ChevronDown",
+      "sha256": "497deee8a5674a5d06295a70f3f033679f8188bfc51de1c7158fa396cb3220d4"
+    },
+    {
+      "key": "Chrome.ChevronLeft",
+      "family": "Chrome",
+      "file": "Chrome/ChevronLeft.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ChevronLeft",
+      "sha256": "cbecde73262e7b37387ef9f96e36241136b5b91701c440f46ca280048a460b49"
+    },
+    {
+      "key": "Chrome.ChevronRight",
+      "family": "Chrome",
+      "file": "Chrome/ChevronRight.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ChevronRight",
+      "sha256": "ad19678604d3c0d7498de431b530449adb7e0989c522509edb0636a9e168d378"
+    },
+    {
+      "key": "Chrome.FoldRight",
+      "family": "Chrome",
+      "file": "Chrome/FoldRight.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ChevronRight",
+      "sha256": "ad19678604d3c0d7498de431b530449adb7e0989c522509edb0636a9e168d378"
+    },
+    {
+      "key": "Chrome.ChevronUp",
+      "family": "Chrome",
+      "file": "Chrome/ChevronUp.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ChevronUp",
+      "sha256": "bcfe4bc80554ee114140342722a4c8dc2c3b17ea078596a7efbf6b4bda72f371"
+    },
+    {
+      "key": "Chrome.Circle",
+      "family": "Chrome",
+      "file": "Chrome/Circle.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Circle",
+      "sha256": "e6764c746e0a8ccbf55a8bd53810540580a9191149540cc5243dffb9b9fc44f1"
+    },
+    {
+      "key": "Chrome.CircleCheck",
+      "family": "Chrome",
+      "file": "Chrome/CircleCheck.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CircleCheck",
+      "sha256": "2a85324906c181d0c9333f8ecdb50f24977b7a8af4346098eb58c0880e5e8d3e"
+    },
+    {
+      "key": "Chrome.CircleDot",
+      "family": "Chrome",
+      "file": "Chrome/CircleDot.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CircleDot",
+      "sha256": "7c4b6b22777ac16885818c1823b85aad40cfdd2d80189fe3f9cf12e9579d22da"
+    },
+    {
+      "key": "Chrome.CircleHalfStroke",
+      "family": "Chrome",
+      "file": "Chrome/CircleHalfStroke.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CircleHalfStroke",
+      "sha256": "d5890c3463e9394852f7848677d6eb183e7907aba567b1df654844aa6af7ce57"
+    },
+    {
+      "key": "Chrome.CircleNotch",
+      "family": "Chrome",
+      "file": "Chrome/CircleNotch.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CircleNotch",
+      "sha256": "b036de1906d28f63ce6aa7b681ed6a17c8e802cc4b50f06cb163fd6c8ddd03a9"
+    },
+    {
+      "key": "Chrome.CirclePlay",
+      "family": "Chrome",
+      "file": "Chrome/CirclePlay.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CirclePlay",
+      "sha256": "c72c486de9f220221100e0a07dc4e79a855a8f027e57fe7c5a47d09f86f02238"
+    },
+    {
+      "key": "Chrome.CircleQuestion",
+      "family": "Chrome",
+      "file": "Chrome/CircleQuestion.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CircleQuestion",
+      "sha256": "e6e4aa4b0f69177672fdd5acde376503ef1e910f0592f18daf0d0a2072cf84e6"
+    },
+    {
+      "key": "Chrome.CircleXmark",
+      "family": "Chrome",
+      "file": "Chrome/CircleXmark.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CircleXmark",
+      "sha256": "b1ced3bdced28870fe21947ae089f58249e2f798d33bbc8544030fbab51d7493"
+    },
+    {
+      "key": "Chrome.Clock",
+      "family": "Chrome",
+      "file": "Chrome/Clock.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Clock",
+      "sha256": "3bffcc862d1e84d700de1b654cccbb6b7b75ee703672899975f966dfed6ff2de"
+    },
+    {
+      "key": "Chrome.ClockRotateLeft",
+      "family": "Chrome",
+      "file": "Chrome/ClockRotateLeft.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ClockRotateLeft",
+      "sha256": "1450deeb3ab5ce46f510086c61476493fa0563c92a2252c1991cbbc25f7df860"
+    },
+    {
+      "key": "Chrome.Clone",
+      "family": "Chrome",
+      "file": "Chrome/Clone.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Clone",
+      "sha256": "ba2c8288e16e16bac6551795cce372e5d8b1bb470535d9cc9faa5f155e213517"
+    },
+    {
+      "key": "Chrome.Code",
+      "family": "Chrome",
+      "file": "Chrome/Code.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Code",
+      "sha256": "15d2ab73c030266473543a3cd83e9f88b51080c8ee6a20ff9857d0f5353ac16c"
+    },
+    {
+      "key": "Chrome.CodeBranch",
+      "family": "Chrome",
+      "file": "Chrome/CodeBranch.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CodeBranch",
+      "sha256": "3025c0174879cec743b229f45ff8e0ceae4c6247ae43f1a522ca0e598cb6d91c"
+    },
+    {
+      "key": "Chrome.Copy",
+      "family": "Chrome",
+      "file": "Chrome/Copy.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Copy",
+      "sha256": "6dfe6d8427235147851d8fb59e656a518d159a4f3287aead30819d49ce8ac809"
+    },
+    {
+      "key": "Chrome.Crop",
+      "family": "Chrome",
+      "file": "Chrome/Crop.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Crop",
+      "sha256": "f7cf064a4b3172d28a2c2b0b8908f424d289842b5672bb39d14cb8d90f0ca83a"
+    },
+    {
+      "key": "Chrome.Crosshairs",
+      "family": "Chrome",
+      "file": "Chrome/Crosshairs.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Crosshairs",
+      "sha256": "1d6eb8d7e0ac536d2939c2ee8008b3161fffd4355162907da312c160fc8a5117"
+    },
+    {
+      "key": "Chrome.Crown",
+      "family": "Chrome",
+      "file": "Chrome/Crown.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Crown",
+      "sha256": "dfcb7579377e4ea3ef834e8a9d3bd5dbbec30fb19a7b8025b166d4fef339f801"
+    },
+    {
+      "key": "Chrome.Cube",
+      "family": "Chrome",
+      "file": "Chrome/Cube.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Cube",
+      "sha256": "7df740969884c9ca54993ea310d1a5e11565f407457714a8f0f8399980da1bd4"
+    },
+    {
+      "key": "Chrome.Cubes",
+      "family": "Chrome",
+      "file": "Chrome/Cubes.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Cubes",
+      "sha256": "02a9de31c85bbc14d024e4805c736734b04e4238e73ec7d4912a6bd7f733140b"
+    },
+    {
+      "key": "Chrome.CubesStacked",
+      "family": "Chrome",
+      "file": "Chrome/CubesStacked.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CubesStacked",
+      "sha256": "07c6cf54d36f23e78c694774c576c8f756ffd4dab9a1b9d2add9fbbd1052d1c2"
+    },
+    {
+      "key": "Chrome.Database",
+      "family": "Chrome",
+      "file": "Chrome/Database.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Database",
+      "sha256": "d30ca5c14f43dd0320f4ebeb0284851e7d208c9a51fbcf2962c14d951fad3456"
+    },
+    {
+      "key": "Chrome.Desktop",
+      "family": "Chrome",
+      "file": "Chrome/Desktop.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Desktop",
+      "sha256": "46945e06afaf5139cc37d39b920f310bbdaa6d1d8f1ed4a05657c1e08fa9c760"
+    },
+    {
+      "key": "Chrome.DiamondTurnRight",
+      "family": "Chrome",
+      "file": "Chrome/DiamondTurnRight.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "DiamondTurnRight",
+      "sha256": "907a97b37d241469b92cf5a03c1267fff7a47ce9f11d779de715455b691b00ac"
+    },
+    {
+      "key": "Chrome.Display",
+      "family": "Chrome",
+      "file": "Chrome/Display.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Display",
+      "sha256": "6f1a304ddc8bb2009b8469bcb2449c66b75828f5e9ceb57eda436fcd2b1a5383"
+    },
+    {
+      "key": "Chrome.Download",
+      "family": "Chrome",
+      "file": "Chrome/Download.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Download",
+      "sha256": "0db2d87472b699d0fe2ff96737df5e1795075e6acadd090008fb16a3005369e0"
+    },
+    {
+      "key": "Chrome.DrawPolygon",
+      "family": "Chrome",
+      "file": "Chrome/DrawPolygon.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "DrawPolygon",
+      "sha256": "e294de9869286137d4f0d145ee139799a60d5b3650be7461096579b5ba0b45be"
+    },
+    {
+      "key": "Chrome.Droplet",
+      "family": "Chrome",
+      "file": "Chrome/Droplet.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Droplet",
+      "sha256": "1fd75d85a3089491f8ca2306ed2ef347ad5fb467e16af73b900eb43e623748b9"
+    },
+    {
+      "key": "Chrome.Eraser",
+      "family": "Chrome",
+      "file": "Chrome/Eraser.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Eraser",
+      "sha256": "ce2e40039df4c9ac6f1a650ac62e2ac948ce37ed105b63968e17b65967eb111d"
+    },
+    {
+      "key": "Chrome.Expand",
+      "family": "Chrome",
+      "file": "Chrome/Expand.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Expand",
+      "sha256": "de52be7876bed12557b9b7934ce690bce0b4107ec4d28b9a3b0d0f41d7d8e4c0"
+    },
+    {
+      "key": "Chrome.Explosion",
+      "family": "Chrome",
+      "file": "Chrome/Explosion.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Explosion",
+      "sha256": "00bc9db285a213c32fa1dbac9f2fcaabce1bdf04d7f544bf98f818c7b36d8810"
+    },
+    {
+      "key": "Chrome.FillDrip",
+      "family": "Chrome",
+      "file": "Chrome/FillDrip.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FillDrip",
+      "sha256": "12ca45a74557de7ab5da280d7eafb49ebc334132459c2699b32a8109c8020e96"
+    },
+    {
+      "key": "Chrome.Fingerprint",
+      "family": "Chrome",
+      "file": "Chrome/Fingerprint.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Fingerprint",
+      "sha256": "d000f6b784a30306eb88762547aa8e69e46281a4a90e300bb0fdce940af4f5ec"
+    },
+    {
+      "key": "Chrome.Flask",
+      "family": "Chrome",
+      "file": "Chrome/Flask.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Flask",
+      "sha256": "583ef2638f597123e24cd372ddc537c59ea3567d6025467a05771570337e6df6"
+    },
+    {
+      "key": "Chrome.FloppyDisk",
+      "family": "Chrome",
+      "file": "Chrome/FloppyDisk.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FloppyDisk",
+      "sha256": "361791fcdf6a6534a351037c473693409ef341f7d779eed30df2cf4a07c18cbc"
+    },
+    {
+      "key": "Chrome.FocusedCheckbox",
+      "family": "Chrome",
+      "file": "Chrome/FocusedCheckbox.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FocusedCheckbox",
+      "sha256": "a5bdb6a896c48a7994d66de653eb9b6e719cebfe2d060a6489d40ddc1a5a2879"
+    },
+    {
+      "key": "Chrome.FocusedCheckboxMixed",
+      "family": "Chrome",
+      "file": "Chrome/FocusedCheckboxMixed.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FocusedCheckboxMixed",
+      "sha256": "6457ec9d141c14b6daf14e19a3c9f5606c658c035f966d3772a3973172b8ea63"
+    },
+    {
+      "key": "Chrome.FocusedCheckboxOn",
+      "family": "Chrome",
+      "file": "Chrome/FocusedCheckboxOn.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FocusedCheckboxOn",
+      "sha256": "5867ff8867df666872879a2500d9435ae41e3e0848dd6818cadc4e145cbee9cf"
+    },
+    {
+      "key": "Chrome.Gamepad",
+      "family": "Chrome",
+      "file": "Chrome/Gamepad.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Gamepad",
+      "sha256": "c855af8b1178fe8f9bf0a20030cff7264b480d57a72142db8cd49c224192ebbf"
+    },
+    {
+      "key": "Chrome.Gauge",
+      "family": "Chrome",
+      "file": "Chrome/Gauge.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Gauge",
+      "sha256": "6632c0129bd5f115fc45d5f901da135f62c00d779534836f866eca69bb70d631"
+    },
+    {
+      "key": "Chrome.GaugeHigh",
+      "family": "Chrome",
+      "file": "Chrome/GaugeHigh.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "GaugeHigh",
+      "sha256": "36d392dc9edea86a9a709f379672bbd1b7aa8e0bf48c05b41239d20610f977cd"
+    },
+    {
+      "key": "Chrome.Globe",
+      "family": "Chrome",
+      "file": "Chrome/Globe.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Globe",
+      "sha256": "caea3c44b0e02ceb17eba7ac9eee1cbe491493bc21cc9739613a535d9ec015ee"
+    },
+    {
+      "key": "Chrome.Grip",
+      "family": "Chrome",
+      "file": "Chrome/Grip.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Grip",
+      "sha256": "d45c4aefdacc3420f8b31528f2c79b723d92a479344d0a1584f090557f657afd"
+    },
+    {
+      "key": "Chrome.GripLines",
+      "family": "Chrome",
+      "file": "Chrome/GripLines.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "GripLines",
+      "sha256": "62f9d6256a01760ac954f672929f1d50b56bf9b5e718393a4f2ef5c5540a5bf8"
+    },
+    {
+      "key": "Chrome.Hammer",
+      "family": "Chrome",
+      "file": "Chrome/Hammer.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Hammer",
+      "sha256": "1dd68a912b77249592b89b2e420ceb28dd66bca72dbede45895f34fc88befef8"
+    },
+    {
+      "key": "Chrome.HandPointRight",
+      "family": "Chrome",
+      "file": "Chrome/HandPointRight.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "HandPointRight",
+      "sha256": "c4c25763038b6edb52ee167cb2399b0b7153ea3ad25213b67b3ffe1bc383e767"
+    },
+    {
+      "key": "Chrome.HardDrive",
+      "family": "Chrome",
+      "file": "Chrome/HardDrive.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "HardDrive",
+      "sha256": "6a132bd082da7fd2dbe629c960b1a8432f78705dbca195a9218632ce1a6ac61b"
+    },
+    {
+      "key": "Chrome.HatWizard",
+      "family": "Chrome",
+      "file": "Chrome/HatWizard.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "HatWizard",
+      "sha256": "9e60189c24a71dac6c2a55a4e3bbd0cdc9201d6dd19e03e68358bd1dba697538"
+    },
+    {
+      "key": "Chrome.Heart",
+      "family": "Chrome",
+      "file": "Chrome/Heart.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Heart",
+      "sha256": "4da632ecfe196a2e14e6b57a1230c896969bb5fabf3e835e6080860c2f94458a"
+    },
+    {
+      "key": "Chrome.Hourglass",
+      "family": "Chrome",
+      "file": "Chrome/Hourglass.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Hourglass",
+      "sha256": "a3fcb7b3a243fa14ebee8ab0df1b82e4e827bfacea6d9dc6899ce092bbe2bfb3"
+    },
+    {
+      "key": "Chrome.Image",
+      "family": "Chrome",
+      "file": "Chrome/Image.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Image",
+      "sha256": "1bae1727a29578460eb165516cc2af7355e85953b07a006de90b99b12b382ad0"
+    },
+    {
+      "key": "Chrome.Images",
+      "family": "Chrome",
+      "file": "Chrome/Images.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Images",
+      "sha256": "712d11b581a0f20d2cdc9cc498ce8597c514f794412959a170b2d2068d65036a"
+    },
+    {
+      "key": "Chrome.Info",
+      "family": "Chrome",
+      "file": "Chrome/Info.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Info",
+      "sha256": "f1e84b1136e1965da28c1bdab639d66fd2d4c1a6a9d4ff5c91cc6558779ea75f"
+    },
+    {
+      "key": "Chrome.JetFighter",
+      "family": "Chrome",
+      "file": "Chrome/JetFighter.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "JetFighter",
+      "sha256": "d4b7a6a55cd0a1769b06a5c42a24b353331015666c51c4846598b09b19d59807"
+    },
+    {
+      "key": "Chrome.LayerGroup",
+      "family": "Chrome",
+      "file": "Chrome/LayerGroup.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "LayerGroup",
+      "sha256": "8ce46c68adc50968df7d3b16e951bd325b4246864a343d05ee82d193593a531c"
+    },
+    {
+      "key": "Chrome.Magnet",
+      "family": "Chrome",
+      "file": "Chrome/Magnet.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Magnet",
+      "sha256": "d331682d14de92e0b71084fffdd62fae46af94d68d3a829ab08833c2e3bb9ce2"
+    },
+    {
+      "key": "Chrome.Map",
+      "family": "Chrome",
+      "file": "Chrome/Map.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Map",
+      "sha256": "33bf113da5e102eea0ae76e4955b4c4fa9da708d8e2e23b320f490e0f4af6526"
+    },
+    {
+      "key": "Chrome.Microchip",
+      "family": "Chrome",
+      "file": "Chrome/Microchip.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Microchip",
+      "sha256": "857912f27c7c69cd63c89ee23e1b6ed3f618ad0efa8bc576551eec1dab4b399e"
+    },
+    {
+      "key": "Chrome.Mobile",
+      "family": "Chrome",
+      "file": "Chrome/Mobile.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Mobile",
+      "sha256": "f0bfac711f2e5c300fe893fda381dd572055636021f52b6d8718ebf1e5ff176e"
+    },
+    {
+      "key": "Chrome.MobileButton",
+      "family": "Chrome",
+      "file": "Chrome/MobileButton.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "MobileButton",
+      "sha256": "b4ea20bbd37d56baf00e4b6cbc2b1d9d585b959d3109ff1aca0ec11add9c7083"
+    },
+    {
+      "key": "Chrome.MobileScreen",
+      "family": "Chrome",
+      "file": "Chrome/MobileScreen.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "MobileScreen",
+      "sha256": "f781bdfc2ddfceaddbdfe0562cc78ebcc49d7f5993fecb6d5152c07d32d4f8a1"
+    },
+    {
+      "key": "Chrome.MobileScreenButton",
+      "family": "Chrome",
+      "file": "Chrome/MobileScreenButton.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "MobileScreenButton",
+      "sha256": "e00278793d67141625efcd972764bdad89b230293668deaabdf23b153d51116a"
+    },
+    {
+      "key": "Chrome.Mountain",
+      "family": "Chrome",
+      "file": "Chrome/Mountain.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Mountain",
+      "sha256": "25b6e7f7adf9055baa62bc55d082180af9ddb642a5204b5fccb8fdb7c98d9e20"
+    },
+    {
+      "key": "Chrome.ObjectGroup",
+      "family": "Chrome",
+      "file": "Chrome/ObjectGroup.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ObjectGroup",
+      "sha256": "a4486617520f025190ca5324e39df29318507fc7213452df22e181f470e0109e"
+    },
+    {
+      "key": "Chrome.Paintbrush",
+      "family": "Chrome",
+      "file": "Chrome/Paintbrush.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Paintbrush",
+      "sha256": "24b66f517cfeae6959f0aad6c76f3634b1327d1fcf40abc9d85ced6de34d7c1c"
+    },
+    {
+      "key": "Chrome.Palette",
+      "family": "Chrome",
+      "file": "Chrome/Palette.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Palette",
+      "sha256": "1691169c5aa9be642abf39d682ecfacf7a95a3b9fcb78911627d7b87f12e21f5"
+    },
+    {
+      "key": "Chrome.Paste",
+      "family": "Chrome",
+      "file": "Chrome/Paste.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Paste",
+      "sha256": "8fb68c2eccc2f976166bae279f11f501a90e230e4de25a27ddf0a1337352fa75"
+    },
+    {
+      "key": "Chrome.Pencil",
+      "family": "Chrome",
+      "file": "Chrome/Pencil.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Pencil",
+      "sha256": "44b1d160cccd24032621c48cec8a4935dcc24daf8d0403fee6fa73d9278b058a"
+    },
+    {
+      "key": "Chrome.PenToSquare",
+      "family": "Chrome",
+      "file": "Chrome/PenToSquare.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PenToSquare",
+      "sha256": "3f0a089275a86d02a4f2d8ce56cba1fd3c765b34cfd49a992196bd2940a15bfa"
+    },
+    {
+      "key": "Chrome.PuzzlePiece",
+      "family": "Chrome",
+      "file": "Chrome/PuzzlePiece.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PuzzlePiece",
+      "sha256": "32c18d9adaced3bb8ca2d3aeb0e6374c7bfc57ec2ff080b56e95519dcb180fcc"
+    },
+    {
+      "key": "Chrome.RadioOff",
+      "family": "Chrome",
+      "file": "Chrome/RadioOff.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "RadioOff",
+      "sha256": "c4e430af318f6009667c006b6fb20bf222fbecf0a938dbe56169f1b9e3c5a4f6"
+    },
+    {
+      "key": "Chrome.RadioOn",
+      "family": "Chrome",
+      "file": "Chrome/RadioOn.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "RadioOn",
+      "sha256": "89823d9d72aaf54d7bb0120eab54f5a74f9d809ece75a2f9202fa6865f27a947"
+    },
+    {
+      "key": "Chrome.RectangleList",
+      "family": "Chrome",
+      "file": "Chrome/RectangleList.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "RectangleList",
+      "sha256": "a0210806eadf5c2acefd97dc3e80f4995d21b880e90e4f40be26db6ecd266e32"
+    },
+    {
+      "key": "Chrome.Repeat",
+      "family": "Chrome",
+      "file": "Chrome/Repeat.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Repeat",
+      "sha256": "0a08d023e70226b5e0a3b24bf8cd1ca0bf28eaccf3ae6bc534ef618e57486300"
+    },
+    {
+      "key": "Chrome.Rotate",
+      "family": "Chrome",
+      "file": "Chrome/Rotate.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Rotate",
+      "sha256": "9f2771f8e72fb7ca57bd6d1d25143c80ef76e5a6b1e7e24cbc567204b83da895"
+    },
+    {
+      "key": "Chrome.RotateLeft",
+      "family": "Chrome",
+      "file": "Chrome/RotateLeft.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "RotateLeft",
+      "sha256": "172e6e766f1154f55928dd19c2c923304e1c16fffd4ce78c8f755583b3e9fc41"
+    },
+    {
+      "key": "Chrome.RotateRight",
+      "family": "Chrome",
+      "file": "Chrome/RotateRight.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "RotateRight",
+      "sha256": "0bb38a6b283ee1a356ec27fcc5a5880f2d05bb532ba7b1f0af17356265f70e8e"
+    },
+    {
+      "key": "Chrome.Route",
+      "family": "Chrome",
+      "file": "Chrome/Route.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Route",
+      "sha256": "8fa57d22f5ca4cf5b6f73a520edc39484c28839464da92229f3cc76f1749b655"
+    },
+    {
+      "key": "Chrome.Ruler",
+      "family": "Chrome",
+      "file": "Chrome/Ruler.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Ruler",
+      "sha256": "c6e9d6c36e835cb6e2c268cb35d4f898247799273c0d5eef68aadfc7116671be"
+    },
+    {
+      "key": "Chrome.RulerHorizontal",
+      "family": "Chrome",
+      "file": "Chrome/RulerHorizontal.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "RulerHorizontal",
+      "sha256": "2a3e1a9a0b51064e7ee80f5946b92005e4387a8016cbafb011b7fea76012c630"
+    },
+    {
+      "key": "Chrome.ScaleBalanced",
+      "family": "Chrome",
+      "file": "Chrome/ScaleBalanced.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ScaleBalanced",
+      "sha256": "af6af9b08caefdfefa9dcd39c03a640792d5528999c63e0f68cf3c117c5dc619"
+    },
+    {
+      "key": "Chrome.Scissors",
+      "family": "Chrome",
+      "file": "Chrome/Scissors.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Scissors",
+      "sha256": "51e78a97bbe7e362662d08ae9f78059df02c32241be36c4a5719b7ed1561692f"
+    },
+    {
+      "key": "Chrome.Shapes",
+      "family": "Chrome",
+      "file": "Chrome/Shapes.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Shapes",
+      "sha256": "bbdd1d1d5fd8fc4a10c770ede7457865161ee2a8b68faad25d59248d669032c0"
+    },
+    {
+      "key": "Chrome.Sitemap",
+      "family": "Chrome",
+      "file": "Chrome/Sitemap.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Sitemap",
+      "sha256": "e350ef956a7f4cce9eabefa00f454a214c27f0ab7f2bbabc31e64d0b179deb1c"
+    },
+    {
+      "key": "Types.SortingGroup",
+      "family": "Types",
+      "file": "Types/SortingGroup.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "SortingGroup",
+      "sha256": "93b3e8081bd732f4aeee1094292ba7ede9370e156825dafd3b59a4bdc0a858fc"
+    },
+    {
+      "key": "Chrome.Spinner",
+      "family": "Chrome",
+      "file": "Chrome/Spinner.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Spinner",
+      "sha256": "76400a31041232a55ed0a998d619130fc72e65a5354b4f268e5811c7e8730134"
+    },
+    {
+      "key": "Chrome.SprayCanSparkles",
+      "family": "Chrome",
+      "file": "Chrome/SprayCanSparkles.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "SprayCanSparkles",
+      "sha256": "06800592970728737f8b9b785e4c06db17801079e00d9bf16e69c42e6e4eaf4f"
+    },
+    {
+      "key": "Chrome.Square",
+      "family": "Chrome",
+      "file": "Chrome/Square.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Square",
+      "sha256": "01709946f44322277a1133643fdf69d7810d04a11abe0863a8d7f1e41f983a59"
+    },
+    {
+      "key": "Chrome.SquareCheck",
+      "family": "Chrome",
+      "file": "Chrome/SquareCheck.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "SquareCheck",
+      "sha256": "356510a99d2974a67d66eb5defce74cd9c47b73c74f11cdf2e5e0f909396cf46"
+    },
+    {
+      "key": "Chrome.Stamp",
+      "family": "Chrome",
+      "file": "Chrome/Stamp.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Stamp",
+      "sha256": "7557a1633d459b331b4373279181cb520b402d7347075556c9c1dfe86e106f74"
+    },
+    {
+      "key": "Chrome.Star",
+      "family": "Chrome",
+      "file": "Chrome/Star.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Star",
+      "sha256": "e1efea87f8e77989d8442924ce29e2b55f84468d5b4e23e70fa94cc3659b8b8a"
+    },
+    {
+      "key": "Chrome.StarOutline",
+      "family": "Chrome",
+      "file": "Chrome/StarOutline.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "StarOutline",
+      "sha256": "13cca6e43f1380cd3d101a55fe9f056c016686dd7e2dd907c37b3cfb0a5a406f"
+    },
+    {
+      "key": "Chrome.Sun",
+      "family": "Chrome",
+      "file": "Chrome/Sun.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Sun",
+      "sha256": "783f8700a9ae27974f837862284f0a99fc6a72cd47f40a209d2b51a622d5ffb0"
+    },
+    {
+      "key": "Chrome.T",
+      "family": "Chrome",
+      "file": "Chrome/T.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "T",
+      "sha256": "dd7f392d2ce88835cbebd9ba8d32d9427476f34bb4a97208fb1824485df18165"
+    },
+    {
+      "key": "Chrome.Table",
+      "family": "Chrome",
+      "file": "Chrome/Table.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Table",
+      "sha256": "d3a4a03037510fb4dd1f93d3db59669a92aa08e68251fe22549c0f138dacc30d"
+    },
+    {
+      "key": "Chrome.TableCells",
+      "family": "Chrome",
+      "file": "Chrome/TableCells.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "TableCells",
+      "sha256": "6cbd8222c1dc99565e6d1db833271cd84c14fdb659f8897d27f8aa41407f1a09"
+    },
+    {
+      "key": "Chrome.TableCellsLarge",
+      "family": "Chrome",
+      "file": "Chrome/TableCellsLarge.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "TableCellsLarge",
+      "sha256": "11eb14dd6e3fc226c327dd71b4503da9c950fdd46668f67cb6a434fd8b75135e"
+    },
+    {
+      "key": "Chrome.Tag",
+      "family": "Chrome",
+      "file": "Chrome/Tag.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Tag",
+      "sha256": "b8eb76a692d762bfc0c82677a0f46b24e06ee34fb88241970c30a48d279ab16d"
+    },
+    {
+      "key": "Chrome.Tags",
+      "family": "Chrome",
+      "file": "Chrome/Tags.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Tags",
+      "sha256": "4664f20832a1623e095bfbd9eb8304c83b74d57218a7b86d58b14df60b3d6ab6"
+    },
+    {
+      "key": "Chrome.Terminal",
+      "family": "Chrome",
+      "file": "Chrome/Terminal.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Terminal",
+      "sha256": "02c4045cdaed7f5afc7463f41a43af4d79a827c9ec82146351ff3f392737a936"
+    },
+    {
+      "key": "Chrome.Trash",
+      "family": "Chrome",
+      "file": "Chrome/Trash.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Trash",
+      "sha256": "fcd3a08345a40779e04821300eefb971ecc798769142961d193c1dd46385c568"
+    },
+    {
+      "key": "Chrome.User",
+      "family": "Chrome",
+      "file": "Chrome/User.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "User",
+      "sha256": "781785417cd46ca5269a131d466bfadacd19e37873b9a7b7f5cd28020219ea8f"
+    },
+    {
+      "key": "Chrome.Users",
+      "family": "Chrome",
+      "file": "Chrome/Users.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Users",
+      "sha256": "3fb9a3a0ecc80b9ba227153c0b1bc1255520f8caf7f7289991e0fe7a456d99d2"
+    },
+    {
+      "key": "Chrome.UserSecret",
+      "family": "Chrome",
+      "file": "Chrome/UserSecret.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "UserSecret",
+      "sha256": "215444cdd7554e19b554b21268dde0a5316b0cfb8a61e90a337f3d2d1bc1e789"
+    },
+    {
+      "key": "Chrome.VectorSquare",
+      "family": "Chrome",
+      "file": "Chrome/VectorSquare.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "VectorSquare",
+      "sha256": "7e12aa6663f6700c04d14ec594d79644db1856d32a999517e2134241591dfbae"
+    },
+    {
+      "key": "Chrome.WandMagicSparkles",
+      "family": "Chrome",
+      "file": "Chrome/WandMagicSparkles.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "WandMagicSparkles",
+      "sha256": "807c487afbf939642068a6bcf56c71ebb8462094c232d80a4f28c4380ee66976"
+    },
+    {
+      "key": "Chrome.WaveSquare",
+      "family": "Chrome",
+      "file": "Chrome/WaveSquare.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "WaveSquare",
+      "sha256": "3e86b1d5b4a5f7b271eac4c4a52c7260169c0b692cdedfdd37e8eaafefa12b79"
+    },
+    {
+      "key": "Chrome.Wind",
+      "family": "Chrome",
+      "file": "Chrome/Wind.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Wind",
+      "sha256": "09e2ad770101a3ad7d62afda2099a7b46099ec5591c423167685061114999c7b"
+    },
+    {
+      "key": "Chrome.WindowMaximize",
+      "family": "Chrome",
+      "file": "Chrome/WindowMaximize.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "WindowMaximize",
+      "sha256": "0a10d7c5996f3f9bcdb5ec86a726319562e488e8432a6b869aefdd7908007530"
+    },
+    {
+      "key": "Chrome.X",
+      "family": "Chrome",
+      "file": "Chrome/X.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "X",
+      "sha256": "4b4b12ca00c0748aa7806223c4c1d7f84a67e60e82212fb66393885f58a087c1"
+    },
+    {
+      "key": "Types.Folder",
+      "family": "Types",
+      "file": "Types/Folder.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Folder",
+      "sha256": "5ea1450927e427f967480a9124fc73ef7549d83454127be69efa2dbf309d1497"
+    },
+    {
+      "key": "Types.FolderOpen",
+      "family": "Types",
+      "file": "Types/FolderOpen.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FolderOpen",
+      "sha256": "8272b80c0c1cda664fdcf7c844727fba98a51cebab114fec5df238e436c1eaf2"
+    },
+    {
+      "key": "Types.FolderEmpty",
+      "family": "Types",
+      "file": "Types/FolderEmpty.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FolderEmpty",
+      "sha256": "3fd1ad04cc8bf9cbb076a1f6be12945ad0aaf9a1b90eb46be39be97df672370c"
+    },
+    {
+      "key": "Types.FolderFavorite",
+      "family": "Types",
+      "file": "Types/FolderFavorite.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FolderFavorite",
+      "sha256": "9f2b7cc91da19ec48e8f5f2887cb2fe62b67f0f84f97de374f37151dc0e9c6ae"
+    },
+    {
+      "key": "Types.FolderPlus",
+      "family": "Types",
+      "file": "Types/FolderPlus.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FolderPlus",
+      "sha256": "1b4d41925804be8ccdba40f2ff02a6afabe99ecb77b23dc45af37c466aac93b5"
+    },
+    {
+      "key": "Types.FolderTree",
+      "family": "Types",
+      "file": "Types/FolderTree.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FolderTree",
+      "sha256": "10ba35a63b491d7bc81a1eebd67a6920c4213a2fe66d4e1fb4b05907bcbeb3b7"
+    },
+    {
+      "key": "Types.PrefabNormal",
+      "family": "Types",
+      "file": "Types/PrefabNormal.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Prefab",
+      "sha256": "f3645ab197f0637ed21174ed4664ce6f5fcdee21bd364c789ed01c025422cc6d"
+    },
+    {
+      "key": "Types.PrefabModel",
+      "family": "Types",
+      "file": "Types/PrefabModel.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PrefabModel",
+      "sha256": "5ea5c308b49d3bdae5a452265485ac060fc7108833c471babf8a3449fd672f3c"
+    },
+    {
+      "key": "Types.PrefabMissingReference",
+      "family": "Types",
+      "file": "Types/PrefabMissingReference.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PrefabMissingReference",
+      "sha256": "be36ae241859c7c819a177f1259d95a6be17be29368b133a627831db0b902586"
+    },
+    {
+      "key": "Types.SceneAsset",
+      "family": "Types",
+      "file": "Types/SceneAsset.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "SceneAsset",
+      "sha256": "81b16cea0764b6253a908cf8ccb4397fd2f0bec921c74f637d8e653ed3657069"
+    },
+    {
+      "key": "Types.Script",
+      "family": "Types",
+      "file": "Types/Script.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Script",
+      "sha256": "7cc93775acaa0988e7e3d3ee2c9659036621378925e525b31742318b53e1a44c"
+    },
+    {
+      "key": "Types.ScriptableObject",
+      "family": "Types",
+      "file": "Types/ScriptableObject.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ScriptableObject",
+      "sha256": "9e0766dec8e2fa2127d8f466c28b4d3f93eed8e2b08a42f3086c08ab7daae282"
+    },
+    {
+      "key": "Types.TextAsset",
+      "family": "Types",
+      "file": "Types/TextAsset.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "TextAsset",
+      "sha256": "9335d9aa1b07167f97982cfa7099a34d8fc655e9f1492361010218fb65e2ab7f"
+    },
+    {
+      "key": "Types.DefaultAsset",
+      "family": "Types",
+      "file": "Types/DefaultAsset.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "DefaultAsset",
+      "sha256": "a6b834f8b9eef3429a8b23bc1fdebeee0f81ec73bc434281517f14f78976b4c7"
+    },
+    {
+      "key": "Types.MetaFile",
+      "family": "Types",
+      "file": "Types/MetaFile.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "MetaFile",
+      "sha256": "b42ed6d3fc229af7a1aaa9bdd0cad6bf4921aa3593463ed71ed1f1a097dd006a"
+    },
+    {
+      "key": "Types.Package",
+      "family": "Types",
+      "file": "Types/Package.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Package",
+      "sha256": "f90e9eb6ba67a0651dfc2b01756c38c8358847fff3c9f5f4f1a15c58943a1db5"
+    },
+    {
+      "key": "Types.PackageManager",
+      "family": "Types",
+      "file": "Types/PackageManager.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PackageManager",
+      "sha256": "86a9712da278a532a512c1ad011a950712d66706a5858c6ab66c848201dcf748"
+    },
+    {
+      "key": "Types.Clipboard",
+      "family": "Types",
+      "file": "Types/Clipboard.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Clipboard",
+      "sha256": "d8c8da4ac7eee5e27bb255c1787a8d2941f129d36ef763f35c1426343dc95d65"
+    },
+    {
+      "key": "Types.Cloud",
+      "family": "Types",
+      "file": "Types/Cloud.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Cloud",
+      "sha256": "7b933144a2a342b3b3c18c11d4a79f9a59f3bed68c4b103e44dec2e171f4bca3"
+    },
+    {
+      "key": "Types.CloudArrowDown",
+      "family": "Types",
+      "file": "Types/CloudArrowDown.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CloudArrowDown",
+      "sha256": "b77e0642ff32a2c7b22f72c17e05a37d0bf99f9ecc9507057824f86042b4daba"
+    },
+    {
+      "key": "Types.CloudArrowUp",
+      "family": "Types",
+      "file": "Types/CloudArrowUp.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CloudArrowUp",
+      "sha256": "7b573c80122b931903011290bc996dbf52923c649edb92acff82b8fb7b93ee79"
+    },
+    {
+      "key": "Types.CloudMoon",
+      "family": "Types",
+      "file": "Types/CloudMoon.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CloudMoon",
+      "sha256": "3591fa90d65d5d4a341198631432414784d327c08013422e02e4ab47fece85ae"
+    },
+    {
+      "key": "Types.File",
+      "family": "Types",
+      "file": "Types/File.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "File",
+      "sha256": "abcef8db44de9cbb01391694c81d7ccaf56e894b79f3f828ddbaa16c2de57dd3"
+    },
+    {
+      "key": "Types.FileArrowUp",
+      "family": "Types",
+      "file": "Types/FileArrowUp.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FileArrowUp",
+      "sha256": "500fc951e248179c25be3df82037b6ca4bc293e97797f9e8ea4fa3211b94f43a"
+    },
+    {
+      "key": "Types.FileAudio",
+      "family": "Types",
+      "file": "Types/FileAudio.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FileAudio",
+      "sha256": "a5d93295f2b7e50cb3ff4a7bea90c83034b7e8f55cead15965b9b41eb0471420"
+    },
+    {
+      "key": "Chrome.FileCirclePlus",
+      "family": "Chrome",
+      "file": "Chrome/FileCirclePlus.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FileCirclePlus",
+      "sha256": "3206264293bb4496657714ae4e1c69d56a7a0dc987c062746f7dd77092d6333e"
+    },
+    {
+      "key": "Types.FileCirclePlus",
+      "family": "Types",
+      "file": "Types/FileCirclePlus.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FileCirclePlus",
+      "sha256": "e6dcb17599fbe75a0e6077a3a10c0ea7720a97fa044d6f5cb3d2b715b0056491"
+    },
+    {
+      "key": "Types.FileCode",
+      "family": "Types",
+      "file": "Types/FileCode.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FileCode",
+      "sha256": "d674ebb54cac459ddee8c06b4b04e5fe72dc523ef0a781de46e3c72578919d52"
+    },
+    {
+      "key": "Types.FileExport",
+      "family": "Types",
+      "file": "Types/FileExport.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FileExport",
+      "sha256": "9ab777c29c32b31ce7c6f9cb1bae7abd3294ab248d0f94b450207a1afdd4d048"
+    },
+    {
+      "key": "Types.FileImage",
+      "family": "Types",
+      "file": "Types/FileImage.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FileImage",
+      "sha256": "5b57a01df9e99f44dd422aacf948c58d95830c57f7106df7918eec26381b5f62"
+    },
+    {
+      "key": "Types.FileImport",
+      "family": "Types",
+      "file": "Types/FileImport.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FileImport",
+      "sha256": "f873dc2fb43df5ee7beb7aeb46bd75178f61e364c9733e81cf31940cdbdfe3d7"
+    },
+    {
+      "key": "Types.FileLines",
+      "family": "Types",
+      "file": "Types/FileLines.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FileLines",
+      "sha256": "197893bc6e67fc658abffe0dcb2a9fa1d8a819dfb0878b09b65fbe15968ffa5b"
+    },
+    {
+      "key": "Types.FilePdf",
+      "family": "Types",
+      "file": "Types/FilePdf.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FilePdf",
+      "sha256": "428fefbff20dbcedabfdfcede5c5469c0a134eb19c7ac234d4c67bf6783f5d08"
+    },
+    {
+      "key": "Types.FileVideo",
+      "family": "Types",
+      "file": "Types/FileVideo.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FileVideo",
+      "sha256": "391682118f7c2655a25004a6d63632d2d50ecb0c89cb6402737cacc9986af635"
+    },
+    {
+      "key": "Types.FileZipper",
+      "family": "Types",
+      "file": "Types/FileZipper.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FileZipper",
+      "sha256": "e842dad6fd4a3dec887cb9672f1f9d6ae7788029d1b3294ad3805fa3436d1e49"
+    },
+    {
+      "key": "Types.GameObject",
+      "family": "Types",
+      "file": "Types/GameObject.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "GameObject",
+      "sha256": "aca8f9549f223dfb32d89df1ccd5d9d82375153cecd1720ddf9f7369c899810c"
+    },
+    {
+      "key": "Types.Transform",
+      "family": "Types",
+      "file": "Types/Transform.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Transform",
+      "sha256": "d7eb3a78dd540ea020e2ecc84cff5ca394e0c7c2ca722e9768ab22f3d3ab32e1"
+    },
+    {
+      "key": "Types.RectTransform",
+      "family": "Types",
+      "file": "Types/RectTransform.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "RectTransform",
+      "sha256": "6b06b6b2a8180ea89c8f0faf36b7d8f4a41e3dc5aeb7ae715217e7061c2d7015"
+    },
+    {
+      "key": "Chrome.Camera",
+      "family": "Chrome",
+      "file": "Chrome/Camera.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Camera",
+      "sha256": "fab1913ff6a036df52913b7b30ed556da4138ee0f1f8a652c93ebea01c62be67"
+    },
+    {
+      "key": "Types.Camera",
+      "family": "Types",
+      "file": "Types/Camera.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Camera",
+      "sha256": "3353aac48f9e8775b1f98e9cac2f72065b11d124fab6a9f4f658ce199d1c987a"
+    },
+    {
+      "key": "Types.Light",
+      "family": "Types",
+      "file": "Types/Light.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Light",
+      "sha256": "43ed51a0155edededd577c729baccbc452fbac5695a6f94ee9be573a5d94d7cf"
+    },
+    {
+      "key": "Types.DirectionalLight",
+      "family": "Types",
+      "file": "Types/DirectionalLight.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "DirectionalLight",
+      "sha256": "7517d5f03585a774e934273f1332ae7f145aa26fba8c822a0f000387cc36e664"
+    },
+    {
+      "key": "Types.PointLight",
+      "family": "Types",
+      "file": "Types/PointLight.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PointLight",
+      "sha256": "c2d18de8d051ff4776af2e4150f3217daea0f262c9919b88fb23a9cf2f855ab5"
+    },
+    {
+      "key": "Types.SpotLight",
+      "family": "Types",
+      "file": "Types/SpotLight.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "SpotLight",
+      "sha256": "415f9e33a977321134b89b7be3c946d4de034d7f8919549f264ec90042d9fcb3"
+    },
+    {
+      "key": "Types.Material",
+      "family": "Types",
+      "file": "Types/Material.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Material",
+      "sha256": "7aaee5a1f7b889cda12ccc3c2ed934fc348f638a23f3934444fd3b726a67d7fd"
+    },
+    {
+      "key": "Types.Mesh",
+      "family": "Types",
+      "file": "Types/Mesh.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Mesh",
+      "sha256": "a9b4d5909ae78c0b2dbf199ac7aa014301a93f101fae4b5f336b69403bc014fe"
+    },
+    {
+      "key": "Types.MeshRenderer",
+      "family": "Types",
+      "file": "Types/MeshRenderer.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "MeshRenderer",
+      "sha256": "d1c880d690f11330ff0d88389bc163a8d2d3729feacdac56321401cd18e18bbf"
+    },
+    {
+      "key": "Types.SkinnedMeshRenderer",
+      "family": "Types",
+      "file": "Types/SkinnedMeshRenderer.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "SkinnedMeshRenderer",
+      "sha256": "ad6de37aa2c053cb82dac820b8ae56e66aa5ff9038d60de33b5b37ef9be13f25"
+    },
+    {
+      "key": "Types.Texture2D",
+      "family": "Types",
+      "file": "Types/Texture2D.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Texture2D",
+      "sha256": "7861b90f10d8d78da33645c0e8b12f69e7c47369c4d3628a0d1e6587701b6e04"
+    },
+    {
+      "key": "Types.Shader",
+      "family": "Types",
+      "file": "Types/Shader.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Shader",
+      "sha256": "1219418f08d33773467cb9dbdcb40f61848b4b087148ef30e99b4aed481cfc47"
+    },
+    {
+      "key": "Types.ParticleSystem",
+      "family": "Types",
+      "file": "Types/ParticleSystem.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ParticleSystem",
+      "sha256": "ec13cc44b070ff3771cf1b24e178fe7d13a7d52ed266cc0814fec7c47300629e"
+    },
+    {
+      "key": "Types.VisualEffect",
+      "family": "Types",
+      "file": "Types/VisualEffect.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "VisualEffect",
+      "sha256": "f846b9ffcc2fd7ec68b8335040c2b3bf92dea2afa5cdbfb5dd82e93102bbf9dc"
+    },
+    {
+      "key": "Types.CGProgram",
+      "family": "Types",
+      "file": "Types/CGProgram.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CGProgram",
+      "sha256": "c68d9d527d0ed6600d93442253e17ca68b7e8f66172e8ec38e14ecb06c510f37"
+    },
+    {
+      "key": "Types.ComputeShader",
+      "family": "Types",
+      "file": "Types/ComputeShader.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ComputeShader",
+      "sha256": "df7d9786b5004939224a3e46c3bc7f580c436aa9f39cf9064fa81a6964d7338b"
+    },
+    {
+      "key": "Types.Cubemap",
+      "family": "Types",
+      "file": "Types/Cubemap.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Cubemap",
+      "sha256": "8f44926b63262763fb0d2b27af43fb64e06348349454ed2c4e61a27ac42c0cbd"
+    },
+    {
+      "key": "Types.Decal",
+      "family": "Types",
+      "file": "Types/Decal.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Decal",
+      "sha256": "d34ecc9861a0998287a0a89e74e7f7a5232b44ff0ca166588855d490830603a7"
+    },
+    {
+      "key": "Types.EditorSettings",
+      "family": "Types",
+      "file": "Types/EditorSettings.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "EditorSettings",
+      "sha256": "843afa3fc49d132e9241b8e6bafa320793bfa8a5e2b35edd800f261a03e6c7a1"
+    },
+    {
+      "key": "Chrome.Lightbulb",
+      "family": "Chrome",
+      "file": "Chrome/Lightbulb.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Lightbulb",
+      "sha256": "59a531a45fad567c91a00baca2b26bb04bf8397d1664cdb78f67f1db0662b361"
+    },
+    {
+      "key": "Types.LightProbeGroup",
+      "family": "Types",
+      "file": "Types/LightProbeGroup.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "LightProbeGroup",
+      "sha256": "73b8cc6e1f5288bb84e8ebf4f7d8ee88853180bc7380a207b09f1a52350d673f"
+    },
+    {
+      "key": "Types.LineRenderer",
+      "family": "Types",
+      "file": "Types/LineRenderer.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "LineRenderer",
+      "sha256": "a7c66335519b6a489e9b331f182e122baa46d468d4da514a56626686ff71b766"
+    },
+    {
+      "key": "Types.LODGroup",
+      "family": "Types",
+      "file": "Types/LODGroup.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "LODGroup",
+      "sha256": "3f352758aeff4c5c719949c053fe2ad429a97fcf5bbb951d9b50130a4f94fb9c"
+    },
+    {
+      "key": "Types.MissingComponent",
+      "family": "Types",
+      "file": "Types/MissingComponent.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "MissingComponent",
+      "sha256": "a4f076cd5e2eedc39e73005ff92b42d4ee9358ea180ec7d2199efc10cd878340"
+    },
+    {
+      "key": "Types.ReflectionProbe",
+      "family": "Types",
+      "file": "Types/ReflectionProbe.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "ReflectionProbe",
+      "sha256": "86cffb91672dd51fa7a36ce5eba5466c672534a9193907a7ab72b7fc835b7d9b"
+    },
+    {
+      "key": "Types.StateMachine",
+      "family": "Types",
+      "file": "Types/StateMachine.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "StateMachine",
+      "sha256": "9739d5a415472a96ca381c203cee11f67c0fd15d1f045162b19b6277cb2b83a4"
+    },
+    {
+      "key": "Types.Volume",
+      "family": "Types",
+      "file": "Types/Volume.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Volume",
+      "sha256": "861e69ef7fc388b0f123cbe381490f0062fe72d64aa228365ddbd1e595d300e7"
+    },
+    {
+      "key": "Types.AnimationClip",
+      "family": "Types",
+      "file": "Types/AnimationClip.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "AnimationClip",
+      "sha256": "387de8227c3114c262521b8e3ae4aeee72f5c773bb8beea6cf1cf8dcfbb3b42d"
+    },
+    {
+      "key": "Types.AnimatorController",
+      "family": "Types",
+      "file": "Types/AnimatorController.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "AnimatorController",
+      "sha256": "ebb28ce35c950bfaa31e2093a2e8ea02af23e04e418b07b5b6fab42b5f4791b3"
+    },
+    {
+      "key": "Types.Animation",
+      "family": "Types",
+      "file": "Types/Animation.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Animation",
+      "sha256": "b136547926d3f322b25817335b3c3ccec1979c1153a7cbef8030630ef8e70dce"
+    },
+    {
+      "key": "Types.Animator",
+      "family": "Types",
+      "file": "Types/Animator.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Animator",
+      "sha256": "f1379fa15035036a4dc973c25c5c4b9da1ba75ed27e367d5f89cac2dc965e8a0"
+    },
+    {
+      "key": "Types.AnimatorOverrideController",
+      "family": "Types",
+      "file": "Types/AnimatorOverrideController.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "AnimatorOverrideController",
+      "sha256": "b160002c727b6d366601e81fe956c10ecc8a93b9e3b79bf5bb20809d4a3003e2"
+    },
+    {
+      "key": "Types.BlendTree",
+      "family": "Types",
+      "file": "Types/BlendTree.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "BlendTree",
+      "sha256": "6a5b5a7668376ddabdec1de070996fe994ab59685e2b9180d5915701917833c3"
+    },
+    {
+      "key": "Types.Avatar",
+      "family": "Types",
+      "file": "Types/Avatar.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Avatar",
+      "sha256": "d1a6ae66cee8df27c4a76093f3a89bdeea504d970c483303be9752e5c83aee52"
+    },
+    {
+      "key": "Types.AvatarMask",
+      "family": "Types",
+      "file": "Types/AvatarMask.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "AvatarMask",
+      "sha256": "de42bd709bbdf0c47b0ffd072e573ad56d3fd1b6d64da63eb8e7d0dd17dbf06f"
+    },
+    {
+      "key": "Types.AudioClip",
+      "family": "Types",
+      "file": "Types/AudioClip.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "AudioClip",
+      "sha256": "56440a8452adaf6f69e0e60752fe8f57cd6a06bbf20e0ff360b90c6ed4a79f74"
+    },
+    {
+      "key": "Types.AudioSource",
+      "family": "Types",
+      "file": "Types/AudioSource.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "AudioSource",
+      "sha256": "7ea81f45ed92d9a31a68d6eed7fba0b09c0752b99812af4b7a18291873a97c09"
+    },
+    {
+      "key": "Types.AudioListener",
+      "family": "Types",
+      "file": "Types/AudioListener.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "AudioListener",
+      "sha256": "9cda866774d88c0b68acca25563951d894e93d62da209e66b43baf4362017b32"
+    },
+    {
+      "key": "Types.AudioMixer",
+      "family": "Types",
+      "file": "Types/AudioMixer.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "AudioMixer",
+      "sha256": "461e238664ca7cf67c98b751ce7ec4589f74e4d91a8066c2cb12868c6f495692"
+    },
+    {
+      "key": "Types.Bone",
+      "family": "Types",
+      "file": "Types/Bone.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Bone",
+      "sha256": "a550bc1e0da37ced9513247027b191fab1b10875d8e07042e3c120bbedb05599"
+    },
+    {
+      "key": "Types.Film",
+      "family": "Types",
+      "file": "Types/Film.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Film",
+      "sha256": "25468871db1a9d5b55c50dd2f0c2bf47ba51ba6bb9be18d4f843d956bc4765c7"
+    },
+    {
+      "key": "Types.Headphones",
+      "family": "Types",
+      "file": "Types/Headphones.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Headphones",
+      "sha256": "ef134614a129cb340ce888e7f76d8859be1ce98bc40e57f6882328bd529e00b9"
+    },
+    {
+      "key": "Types.MovieTexture",
+      "family": "Types",
+      "file": "Types/MovieTexture.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "MovieTexture",
+      "sha256": "35d13458cb377cab6f608971e20a7765ff89853ec163555375be7075d65d344a"
+    },
+    {
+      "key": "Types.Music",
+      "family": "Types",
+      "file": "Types/Music.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Music",
+      "sha256": "a2f66bae97ddd8fc2d2cd6072e4750afc470a8ef8deeaf9ce14eae2f31843820"
+    },
+    {
+      "key": "Types.PersonRunning",
+      "family": "Types",
+      "file": "Types/PersonRunning.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PersonRunning",
+      "sha256": "8646e5559d6abe4a9fb175931a1852341cfc592cf1a940f78756096de24c1b30"
+    },
+    {
+      "key": "Types.PersonWalking",
+      "family": "Types",
+      "file": "Types/PersonWalking.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PersonWalking",
+      "sha256": "65646ac859fc36d24ac341c718646cbd991e1653c542170b6552a956f6c2128a"
+    },
+    {
+      "key": "Types.Video",
+      "family": "Types",
+      "file": "Types/Video.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Video",
+      "sha256": "ea8ab68909a36ce467ad78a475cc7947716aa2729c16cb259bfc715b731e3a9d"
+    },
+    {
+      "key": "Types.Rigidbody",
+      "family": "Types",
+      "file": "Types/Rigidbody.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Rigidbody",
+      "sha256": "c5e465689827835c387d843aefd862d0465f6c758bdbb3d2098e062e4c736a7d"
+    },
+    {
+      "key": "Types.Rigidbody2D",
+      "family": "Types",
+      "file": "Types/Rigidbody2D.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Rigidbody2D",
+      "sha256": "c5b23b6890c572feb8301273f35fc17614f577aa505bf1855a0435a98f630e8a"
+    },
+    {
+      "key": "Types.BoxCollider2D",
+      "family": "Types",
+      "file": "Types/BoxCollider2D.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "BoxCollider2D",
+      "sha256": "ff33156597f51c4e7e0190fadf7b083685d2b3e2a505af57905a23f111626e28"
+    },
+    {
+      "key": "Types.SphereCollider",
+      "family": "Types",
+      "file": "Types/SphereCollider.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "SphereCollider",
+      "sha256": "77dd5fcbbe85a9d0ab2638f958ca7d44e0c5b7a59fcb183706a6810afd3502b1"
+    },
+    {
+      "key": "Types.CircleCollider2D",
+      "family": "Types",
+      "file": "Types/CircleCollider2D.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CircleCollider2D",
+      "sha256": "fb5f01a5021878e7ca80a04c84a8f6a29843f11467c9a9a3432754d86bab6ef1"
+    },
+    {
+      "key": "Types.CapsuleCollider",
+      "family": "Types",
+      "file": "Types/CapsuleCollider.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CapsuleCollider",
+      "sha256": "0251189dfedfa11b2050a66ba4ac2e8a293d8ef42bcac5f30e8767f8f37e06a1"
+    },
+    {
+      "key": "Types.CapsuleCollider2D",
+      "family": "Types",
+      "file": "Types/CapsuleCollider2D.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CapsuleCollider2D",
+      "sha256": "c316277cf974e6a7d327a47a953af6c73e5a8a9840ea7fc643619c73d3f31d88"
+    },
+    {
+      "key": "Types.MeshCollider",
+      "family": "Types",
+      "file": "Types/MeshCollider.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "MeshCollider",
+      "sha256": "18766f42252306241a6c1821fc02f6dab67a386bffecf0eb81008dc595ba96ff"
+    },
+    {
+      "key": "Types.PolygonCollider2D",
+      "family": "Types",
+      "file": "Types/PolygonCollider2D.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PolygonCollider2D",
+      "sha256": "247f22358e5382e6b3848ba499b9d60b5b53be1137db10f85a9c5622302cdef0"
+    },
+    {
+      "key": "Types.CharacterController",
+      "family": "Types",
+      "file": "Types/CharacterController.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CharacterController",
+      "sha256": "cca0231d69f95214f47566aea7ee1b4c1a48029e03fbb8f4c1e923dff257acbb"
+    },
+    {
+      "key": "Types.CompositeCollider2D",
+      "family": "Types",
+      "file": "Types/CompositeCollider2D.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "CompositeCollider2D",
+      "sha256": "4d5237f5bb4ae474deeee16e166d25309f0466ad8ac9777f5e700cb493865cb4"
+    },
+    {
+      "key": "Types.EdgeCollider2D",
+      "family": "Types",
+      "file": "Types/EdgeCollider2D.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "EdgeCollider2D",
+      "sha256": "6773ddfeeec6f0c076788feba80deea9745453a8bc0c91f3449db4e5658cc657"
+    },
+    {
+      "key": "Chrome.EditCollider",
+      "family": "Chrome",
+      "file": "Chrome/EditCollider.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "EditCollider",
+      "sha256": "277789f2de0099f794d5fa03ab7b8e3e736771a701408423efdfbcb8e9858c91"
+    },
+    {
+      "key": "Chrome.FitCollider",
+      "family": "Chrome",
+      "file": "Chrome/FitCollider.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "FitCollider",
+      "sha256": "994eacd0e3e9b0f842720cc69fb2a42bf8fcedccd0935d01b40a5d93d7580b07"
+    },
+    {
+      "key": "Types.NavMesh",
+      "family": "Types",
+      "file": "Types/NavMesh.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "NavMesh",
+      "sha256": "1e9b2dbe5cfed5d88f49f9a70c387ab3c4ce313d229cc8decb755539cf0a6066"
+    },
+    {
+      "key": "Types.PhysicMaterial",
+      "family": "Types",
+      "file": "Types/PhysicMaterial.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PhysicMaterial",
+      "sha256": "8630b21d13cd94d6b77eecb1ce2fa8a42e406e0efb47bc069ffe145c545ab5d6"
+    },
+    {
+      "key": "Types.PhysicMaterial2D",
+      "family": "Types",
+      "file": "Types/PhysicMaterial2D.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PhysicsMaterial2D",
+      "sha256": "3efff4107249408c3c69f4289e60d79926c8401f67cfba5d3552d877d4c233ed"
+    },
+    {
+      "key": "Types.PlatformEffector2D",
+      "family": "Types",
+      "file": "Types/PlatformEffector2D.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PlatformEffector2D",
+      "sha256": "0956c5b191d2c579e8a1e9a2032a7d3181c2b41f6fd5b8edad8fb588df6c5598"
+    },
+    {
+      "key": "Types.WheelCollider",
+      "family": "Types",
+      "file": "Types/WheelCollider.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "WheelCollider",
+      "sha256": "fecf5e33943b8b1bc2919047aa36f4fc5d1333f871a98d276039e1651dccc3fc"
+    },
+    {
+      "key": "Types.WindZone",
+      "family": "Types",
+      "file": "Types/WindZone.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "WindZone",
+      "sha256": "bdaebdb128dde4121d1968fa1b9db03518db4aa7cad6542b82c414e2a5f051d1"
+    },
+    {
+      "key": "Types.Terrain",
+      "family": "Types",
+      "file": "Types/Terrain.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Terrain",
+      "sha256": "fdfc9eec0a2bc2b1516d1f4af67c6a3a7e9110efce471ccb1010b1d5152562bd"
+    },
+    {
+      "key": "Types.TerrainData",
+      "family": "Types",
+      "file": "Types/TerrainData.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "TerrainData",
+      "sha256": "97ae58a26f056a062bd61dbaceb854c2ce65bc6c6a0f025b1778a37abc651ce7"
+    },
+    {
+      "key": "Types.TerrainCollider",
+      "family": "Types",
+      "file": "Types/TerrainCollider.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "TerrainCollider",
+      "sha256": "719eb32a92884948d6b233499eb53ed01ee8e7633d732fc30771699872633562"
+    },
+    {
+      "key": "Types.Grid",
+      "family": "Types",
+      "file": "Types/Grid.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Grid",
+      "sha256": "c94110bddc09eb9c112196ada62cf5bf2985d0beca7390afb9272b5783ee4fc5"
+    },
+    {
+      "key": "Types.Tilemap",
+      "family": "Types",
+      "file": "Types/Tilemap.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Tilemap",
+      "sha256": "65d157be4ad30ab6e32b3e5e971272ded75c79b5aa6d6ddffd74e5f15cd22002"
+    },
+    {
+      "key": "Types.Sprite",
+      "family": "Types",
+      "file": "Types/Sprite.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Sprite",
+      "sha256": "5cf973032613b82b45e0df541dc37e6bc83d6ceb3eda4c9d5d05c1bdd6ea5eea"
+    },
+    {
+      "key": "Types.SpriteAtlas",
+      "family": "Types",
+      "file": "Types/SpriteAtlas.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "SpriteAtlas",
+      "sha256": "369178e7edce9ee24fffa79ae219f2566ae016535774420f3f932094a7986ce5"
+    },
+    {
+      "key": "Types.SpriteRenderer",
+      "family": "Types",
+      "file": "Types/SpriteRenderer.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "SpriteRenderer",
+      "sha256": "433363a380c61eb413a2d8ee75f1b4c4098ee88fa88f6ae5a30c03c9de32a024"
+    },
+    {
+      "key": "Types.Leaf",
+      "family": "Types",
+      "file": "Types/Leaf.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Leaf",
+      "sha256": "ad5e464daa4a4a0e074c909c297d9fa8d82d03d29497ec451a0bf29f68fb3929"
+    },
+    {
+      "key": "Types.Seedling",
+      "family": "Types",
+      "file": "Types/Seedling.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Seedling",
+      "sha256": "453b36f609c054d5262ed570f419a073557dfeb179fe0d760572354d74cbd585"
+    },
+    {
+      "key": "Types.SpriteMask",
+      "family": "Types",
+      "file": "Types/SpriteMask.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "SpriteMask",
+      "sha256": "5fa6c2731b7b76f5f753870730ca51fab019987af644adf130e775b795a6903d"
+    },
+    {
+      "key": "Types.TilemapCollider2D",
+      "family": "Types",
+      "file": "Types/TilemapCollider2D.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "TilemapCollider2D",
+      "sha256": "9160fef3173f4d39604c0e6631e3fab9b37ae3cca6e1f1b4588e92b935cdbcfb"
+    },
+    {
+      "key": "Types.TilemapRenderer",
+      "family": "Types",
+      "file": "Types/TilemapRenderer.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "TilemapRenderer",
+      "sha256": "bd27fbaf85fee585a09c5e347202535cd4a8e3e8b6c3da6a612465d18ec2b256"
+    },
+    {
+      "key": "Types.Canvas",
+      "family": "Types",
+      "file": "Types/Canvas.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Canvas",
+      "sha256": "fe52cbb3504afbe7ec784c4fa58fba256f37133ba1528ec769f2d43fe5dda936"
+    },
+    {
+      "key": "Types.Button",
+      "family": "Types",
+      "file": "Types/Button.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Button",
+      "sha256": "a33aca9c359c9bc7b555b283b04c53b95dc8bc2593c1d304c5f30c225fc8fe9a"
+    },
+    {
+      "key": "Types.Slider",
+      "family": "Types",
+      "file": "Types/Slider.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Slider",
+      "sha256": "b026110ea02853fa3e7310b4a0feb207d4e51830a9cf06ac01d561a7f14e417f"
+    },
+    {
+      "key": "Types.TextField",
+      "family": "Types",
+      "file": "Types/TextField.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "TextField",
+      "sha256": "8bdd81b725df09c06c725002a7e4c85366552219f0f4aab655025137c4605cd1"
+    },
+    {
+      "key": "Types.DropdownField",
+      "family": "Types",
+      "file": "Types/DropdownField.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "DropdownField",
+      "sha256": "eb52dae803fbebb594f87873f030d46c9ebad981739c7547601d9cb6583d0478"
+    },
+    {
+      "key": "Chrome.EditorPreset",
+      "family": "Chrome",
+      "file": "Chrome/EditorPreset.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "EditorPreset",
+      "sha256": "dda4a6cb34fb3630ec2380c9e4b0118c6c6561e5317b78b9115fb8c1d2463b70"
+    },
+    {
+      "key": "Types.EditorPreset",
+      "family": "Types",
+      "file": "Types/EditorPreset.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "EditorPreset",
+      "sha256": "c7744d244f238cd7e28dbecef1a0e1586b869f03cba88332f2af656ad0b07119"
+    },
+    {
+      "key": "Types.Font",
+      "family": "Types",
+      "file": "Types/Font.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Font",
+      "sha256": "e5e7dd8a3bda6a7960b0949be3a1d9a820e09d446e5620e736070edbe1bbdd7e"
+    },
+    {
+      "key": "Chrome.DropdownToggle",
+      "family": "Chrome",
+      "file": "Chrome/DropdownToggle.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "IconDropdown",
+      "sha256": "5517950a78ecfe035f54492e5abf816b623534fc6864dec03584928467567998"
+    },
+    {
+      "key": "Types.Scroller",
+      "family": "Types",
+      "file": "Types/Scroller.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Scroller",
+      "sha256": "82f22db77e30f99624d10e13d4929f5de976041d6c879848029f8ab246391b38"
+    },
+    {
+      "key": "Chrome.PanelScene",
+      "family": "Chrome",
+      "file": "Chrome/PanelScene.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PanelScene",
+      "sha256": "d7d690e26eb036cf803d8eb6bf560331d9744fde4b74832ad0b028dd2181ef34"
+    },
+    {
+      "key": "Chrome.PanelGame",
+      "family": "Chrome",
+      "file": "Chrome/PanelGame.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PanelGame",
+      "sha256": "064f07dcb96eb71f27eaa26e3ca3a5debe0b9f28158322ebddb36c8de5754ca1"
+    },
+    {
+      "key": "Chrome.PanelHierarchy",
+      "family": "Chrome",
+      "file": "Chrome/PanelHierarchy.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PanelHierarchy",
+      "sha256": "7200f72a6eefb25dfe4bdd3dfd0b6d7ee6def893eda24c961df0d86809b71ae1"
+    },
+    {
+      "key": "Chrome.PanelInspector",
+      "family": "Chrome",
+      "file": "Chrome/PanelInspector.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PanelInspector",
+      "sha256": "ef78745836dca4ee49f4371e9697ced03c2920480150bb9ea9c2baf41e02fe44"
+    },
+    {
+      "key": "Chrome.PanelProject",
+      "family": "Chrome",
+      "file": "Chrome/PanelProject.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PanelProject",
+      "sha256": "b2a0833a48d4a1409f92d8f78d8307e2270bcaaac635e526a82db9b447bd97d6"
+    },
+    {
+      "key": "Chrome.PanelConsole",
+      "family": "Chrome",
+      "file": "Chrome/PanelConsole.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PanelConsole",
+      "sha256": "675e986d8d02dcf8bd52727724d23a03e8db26f07890c099ca65294823e45255"
+    },
+    {
+      "key": "Chrome.PanelAnimation",
+      "family": "Chrome",
+      "file": "Chrome/PanelAnimation.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PanelAnimation",
+      "sha256": "fd1b973b49b2eb2d576ad216cc1a14072d823b6eefdb64bce764134adb4ae274"
+    },
+    {
+      "key": "Chrome.PanelAnimator",
+      "family": "Chrome",
+      "file": "Chrome/PanelAnimator.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PanelAnimator",
+      "sha256": "8b841f9155ef5d128526b16ac98d58f402b023ba56ee215eff620124a4dd1ffc"
+    },
+    {
+      "key": "Chrome.PanelProfiler",
+      "family": "Chrome",
+      "file": "Chrome/PanelProfiler.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "PanelProfiler",
+      "sha256": "4b77d022342a7454f3ae3cea79ffe0f7c30ccdb1d8e0bf0249dc168e2c9e7977"
+    },
+    {
+      "key": "Types.Building",
+      "family": "Types",
+      "file": "Types/Building.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Building",
+      "sha256": "a6c2bcd998b1e309a70db7db2b83cf6ce54fa92bae980d47353369b8e2645118"
+    },
+    {
+      "key": "Types.BuildProfile",
+      "family": "Types",
+      "file": "Types/BuildProfile.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "BuildProfile",
+      "sha256": "b52337b7ddf890f939d2d4cb16ec1cef05aa156e79f855cc6361096ae04290c3"
+    },
+    {
+      "key": "Chrome.SearchWindow",
+      "family": "Chrome",
+      "file": "Chrome/SearchWindow.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "SearchWindow",
+      "sha256": "b35c2851e78877b2ccc3d998d69b78d41294cd13e454b1cd9c46422a34e20344"
+    },
+    {
+      "key": "Types.PlatformAndroid",
+      "family": "Types",
+      "file": "Types/PlatformAndroid.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Platform.Android",
+      "sha256": "276bcbb5913fa3fc296af7d36c3bdcb5133d3333a54188fcecae3d40beffda55"
+    },
+    {
+      "key": "Types.PlatformiPhone",
+      "family": "Types",
+      "file": "Types/PlatformiPhone.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Platform.iPhone",
+      "sha256": "57a9a20d9a11d187e1b383bbb8c948d3b2d757e6ef734673552755faa376c1b9"
+    },
+    {
+      "key": "Types.PlatformStandalone",
+      "family": "Types",
+      "file": "Types/PlatformStandalone.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Platform.Standalone",
+      "sha256": "5e9a6ad47d6ddbeb5ff88b4389f9e9cda5eece011cac657bb7d253ef08dace2c"
+    },
+    {
+      "key": "Types.PlatformWebGL",
+      "family": "Types",
+      "file": "Types/PlatformWebGL.png",
+      "variants": [
+        16,
+        20,
+        24,
+        32
+      ],
+      "semantic": "Platform.WebGL",
+      "sha256": "9877898e9729149df87c7425a02e910f39b408ff4452c77f6b654fe7b87165e8"
+    }
   ]
 }

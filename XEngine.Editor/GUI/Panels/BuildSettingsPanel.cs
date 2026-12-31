@@ -106,7 +106,7 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
 
     public override string Title => Loc.Get("panel.build");
 
-    public override string Icon => EditorIcons.Hammer;
+    public override string Icon => EditorIconBindings.BuildProfile;
 
     private BuildSettings _buildSettings;
 
@@ -741,6 +741,14 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
 
     private static string ResolveProfileIcon(string pipelineId)
     {
+        // These are UI symbols only. Custom pipelines keep their registered icons.
+        switch (pipelineId)
+        {
+            case "xengine.android": return EditorIconBindings.PlatformAndroid;
+            case "xengine.ios": return EditorIconBindings.PlatformIos;
+            case "xengine.web": return EditorIconBindings.PlatformWeb;
+            case "xengine.desktop": return EditorIconBindings.PlatformDesktop;
+        }
         foreach (BuildPipeline pipeline in BuildProfileRegistry.EnumeratePipelines())
             if (string.Equals(pipeline.Id, pipelineId, StringComparison.OrdinalIgnoreCase))
                 return pipeline.Icon;

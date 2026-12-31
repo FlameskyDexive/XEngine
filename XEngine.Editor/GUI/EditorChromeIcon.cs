@@ -157,6 +157,16 @@ internal sealed class EditorChromeIcon : IStableOrigamiIcon
         _parts = parts;
     }
 
+    // Bound once as part of the static icon declaration. The baked artwork shares
+    // this icon's lifetime, while ink and interaction state remain theme driven.
+    private EditorRasterIcon? _artwork;
+    internal EditorRasterIcon? Artwork => _artwork;
+    internal EditorChromeIcon WithArtwork(string name)
+    {
+        _artwork = EditorRasterIcon.TryLoad(name);
+        return this;
+    }
+
     public object? PaintDependency => null;
 
     /// <summary>Draw the glyph. <paramref name="color"/> contributes only its alpha, so hosts keep
@@ -168,6 +178,11 @@ internal sealed class EditorChromeIcon : IStableOrigamiIcon
         bool light = ChromeThemeLightOverride ?? Theming.EditorTheme.IsLight;
         Color accent = ResolveAccent(light);
         if (accent.A == 0) return;
+        if (_artwork != null)
+        {
+            _artwork.Draw(canvas, rect, Tinted(accent, master));
+            return;
+        }
         for (int i = 0; i < _parts.Length; i++)
             _parts[i].Shape.Draw(canvas, rect, Tinted(ResolveSlot(_parts[i].Slot, accent, light), master));
     }

@@ -96,6 +96,9 @@ internal static class HierarchyGlyphIcons
             : type == typeof(AudioSource) ? AudioSourceIcon
             : type == typeof(Volume) ? VolumeIcon
             : null;
+        if (icon == null && type != null && type.Assembly == typeof(Transform).Assembly
+            && EditorIconBindings.ForComponent(type.Name) is string key)
+            icon = EditorRasterIcon.TryLoad(key);
         // These pipeline companions are MonoBehaviour scripts in Unity, even though XEngine ships
         // them in Runtime. Preserve explicit project/package glyphs for other unmapped components.
         if (icon == null && type != null && typeof(MonoBehaviour).IsAssignableFrom(type)
@@ -119,7 +122,7 @@ internal static class HierarchyGlyphIcons
         .Fill(SceneFrontHill, ChromeSlot.Body)
         .Fill(SceneSun, ChromeSlot.Accent)
         .Stroke(SceneFrame, ChromeSlot.Accent, 1.5f)
-        .ToIcon();
+        .ToIcon().WithArtwork("Types.SceneAsset");
 
     // GameObject: a solid isometric cube — the generic object in the scene.
     private const string CubeTop = "M8 2.6 L13.4 5.5 L8 8.4 L2.6 5.5 Z";
@@ -127,7 +130,7 @@ internal static class HierarchyGlyphIcons
     private const string CubeRight = "M13.4 5.5 L8 8.4 L8 13.4 L13.4 10.6 Z";
 
     private static readonly EditorChromeIcon GameObjectIcon = ChromeGlyph.Duotone(ChromeHue.Blue,
-        (CubeTop, ChromeSlot.Face), (CubeLeft, ChromeSlot.Body), (CubeRight, ChromeSlot.Accent));
+        (CubeTop, ChromeSlot.Face), (CubeLeft, ChromeSlot.Body), (CubeRight, ChromeSlot.Accent)).WithArtwork("Types.GameObject");
 
     // Prefab: a smaller solid cube with a chain-link ring joined at its lower-right corner.
     private const string PrefabTop = "M6.4 2.0 L10.5 4.4 L6.4 6.8 L2.3 4.4 Z";
@@ -140,7 +143,7 @@ internal static class HierarchyGlyphIcons
         .Fill(PrefabLeft, ChromeSlot.Body)
         .Fill(PrefabRight, ChromeSlot.Accent)
         .Stroke(PrefabLink, ChromeSlot.Accent, 1.6f)
-        .ToIcon();
+        .ToIcon().WithArtwork("Types.PrefabNormal");
 
     // PrefabModel: an imported model file — a page with a folded corner carrying a small mesh.
     private const string ModelPage = "M3.6 1.8 H10.2 L12.4 4.0 V13.0 A1.2 1.2 0 0 1 11.2 14.2 " +
@@ -152,7 +155,7 @@ internal static class HierarchyGlyphIcons
         .Fill(ModelPage, ChromeSlot.Body)
         .Fill(ModelFold, ChromeSlot.Face)
         .Stroke(ModelMesh, ChromeSlot.Face, 1.35f)
-        .ToIcon();
+        .ToIcon().WithArtwork("Types.PrefabModel");
 
     // PrefabMissingReference: a wireframe cube with a warning badge over its near corner.
     private const string BrokenCube = "M8 1.9 L13.7 5.1 V10.9 L8 14.1 L2.3 10.9 V5.1 Z " +
@@ -166,7 +169,7 @@ internal static class HierarchyGlyphIcons
             .Fill(BrokenBadge, ChromeSlot.Body)
             .Stroke(BrokenMark, ChromeSlot.Face, 1.3f)
             .Fill("M11.25 13.6 A0.75 0.75 0 1 0 12.75 13.6 A0.75 0.75 0 1 0 11.25 13.6 Z", ChromeSlot.Face)
-            .ToIcon();
+            .ToIcon().WithArtwork("Types.PrefabMissingReference");
 
     // MissingComponent: a warning triangle alert badge (distinct from a rounded-rect thermometer).
     private const string ComponentChip = "M7.25 2.9 Q8 1.6 8.75 2.9 L13.8 11.8 Q14.6 13.2 13.0 13.2 H3.0 Q1.4 13.2 2.2 11.8 Z";
@@ -178,7 +181,7 @@ internal static class HierarchyGlyphIcons
             .Fill(ComponentChip, ChromeSlot.Body)
             .Fill(ComponentMark, ChromeSlot.Face)
             .Fill(ComponentMarkDot, ChromeSlot.Face)
-            .ToIcon();
+            .ToIcon().WithArtwork("Types.MissingComponent");
 
     // Camera: a camera body with a viewfinder bump and a ringed lens knocked out of the body.
     private const string CameraBump = "M5.4 5.6 L6.6 3.3 H9.4 L10.6 5.6 Z";
@@ -190,7 +193,7 @@ internal static class HierarchyGlyphIcons
         .Fill(CameraBump, ChromeSlot.Body)
         .Fill(CameraBody, ChromeSlot.Body)
         .Stroke("M5.8 9.0 A2.2 2.2 0 1 0 10.2 9.0 A2.2 2.2 0 1 0 5.8 9.0 Z", ChromeSlot.Accent, 1.3f)
-        .ToIcon();
+        .ToIcon().WithArtwork("Types.Camera");
 
     // DirectionalLight: a sun disc throwing eight rays.
     private const string SunDisc = "M5.3 8.1 A2.7 2.7 0 1 0 10.7 8.1 A2.7 2.7 0 1 0 5.3 8.1 Z";
@@ -201,7 +204,7 @@ internal static class HierarchyGlyphIcons
         EditorChromeIcon.Builder.OfHue(ChromeHue.Amber, mono: false)
             .Fill(SunDisc, ChromeSlot.Body)
             .Stroke(SunRays, ChromeSlot.Accent, 1.5f)
-            .ToIcon();
+            .ToIcon().WithArtwork("Types.DirectionalLight");
 
     // PointLight: a glowing bulb with a bright core and two base ridges.
     private const string Bulb = "M5.1 6.8 A2.9 2.9 0 1 0 10.9 6.8 A2.9 2.9 0 1 0 5.1 6.8 Z";
@@ -213,7 +216,7 @@ internal static class HierarchyGlyphIcons
             .Fill(Bulb, ChromeSlot.Body)
             .Fill(BulbCore, ChromeSlot.Face)
             .Stroke(BulbBase, ChromeSlot.Accent, 1.4f)
-            .ToIcon();
+            .ToIcon().WithArtwork("Types.PointLight");
 
     // Spotlight: a hanging fixture throwing a solid cone of light downward.
     private const string SpotFixture = "M5.2 1.9 H10.8 V3.5 H5.2 Z";
@@ -223,7 +226,7 @@ internal static class HierarchyGlyphIcons
         EditorChromeIcon.Builder.OfHue(ChromeHue.Amber, mono: false)
             .Fill(SpotFixture, ChromeSlot.Body)
             .Fill(SpotBeam, ChromeSlot.Accent)
-            .ToIcon();
+            .ToIcon().WithArtwork("Types.SpotLight");
 
     // Volume: a glass cube — lit top face over a wireframe body.
     private const string VolumeTop = "M8 2.3 L13.3 5.1 L8 7.9 L2.7 5.1 Z";
@@ -233,14 +236,14 @@ internal static class HierarchyGlyphIcons
     private static readonly EditorChromeIcon VolumeIcon = EditorChromeIcon.Builder.OfHue(ChromeHue.Purple, mono: false)
         .Fill(VolumeTop, ChromeSlot.Face)
         .Stroke(VolumeWire, ChromeSlot.Accent, 1.5f)
-        .ToIcon();
+        .ToIcon().WithArtwork("Types.Volume");
 
     // MeshRenderer: a faceted gem — light crown over a deep pavilion (a rendered mesh).
     private const string GemCrown = "M8 1.7 L13.5 8.0 L2.5 8.0 Z";
     private const string GemPavilion = "M2.5 8.0 L13.5 8.0 L8 14.3 Z";
 
     private static readonly EditorChromeIcon MeshRendererIcon = ChromeGlyph.Duotone(ChromeHue.Purple,
-        (GemCrown, ChromeSlot.Face), (GemPavilion, ChromeSlot.Body));
+        (GemCrown, ChromeSlot.Face), (GemPavilion, ChromeSlot.Body)).WithArtwork("Types.MeshRenderer");
 
     // SkinnedMeshRenderer: a mesh surface driven by a two-joint bone.
     private const string SkinSurface = "M8 2.4 L13.8 13.4 H2.2 Z";
@@ -253,7 +256,7 @@ internal static class HierarchyGlyphIcons
             .Fill(SkinSurface, ChromeSlot.Body)
             .Stroke(SkinBone, ChromeSlot.Face, 1.3f)
             .Fill(SkinJoints, ChromeSlot.Face)
-            .ToIcon();
+            .ToIcon().WithArtwork("Types.SkinnedMeshRenderer");
 
     // AudioSource: a speaker with two crisp, well-separated sound waves.
     private const string Speaker = "M2.0 6.1 H4.7 L8.0 3.1 V12.9 L4.7 9.9 H2.0 Z";
@@ -263,7 +266,7 @@ internal static class HierarchyGlyphIcons
         EditorChromeIcon.Builder.OfHue(ChromeHue.Green, mono: false)
             .Fill(Speaker, ChromeSlot.Body)
             .Stroke(SoundWaves, ChromeSlot.Accent, 1.15f)
-            .ToIcon();
+            .ToIcon().WithArtwork("Types.AudioSource");
 
     // Transform: the translation gizmo — two arrow axes meeting at an origin dot.
     private const string GizmoStems = "M6.2 8.4 V3.3 M7.6 9.8 H13.2";
@@ -277,7 +280,7 @@ internal static class HierarchyGlyphIcons
             .Fill(GizmoUpHead, ChromeSlot.Body)
             .Fill(GizmoRightHead, ChromeSlot.Body)
             .Fill(GizmoOrigin, ChromeSlot.Accent)
-            .ToIcon();
+            .ToIcon().WithArtwork("Types.Transform");
 
     // RectTransform: a UI rectangle with a light anchor point on each corner.
     private const string UiRect = "M3.6 4.3 H12.4 A1.7 1.7 0 0 1 14.1 6.0 V10.0 A1.7 1.7 0 0 1 12.4 11.7 " +
@@ -291,7 +294,7 @@ internal static class HierarchyGlyphIcons
         EditorChromeIcon.Builder.OfHue(ChromeHue.Blue, mono: false)
             .Stroke(UiRect, ChromeSlot.Accent, 1.5f)
             .Fill(UiAnchors, ChromeSlot.Face)
-            .ToIcon();
+            .ToIcon().WithArtwork("Types.RectTransform");
 
     // Script: a code file — a page with a folded corner and angle brackets.
     private const string ScriptPage = "M3.5 1.9 H10.2 L12.5 4.2 V13.0 A1.2 1.2 0 0 1 11.3 14.2 " +
@@ -303,14 +306,14 @@ internal static class HierarchyGlyphIcons
         .Fill(ScriptPage, ChromeSlot.Face)
         .Fill(ScriptFold, ChromeSlot.Body)
         .Stroke(ScriptCode, ChromeSlot.Accent, 1.3f)
-        .ToIcon();
+        .ToIcon().WithArtwork("Types.Script");
 
     // ── State glyphs (monochrome lines; the AddMore plus follows the caller's ink) ──────
 
     /// <summary>The hierarchy toolbar create button's plus. Unlike the theme-resolved glyphs this
     /// one is painted with the caller's colour (the button's label ink) and honours its alpha, so
     /// it follows the button ink and its disabled fade exactly like the button text does.</summary>
-    internal static readonly IStableOrigamiIcon AddMoreIcon = new EditorSvgIcon(
+    internal static readonly IStableOrigamiIcon AddMoreIcon = (IStableOrigamiIcon?)EditorRasterIcon.TryLoad("Chrome.MorePlus") ?? new EditorSvgIcon(
         "M7.0 2.8 H9.0 V7.0 H13.2 V9.0 H9.0 V13.2 H7.0 V9.0 H2.8 V7.0 H7.0 Z", 16f, 16f);
 
     // Visibility: an open eye (hover adds weight), the hidden state crosses it out and drops the iris.
@@ -322,18 +325,18 @@ internal static class HierarchyGlyphIcons
     private static readonly EditorChromeIcon SceneVisVisibleIcon = EditorChromeIcon.Builder.OfHue(ChromeHue.Ink, mono: true)
         .Stroke(EyeOutline, ChromeSlot.Accent, 1.5f)
         .Fill(EyeIris, ChromeSlot.Accent)
-        .ToIcon();
+        .ToIcon().WithArtwork("Chrome.Eye");
 
     private static readonly EditorChromeIcon SceneVisVisibleHoverIcon =
         EditorChromeIcon.Builder.OfHue(ChromeHue.InkStrong, mono: true)
             .Stroke(EyeOutline, ChromeSlot.Accent, 1.7f)
             .Fill(EyeIris, ChromeSlot.Accent)
-            .ToIcon();
+            .ToIcon().WithArtwork("Chrome.Eye");
 
     private static readonly EditorChromeIcon SceneVisHiddenIcon = EditorChromeIcon.Builder.OfHue(ChromeHue.Ink, mono: true)
         .Stroke(EyeOutline, ChromeSlot.Accent, 1.5f)
         .Stroke(StateSlash, ChromeSlot.Accent, 1.6f)
-        .ToIcon();
+        .ToIcon().WithArtwork("Chrome.EyeSlash");
 
     // Picking: a pointer arrow (hover adds weight); not-pickable crosses it out.
     private const string Pointer = "M4.9 2.5 V12.6 L7.4 10.2 L9.2 13.9 L11.0 13.0 L9.2 9.4 L12.3 9.1 Z";
@@ -341,16 +344,16 @@ internal static class HierarchyGlyphIcons
     private static readonly EditorChromeIcon ScenePickingPickableIcon =
         EditorChromeIcon.Builder.OfHue(ChromeHue.Ink, mono: true)
             .Stroke(Pointer, ChromeSlot.Accent, 1.45f)
-            .ToIcon();
+            .ToIcon().WithArtwork("Chrome.ArrowPointer");
 
     private static readonly EditorChromeIcon ScenePickingPickableHoverIcon =
         EditorChromeIcon.Builder.OfHue(ChromeHue.InkStrong, mono: true)
             .Stroke(Pointer, ChromeSlot.Accent, 1.65f)
-            .ToIcon();
+            .ToIcon().WithArtwork("Chrome.ArrowPointer");
 
     private static readonly EditorChromeIcon ScenePickingNotPickableIcon =
         EditorChromeIcon.Builder.OfHue(ChromeHue.Ink, mono: true)
             .Stroke(Pointer, ChromeSlot.Accent, 1.45f)
             .Stroke(StateSlash, ChromeSlot.Accent, 1.6f)
-            .ToIcon();
+            .ToIcon().WithArtwork("Chrome.PickingOff");
 }

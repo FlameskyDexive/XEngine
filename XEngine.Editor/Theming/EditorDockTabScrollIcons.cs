@@ -10,8 +10,8 @@ internal sealed class EditorDockTabScrollIcons : IOrigamiDockTabScrollIcons
 {
     internal static readonly EditorDockTabScrollIcons Instance = new();
 
-    private static readonly EditorChromeIcon ScrollLeft = ChromeGlyph.InkLine(("M9.6 4.3 L5.8 8 L9.6 11.7", 1.8f));
-    private static readonly EditorChromeIcon ScrollRight = ChromeGlyph.InkLine(("M6.4 4.3 L10.2 8 L6.4 11.7", 1.8f));
+    private static readonly EditorChromeIcon ScrollLeft = ChromeGlyph.InkLine(("M9.6 4.3 L5.8 8 L9.6 11.7", 1.8f)).WithArtwork("Chrome.ChevronLeft");
+    private static readonly EditorChromeIcon ScrollRight = ChromeGlyph.InkLine(("M6.4 4.3 L10.2 8 L6.4 11.7", 1.8f)).WithArtwork("Chrome.ChevronRight");
 
     private EditorDockTabScrollIcons() { }
 

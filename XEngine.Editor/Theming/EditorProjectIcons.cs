@@ -39,32 +39,32 @@ internal static class EditorProjectIcons
     private static readonly Color FixedLightInk = Color.FromArgb(226, 226, 226);
 
     /// <summary>Project toolbar "Create" button: a plain construction plus (1.8 stroke).</summary>
-    internal static readonly EditorChromeIcon Create = ChromeGlyph.Line(ChromeHue.Ink, (PlusBody, 1.8f));
+    internal static readonly EditorChromeIcon Create = ChromeGlyph.Line(ChromeHue.Ink, (PlusBody, 1.8f)).WithArtwork("Chrome.Plus");
 
     /// <summary>Saved-search marker in the folder tree: theme-ink magnifier.</summary>
-    internal static readonly EditorChromeIcon TreeSearch = ChromeGlyph.Line(ChromeHue.Ink, (MagnifierBody, 1.5f));
+    internal static readonly EditorChromeIcon TreeSearch = ChromeGlyph.Line(ChromeHue.Ink, (MagnifierBody, 1.5f)).WithArtwork("Chrome.MagnifyingGlass");
 
     /// <summary>Favorites header in the folder tree and the toolbar "save search" button.</summary>
-    internal static readonly EditorChromeIcon Favorite = ChromeGlyph.Line(ChromeHue.Ink, (StarBody, 1.5f));
+    internal static readonly EditorChromeIcon Favorite = ChromeGlyph.Line(ChromeHue.Ink, (StarBody, 1.5f)).WithArtwork("Chrome.Star");
 
     /// <summary>"Filter by type" toolbar button: theme-ink funnel.</summary>
-    internal static readonly EditorChromeIcon FilterByType = ChromeGlyph.Line(ChromeHue.Ink, (FunnelBody, 1.5f));
+    internal static readonly EditorChromeIcon FilterByType = ChromeGlyph.Line(ChromeHue.Ink, (FunnelBody, 1.5f)).WithArtwork("Chrome.FilterByType");
 
     /// <summary>"Filter by label" toolbar button: theme-ink tag with a punched hole.</summary>
-    internal static readonly EditorChromeIcon FilterByLabel = ChromeGlyph.Line(ChromeHue.Ink, (TagBody, 1.5f), (TagHole, 1.5f));
+    internal static readonly EditorChromeIcon FilterByLabel = ChromeGlyph.Line(ChromeHue.Ink, (TagBody, 1.5f), (TagHole, 1.5f)).WithArtwork("Chrome.Tag");
 
     /// <summary>Packages-visibility toggle when hidden packages are shown: theme-ink eye with iris.</summary>
-    internal static readonly EditorChromeIcon PackagesVisible = ChromeGlyph.Line(ChromeHue.Ink, (EyeBody, 1.45f), (EyeIris, 1.4f));
+    internal static readonly EditorChromeIcon PackagesVisible = ChromeGlyph.Line(ChromeHue.Ink, (EyeBody, 1.45f), (EyeIris, 1.4f)).WithArtwork("Chrome.Eye");
 
     /// <summary>Packages-visibility toggle when hidden packages are folded away: slashed eye.</summary>
-    internal static readonly EditorChromeIcon PackagesHidden = ChromeGlyph.Line(ChromeHue.Ink, (EyeBody, 1.5f), (EyeSlashBody, 1.6f));
+    internal static readonly EditorChromeIcon PackagesHidden = ChromeGlyph.Line(ChromeHue.Ink, (EyeBody, 1.5f), (EyeSlashBody, 1.6f)).WithArtwork("Chrome.EyeSlash");
 
     /// <summary>Leading glyph of the toolbar search field (fixed-dark chrome, so fixed light ink).</summary>
-    internal static readonly EditorChromeIcon SearchFieldSearch = ChromeGlyph.Custom(_ => FixedLightInk, (MagnifierBody, 1.5f));
+    internal static readonly EditorChromeIcon SearchFieldSearch = ChromeGlyph.Custom(_ => FixedLightInk, (MagnifierBody, 1.5f)).WithArtwork("Chrome.MagnifyingGlass");
 
     /// <summary>Clear glyph of the toolbar search field.</summary>
-    internal static readonly EditorChromeIcon SearchFieldClear = ChromeGlyph.Custom(_ => FixedLightInk, (ClearBody, 1.6f));
+    internal static readonly EditorChromeIcon SearchFieldClear = ChromeGlyph.Custom(_ => FixedLightInk, (ClearBody, 1.6f)).WithArtwork("Chrome.Xmark");
 
     /// <summary>The "edit asset labels" tag button at the end of the Inspector's label strip.</summary>
-    internal static readonly EditorChromeIcon AssetLabelTag = ChromeGlyph.Custom(_ => FixedLightInk, (TagBody, 1.5f), (TagHole, 1.5f));
+    internal static readonly EditorChromeIcon AssetLabelTag = ChromeGlyph.Custom(_ => FixedLightInk, (TagBody, 1.5f), (TagHole, 1.5f)).WithArtwork("Chrome.Tag");
 }

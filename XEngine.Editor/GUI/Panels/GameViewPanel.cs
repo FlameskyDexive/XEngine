@@ -83,7 +83,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
     }
 
     public override string Title => Loc.Get("panel.game");
-    public override string Icon => EditorIcons.Gamepad;
+    public override string Icon => EditorIconBindings.PanelGame;
 
     private RenderTexture? _rt;
 

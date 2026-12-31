@@ -85,7 +85,8 @@ public partial class AnimationClipWindow
             var filter = paper.Box("animclip_filter_selection").Size(24, 20)
                 .BackgroundColor(_filterBySelection ? AnimationEditorChrome.Selection : Color.Transparent)
                 .Hovered.BackgroundColor(Color.FromArgb(70, 70, 70)).End().Tooltip("Filter by Selection")
-                .Icon(paper, AnimationIcons.Filter, _filterBySelection ? Color.FromArgb(255, Color.White) : AnimationIcons.ChromeInk(255), size: 16);
+                .Icon(paper, _filterBySelection ? AnimationIcons.FilterSelection : AnimationIcons.Filter,
+                    _filterBySelection ? Color.White : AnimationIcons.ChromeInk(255), size: 16);
             if (_model.Root != null) filter.OnClick(0, (_, _) => FilterBySelection = !FilterBySelection);
             else filter.IsNotInteractable();
         }

@@ -4,7 +4,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Reflection;
+
+using StbImageSharp;
 
 using XEngine.OrigamiUI;
 using XEngine.Quill;
@@ -16,9 +17,9 @@ using Color = System.Drawing.Color;
 namespace XEngine.Editor.GUI;
 
 /// <summary>
-/// Paints a cleaned PNG icon embedded in the editor assembly. PNG candidates are
-/// generated at high resolution and normalized offline, then drawn as one cached
-/// textured quad. Chrome sources are caller-tinted. Types sources keep their
+/// Draws one cached textured quad from the original editor artwork. The registry
+/// can be initialized before a graphics device exists. Only the first draw of a
+/// given size uploads it. Chrome sources are caller-tinted. Types sources keep their
 /// authored accent and follow the caller's alpha for disabled states.
 /// </summary>
 public sealed class EditorRasterIcon : IStableOrigamiIcon
@@ -26,42 +27,28 @@ public sealed class EditorRasterIcon : IStableOrigamiIcon
     private const string ResourcePrefix = "XEngine.Editor.Resources.Icons.png.";
     private static readonly Dictionary<string, EditorRasterIcon?> Cache = new(StringComparer.Ordinal);
 
-    private readonly Texture2D _texture;
     private readonly bool _monochrome;
     private readonly string _name;
-    private readonly Dictionary<int, Texture2D> _variantTextures = new();
+    private Texture2D? _small, _medium, _large, _extraLarge, _master;
 
-    private EditorRasterIcon(string name, Texture2D texture, bool monochrome)
+    private EditorRasterIcon(string name)
     {
         _name = name;
-        _texture = texture;
-        _monochrome = monochrome;
+        _monochrome = name.StartsWith("Chrome.", StringComparison.Ordinal);
     }
 
-    public object? PaintDependency => _texture;
+    // Only immutable assembly data contributes to the glyph. The icon itself
+    // supplies the paint identity regardless of which DPI bucket is resident.
+    public object? PaintDependency => null;
+    internal string ResourceName => _name;
 
     public static EditorRasterIcon? TryLoad(string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return null;
         if (Cache.TryGetValue(name, out var cached)) return cached;
 
-        EditorRasterIcon? icon = null;
-        try
-        {
-            using Stream? stream = Assembly.GetExecutingAssembly()
-                .GetManifestResourceStream(ResourcePrefix + name + ".png");
-            if (stream != null)
-            {
-                var texture = Texture2D.LoadFromStream(stream, generateMipmaps: false);
-                texture.Name = "EditorIcon." + name;
-                icon = new EditorRasterIcon(name, texture, name.StartsWith("Chrome.", StringComparison.Ordinal));
-            }
-        }
-        catch
-        {
-            icon = null;
-        }
-
+        using Stream? stream = typeof(EditorRasterIcon).Assembly.GetManifestResourceStream(ResourcePrefix + name + ".png");
+        var icon = stream == null ? null : new EditorRasterIcon(name);
         Cache[name] = icon;
         return icon;
     }
@@ -72,37 +59,45 @@ public sealed class EditorRasterIcon : IStableOrigamiIcon
         float height = (float)rect.Size.Y;
         if (width <= 0f || height <= 0f || !float.IsFinite(width) || !float.IsFinite(height)) return;
 
-        Texture2D texture = SelectTexture(Math.Max(width, height));
-        if (texture.IsDisposed) return;
+        if (color.A == 0) return;
+        float size = Math.Min(width, height);
+        int target = SelectSize(size * canvas.FramebufferScale);
+        Texture2D? texture = SelectTexture(target);
+        if (texture == null) return;
 
         byte alpha = color.A;
         var tint = _monochrome
             ? Color32.FromArgb(alpha, color.R, color.G, color.B)
             : Color32.FromArgb(alpha, 255, 255, 255);
-        canvas.DrawImage(texture, (float)rect.Min.X, (float)rect.Min.Y, width, height, tint);
+        canvas.DrawImage(texture, (float)rect.Min.X + (width - size) * .5f,
+            (float)rect.Min.Y + (height - size) * .5f, size, size, tint);
     }
 
-    private Texture2D SelectTexture(float logicalSize)
-    {
-        // The master remains the fallback for large or unusual bounds. The small
-        // variants reduce resampling blur at the common editor sizes.
-        int target = logicalSize <= 16f ? 16 : logicalSize <= 20f ? 20 : logicalSize <= 24f ? 24 : logicalSize <= 32f ? 32 : 0;
-        if (target == 0) return _texture;
-        if (_variantTextures.TryGetValue(target, out var existing)) return existing;
+    internal static int SelectSize(float pixels)
+        => pixels <= 16 ? 16 : pixels <= 20 ? 20 : pixels <= 24 ? 24 : pixels <= 32 ? 32 : 256;
 
-        try
-        {
-            using Stream? stream = Assembly.GetExecutingAssembly()
-                .GetManifestResourceStream(ResourcePrefix + _name + "@" + target + ".png");
-            if (stream == null) return _texture;
-            var texture = Texture2D.LoadFromStream(stream, generateMipmaps: false);
-            texture.Name = "EditorIcon." + _name + "@" + target;
-            _variantTextures[target] = texture;
-            return texture;
-        }
-        catch
-        {
-            return _texture;
-        }
+    private ref Texture2D? Slot(int size)
+    {
+        if (size == 16) return ref _small;
+        if (size == 20) return ref _medium;
+        if (size == 24) return ref _large;
+        if (size == 32) return ref _extraLarge;
+        return ref _master;
+    }
+
+    private Texture2D? SelectTexture(int target)
+    {
+        ref var slot = ref Slot(target);
+        if (slot != null && !slot.IsDisposed) return slot;
+
+        string key = target == 256 ? _name : _name + "@" + target;
+        using Stream? stream = typeof(EditorRasterIcon).Assembly.GetManifestResourceStream(ResourcePrefix + key + ".png");
+        if (stream == null) return target == 256 ? null : SelectTexture(256);
+        // Quill uses top-left image coordinates. The general-purpose texture
+        // importer reverses rows for mesh UVs, which inverts UI glyphs.
+        var image = ImageResult.FromStream(stream, ColorComponents.RedGreenBlueAlpha);
+        slot = Texture2D.FromRgbaPixels(image.Data, (uint)image.Width, (uint)image.Height, flipY: false);
+        slot.Name = "EditorIcon." + key;
+        return slot;
     }
 }

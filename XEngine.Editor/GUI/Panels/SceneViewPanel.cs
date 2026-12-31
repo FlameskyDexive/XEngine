@@ -32,7 +32,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     static void Open() => EditorApplication.Instance?.OpenPanel(typeof(SceneViewPanel));
 
     public override string Title => Loc.Get("panel.scene");
-    public override string Icon => EditorIcons.Shapes;
+    public override string Icon => EditorIconBindings.PanelScene;
 
     private EditorCamera? _editorCamera;
     private readonly GameViewRenderSchedule _renderSchedule = new();
@@ -512,7 +512,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             ObserveCollapsedTrigger = (paper, trigger) => ToolsPopup.Observe(paper, trigger),
             ToggleCollapsedPopup = () => ToolsPopup.Toggle(),
             CompactHandle = true,
-            IconDraw = SceneViewIcons.Move,
+            IconDraw = SceneViewIcons.Tools,
         });
 
         _overlays.Add(new SceneOverlay("tool-settings", Loc.Get("overlay.tool_settings"),
@@ -524,7 +524,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             DockZone = OverlayDockZone.TopToolbar,
             DockSection = OverlayDockSection.Before,
             DockIndex = 0,
-            IconDraw = SceneViewIcons.Pivot,
+            IconDraw = SceneViewIcons.ToolSettings,
         });
 
         _overlays.Add(new SceneOverlay("view-options", Loc.Get("overlay.view_options"),
@@ -536,7 +536,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             DockZone = OverlayDockZone.TopToolbar,
             DockSection = OverlayDockSection.After,
             DockIndex = 0,
-            IconDraw = SceneViewIcons.Overlays,
+            IconDraw = SceneViewIcons.ViewOptions,
         });
 
         _overlays.Add(new SceneOverlay("draw-modes", Loc.Get("overlay.draw_modes"),
@@ -548,7 +548,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             DockZone = OverlayDockZone.TopToolbar,
             DockSection = OverlayDockSection.After,
             DockIndex = 1,
-            IconDraw = SceneViewIcons.Pivot,
+            IconDraw = SceneViewIcons.DrawModes,
             CollapsedIconProvider = dpi => SceneViewToolbar.CollapsedDrawModeIcon(_settings, dpi),
             ObserveCollapsedTrigger = (paper, trigger) => DrawModesPopup.Observe(paper, trigger),
             ToggleCollapsedPopup = () => DrawModesPopup.Toggle(),
@@ -563,7 +563,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             DockZone = OverlayDockZone.TopToolbar,
             DockSection = OverlayDockSection.Before,
             DockIndex = 1,
-            IconDraw = SceneViewIcons.Grid,
+            IconDraw = SceneViewIcons.GridAndSnap,
             CollapsedIconProvider = dpi => SceneToolbarControlIcons.Get(SceneToolbarControl.Grid, false, dpi),
             ObserveCollapsedTrigger = (paper, trigger) => GridPopup.Observe(paper, trigger),
             ToggleCollapsedPopup = () => GridPopup.Toggle(),
@@ -576,7 +576,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             Offset = new Float2(12, 12),
             Width = CameraPreviewFrameSize.X,
             Collapsed = true,
-            IconDraw = SceneViewIcons.Camera,
+            IconDraw = SceneViewIcons.CameraPreview,
             ContextMenu = menu => menu.Toggle(Loc.Get("overlay.match_game_aspect"),
                 () => _previewMatchGameAspect = !_previewMatchGameAspect, () => _previewMatchGameAspect),
         });

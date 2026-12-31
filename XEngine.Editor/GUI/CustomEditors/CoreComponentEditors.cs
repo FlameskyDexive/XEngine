@@ -202,9 +202,9 @@ public class ColliderEditor : CustomEditor
             _icon.Draw(canvas, Rect.FromCenterAndSize(rect.Center, new Float2(16, 16)), color, 1f);
     }
 
-    internal static readonly IOrigamiIcon EditIcon = new ToolIcon(
+    internal static readonly IOrigamiIcon EditIcon = (IOrigamiIcon?)EditorRasterIcon.TryLoad("Chrome.EditCollider") ?? new ToolIcon(
         "M1.5 10.5 H4.5 V13.5 H1.5 Z M6.5 2.5 H9.5 V5.5 H6.5 Z M11.5 10.5 H14.5 V13.5 H11.5 Z M3.5 10.5 L6.5 5.5 M9.5 5.5 L12.5 10.5");
-    private static readonly ToolIcon FitIcon = new(
+    private static readonly IOrigamiIcon FitIcon = (IOrigamiIcon?)EditorRasterIcon.TryLoad("Chrome.FitCollider") ?? new ToolIcon(
         "M1.5 5.5 V2.5 H4.5 M11.5 2.5 H14.5 V5.5 M14.5 10.5 V13.5 H11.5 M4.5 13.5 H1.5 V10.5 M4.5 5.5 H11.5 V10.5 H4.5 Z");
 
     internal static void DrawTools(Paper paper, string id, MonoBehaviour component)

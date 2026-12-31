@@ -30,7 +30,7 @@ public partial class InspectorPanel : DockPanel, IScriptReloadCleanup
     static void Open() => EditorApplication.Instance?.OpenPanel(typeof(InspectorPanel));
 
     public override string Title => Loc.Get("panel.inspector");
-    public override string Icon => EditorIcons.Sliders;
+    public override string Icon => EditorIconBindings.PanelInspector;
 
     // ── Incremental paint (Program.InspectorPaintIncremental) ────────────────────────────
     // One compared subtree region wraps the property scroll body (header, transform, component
@@ -289,7 +289,7 @@ public partial class InspectorPanel : DockPanel, IScriptReloadCleanup
 
     public override void OnHeaderContent(Paper paper, float width, float height)
     {
-        DrawHeaderToggle(paper, "insp_hdr_lock", _locked ? EditorIcons.Lock : EditorIcons.LockOpen,
+        DrawHeaderToggle(paper, "insp_hdr_lock", _locked ? EditorIconBindings.LockInspector : EditorIcons.LockOpen,
             _locked, ToggleLock);
         DrawHeaderToggle(paper, "insp_hdr_debug", EditorIcons.Bug, _debugMode, () => _debugMode = !_debugMode);
     }

@@ -10,7 +10,7 @@ internal sealed class EditorPopupIcons : IOrigamiPopupIcons
 {
     internal static readonly EditorPopupIcons Instance = new();
 
-    private static readonly EditorChromeIcon Arrow = ChromeGlyph.InkLine(("M4.5 6.3 L8 9.8 L11.5 6.3", 1.7f));
+    private static readonly EditorChromeIcon Arrow = ChromeGlyph.InkLine(("M4.5 6.3 L8 9.8 L11.5 6.3", 1.7f)).WithArtwork("Chrome.CaretDown");
 
     private EditorPopupIcons() { }
 

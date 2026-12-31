@@ -77,7 +77,7 @@ public sealed class QuickSearchWindow : DockPanel
     }
 
     public override string Title => "Search";
-    public override string Icon => EditorIcons.MagnifyingGlass;
+    public override string Icon => EditorIconBindings.SearchWindow;
     public override Float2 MinimumSize => new(420f, 300f);
 
     public string Query

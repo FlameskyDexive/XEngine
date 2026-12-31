@@ -16,12 +16,12 @@ internal sealed class EditorFoldoutIcons : IOrigamiDpiAwareFoldoutIcons
 
     private static readonly EditorChromeIcon[] States =
     {
-        ChromeGlyph.Line(ChromeHue.Ink, (Collapsed, 1.7f)),       // normal
-        ChromeGlyph.Line(ChromeHue.Blue, (Collapsed, 2.1f)),      // active (pressed)
-        ChromeGlyph.Line(ChromeHue.Blue, (Collapsed, 1.7f)),      // focus
-        ChromeGlyph.Line(ChromeHue.Ink, (Expanded, 1.7f)),        // on
-        ChromeGlyph.Line(ChromeHue.Blue, (Expanded, 2.1f)),       // active-on
-        ChromeGlyph.Line(ChromeHue.Blue, (Expanded, 1.7f)),       // focus-on
+        ChromeGlyph.Line(ChromeHue.Ink, (Collapsed, 1.7f)).WithArtwork("Chrome.ChevronRight"), // normal
+        ChromeGlyph.Line(ChromeHue.Blue, (Collapsed, 2.1f)).WithArtwork("Chrome.ChevronRight"), // active (pressed)
+        ChromeGlyph.Line(ChromeHue.Blue, (Collapsed, 1.7f)).WithArtwork("Chrome.ChevronRight"), // focus
+        ChromeGlyph.Line(ChromeHue.Ink, (Expanded, 1.7f)).WithArtwork("Chrome.ChevronDown"), // on
+        ChromeGlyph.Line(ChromeHue.Blue, (Expanded, 2.1f)).WithArtwork("Chrome.ChevronDown"), // active-on
+        ChromeGlyph.Line(ChromeHue.Blue, (Expanded, 1.7f)).WithArtwork("Chrome.ChevronDown"), // focus-on
     };
 
     private EditorFoldoutIcons() { }

@@ -26,7 +26,7 @@ internal static class HierarchySearchJumpIcons
         .Stroke(Handle, ChromeSlot.Accent, 1.65f)
         .Stroke(JumpShaft, ChromeSlot.Accent, 1.4f)
         .Stroke(JumpHead, ChromeSlot.Accent, 1.4f)
-        .ToIcon();
+        .ToIcon().WithArtwork("Chrome.SearchJump");
 
     /// <summary>The toolbar glyph. The toolbar background keeps the call signature of the bitmap
     /// loader this replaces; the vector glyph is theme-tinted and crisp at every dpi, so both

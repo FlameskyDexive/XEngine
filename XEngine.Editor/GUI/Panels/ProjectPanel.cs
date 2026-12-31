@@ -142,7 +142,7 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
         if (Instance == null || ReferenceEquals(DockSpace.FocusedPanel, this)) Instance = this;
     }
     public override string Title => Loc.Get("panel.project");
-    public override string Icon => EditorIcons.Folder;
+    public override string Icon => EditorIconBindings.PanelProject;
 
     // Refresh control lives in the leaf's tab-bar header (right side), matching the Nebula design.
     public override float HeaderWidth => 28f;
@@ -1270,7 +1270,7 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
         bool hasSubs = item.Subs.Count > 0;
         bool expanded = hasSubs && _expandedAssets.Contains(item.Guid);
         var style = item.IsFolder
-            ? (IsPackageRoot(item.RelativePath) ? AssetTypeStyles.Package : AssetTypeStyles.Folder)
+            ? FolderStyle(item.RelativePath)
             : AssetTypeStyles.For(Path.GetExtension(item.Name), item.TypeLabel);
 
         if (col == 0)
@@ -1371,7 +1371,7 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
             var titleStyle = item.IsFolder
                 ? (isPkgRoot || item.RelativePath.Equals("Packages", StringComparison.OrdinalIgnoreCase)
                     ? AssetTypeStyles.Package
-                    : AssetTypeStyles.Folder)
+                    : FolderStyle(item.RelativePath))
                 : AssetTypeStyles.For(Path.GetExtension(item.Name), item.TypeLabel);
 
             builder.Title(isMulti ? Loc.Get("project.item_count", new { count = Selection.Count }) : item.Name, iconDraw: titleStyle.Icon);
@@ -2800,7 +2800,7 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
         {
             bool hasSubs = item.Subs.Count > 0;
             var style = item.IsFolder
-                ? (IsPackageRoot(item.RelativePath) ? AssetTypeStyles.Package : AssetTypeStyles.Folder)
+                ? FolderStyle(item.RelativePath)
                 : ResolveAssetTypeStyle(item);
 
             // Thumbnail area
