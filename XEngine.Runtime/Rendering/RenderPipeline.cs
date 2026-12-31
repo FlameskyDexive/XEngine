@@ -175,6 +175,13 @@ public interface IRenderable
     public void GetRenderingData(ViewerData viewer, out PropertyState properties, out Mesh mesh, out Float4x4 model, out InstanceData[]? instanceData);
 
     /// <summary>
+    /// Optional active instance count when <c>instanceData</c> is a grow-only reusable scratch array
+    /// (enables 0 B steady-state instanced batch submission even as visible counts fluctuate per frame).
+    /// Return a negative value (default) to use <c>instanceData.Length</c>.
+    /// </summary>
+    public int GetInstanceCount() => -1;
+
+    /// <summary>
     /// World-to-object matrix (the inverse of the model matrix), bound as <c>xengine_WorldToObject</c>
     /// for normal transforms. The default inverts on demand; renderables whose transform is fixed
     /// for the frame should cache the result so it isn't re-inverted once per render pass.
@@ -450,6 +457,13 @@ public abstract class RenderPipeline : EngineObject
     }
 
     /// <summary>
+    /// Optional extension hook allowing installed packages (such as <c>com.xengine.ecs.graphics</c>)
+    /// to append instanced <see cref="IRenderable"/> batches during scene collection.
+    /// Zero overhead (single null check) when no subscriber is registered.
+    /// </summary>
+    public static event Action<Scene, Camera, List<IRenderable>>? OnCollectAdditionalRenderables;
+
+    /// <summary>
     /// Collects renderables and lights from the scene for the given camera.
     /// Components receive camera info for LOD/culling decisions.
     /// </summary>
@@ -458,6 +472,7 @@ public abstract class RenderPipeline : EngineObject
         var renderables = new List<IRenderable>();
         var lights = new List<IRenderableLight>();
         scene.CollectRenderables(camera, renderables, lights);
+        OnCollectAdditionalRenderables?.Invoke(scene, camera, renderables);
         return (renderables, lights);
     }
 
@@ -470,6 +485,7 @@ public abstract class RenderPipeline : EngineObject
         renderables.Clear();
         lights.Clear();
         scene.CollectRenderables(camera, renderables, lights);
+        OnCollectAdditionalRenderables?.Invoke(scene, camera, renderables);
     }
 
     /// <summary>Render a scene through a camera without changing scene membership.
@@ -1570,11 +1586,14 @@ public abstract class RenderPipeline : EngineObject
                     continue;
 
                 instancedRenderable.GetRenderingData(viewer, out _, out _, out _, out InstanceData[]? instanceData);
-                int instanceCount = instancedRenderable is InstancedMeshRenderable instanced
-                    ? instanced.InstanceCount
-                    : instancedRenderable is SpriteBatchRenderable spriteBatch
-                        ? spriteBatch.InstanceCount
-                        : instanceData?.Length ?? 0;
+                int customInstCount = instancedRenderable.GetInstanceCount();
+                int instanceCount = customInstCount >= 0
+                    ? customInstCount
+                    : instancedRenderable is InstancedMeshRenderable instanced
+                        ? instanced.InstanceCount
+                        : instancedRenderable is SpriteBatchRenderable spriteBatch
+                            ? spriteBatch.InstanceCount
+                            : instanceData?.Length ?? 0;
                 int instanceDataOffset = instancedRenderable is InstancedMeshRenderable offsetInstanced
                     ? offsetInstanced.InstanceDataOffset
                     : 0;
@@ -2228,11 +2247,14 @@ public abstract class RenderPipeline : EngineObject
     {
         renderable.GetRenderingData(viewer, out PropertyState sharedProperties, out Mesh _, out Float4x4 __, out InstanceData[]? instanceData);
 
-        int instanceCount = renderable is InstancedMeshRenderable instanced
-            ? instanced.InstanceCount
-            : renderable is SpriteBatchRenderable spriteBatch
-                ? spriteBatch.InstanceCount
-            : instanceData?.Length ?? 0;
+        int customInstCount = renderable.GetInstanceCount();
+        int instanceCount = customInstCount >= 0
+            ? customInstCount
+            : renderable is InstancedMeshRenderable instanced
+                ? instanced.InstanceCount
+                : renderable is SpriteBatchRenderable spriteBatch
+                    ? spriteBatch.InstanceCount
+                    : instanceData?.Length ?? 0;
         int instanceDataOffset = renderable is InstancedMeshRenderable offsetInstanced
             ? offsetInstanced.InstanceDataOffset
             : 0;
