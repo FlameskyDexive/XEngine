@@ -20,6 +20,7 @@ namespace XEngine.Runtime;
 
 using XEngine.Runtime.AssetBundles;
 using XEngine.Runtime.AssetStreaming;
+using XEngine.Runtime.SceneManagement;
 
 using Scene = XEngine.Runtime.Resources.Scene;
 
@@ -315,6 +316,55 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
         if (!_locator.TryResolve(sceneGuid, out AssetPackage package, out _))
             throw new FileNotFoundException($"No package owns scene {sceneGuid}.");
         return package.ReadSceneAsync(sceneGuid);
+    }
+
+    protected internal override Scene? LoadSceneSync(Guid sceneGuid) => LoadScene(sceneGuid);
+
+    public override int SceneCountInBuildSettings => DefaultSceneGuid != Guid.Empty ? 1 : 0;
+
+    public override bool TryResolveSceneByBuildIndex(int buildIndex, out BuildSceneEntry entry)
+    {
+        if (buildIndex == 0 && DefaultSceneGuid != Guid.Empty)
+            return TryResolveSceneByGuid(DefaultSceneGuid, out entry);
+        entry = default;
+        return false;
+    }
+
+    public override bool TryResolveSceneByNameOrPath(string nameOrPath, out BuildSceneEntry entry)
+    {
+        if (!string.IsNullOrWhiteSpace(nameOrPath))
+        {
+            if (_locator.TryResolvePath(nameOrPath, out Guid guid) && guid != Guid.Empty)
+            {
+                string path = SceneManager.NormalizeScenePath(nameOrPath);
+                int buildIndex = guid == DefaultSceneGuid ? 0 : -1;
+                entry = new BuildSceneEntry(buildIndex, path, Path.GetFileNameWithoutExtension(path), guid);
+                return true;
+            }
+            if (!nameOrPath.EndsWith(".scene", StringComparison.OrdinalIgnoreCase)
+                && _locator.TryResolvePath(nameOrPath + ".scene", out Guid sceneGuid) && sceneGuid != Guid.Empty)
+            {
+                string path = SceneManager.NormalizeScenePath(nameOrPath + ".scene");
+                int buildIndex = sceneGuid == DefaultSceneGuid ? 0 : -1;
+                entry = new BuildSceneEntry(buildIndex, path, Path.GetFileNameWithoutExtension(path), sceneGuid);
+                return true;
+            }
+        }
+        entry = default;
+        return false;
+    }
+
+    public override bool TryResolveSceneByGuid(Guid sceneGuid, out BuildSceneEntry entry)
+    {
+        if (sceneGuid != Guid.Empty && _locator.TryResolve(sceneGuid, out _, out string address))
+        {
+            string path = address ?? string.Empty;
+            int buildIndex = sceneGuid == DefaultSceneGuid ? 0 : -1;
+            entry = new BuildSceneEntry(buildIndex, path, Path.GetFileNameWithoutExtension(path), sceneGuid);
+            return true;
+        }
+        entry = default;
+        return false;
     }
 
     public override Scene? LoadScene(Guid sceneGuid)

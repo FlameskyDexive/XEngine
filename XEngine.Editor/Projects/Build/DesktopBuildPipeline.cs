@@ -300,7 +300,7 @@ public class DesktopBuildPipeline : BuildPipeline
                 Directory.CreateDirectory(embeddedDir);
                 CopyLooseAssets(collection.AllAssets, embeddedDir, progress, textureOverrides, compressMeshes, separateWorldPages: false);
                 GenerateManifest(Path.Combine(embeddedDir, "asset_manifest.bin"),
-                    collection.AllAssets, collection.ResourcesMap, defaultScene);
+                    collection.AllAssets, collection.ResourcesMap, defaultScene, enabledScenes);
 
                 string compressedShadersDir = Path.Combine(buildTempDir, "ShadersCompressed");
                 long compressedShaderBytes = ShaderArtifactBuildPackager.WritePreparedAsCompressedPack(
@@ -485,7 +485,7 @@ public class DesktopBuildPipeline : BuildPipeline
             }
             if (options.PackagingMode != AssetPackagingMode.AssetBundle)
                     GenerateManifest(Path.Combine(contentDir, "asset_manifest.bin"),
-                        collection.AllAssets, collection.ResourcesMap, defaultScene);
+                        collection.AllAssets, collection.ResourcesMap, defaultScene, enabledScenes);
                 long compressedShaderBytes = ShaderArtifactBuildPackager.WritePreparedAsCompressedPack(
                     shaderPackageDir,
                     Path.Combine(contentDir, "Shaders"));

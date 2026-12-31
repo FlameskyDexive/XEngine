@@ -109,14 +109,10 @@ internal sealed class SceneProvider : AssetProviderBase
         if (_activated) return true;
 
         _activated = true;
-        if (SceneMode == LoadSceneMode.Single)
-        {
-            Scene.Load(SceneResult);
-        }
-        else if (!SceneResult.IsActive)
-        {
-            SceneResult.Enable();
-        }
+        var mode = SceneMode == LoadSceneMode.Additive
+            ? SceneManagement.LoadSceneMode.Additive
+            : SceneManagement.LoadSceneMode.Single;
+        SceneManagement.SceneManager.LoadScene(SceneResult, mode);
         return true;
     }
 
@@ -128,7 +124,11 @@ internal sealed class SceneProvider : AssetProviderBase
         var scene = SceneResult;
         if (scene == null || scene.IsDisposed) return;
 
-        if (ReferenceEquals(Scene.Current, scene))
+        if (SceneManagement.SceneManager.IsSceneLoaded(scene))
+        {
+            SceneManagement.SceneManager.UnloadSceneImmediate(scene);
+        }
+        else if (ReferenceEquals(Scene.Current, scene))
         {
             Scene.Unload();
         }

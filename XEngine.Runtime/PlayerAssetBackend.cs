@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 
 using XEngine.Echo;
 using XEngine.Runtime.AssetStreaming;
+using XEngine.Runtime.SceneManagement;
 
 using Scene = XEngine.Runtime.Resources.Scene;
 
@@ -24,6 +25,7 @@ public class PlayerAssetBackend : PlayerAssetBackendBase
     private readonly IAssetStreamProvider? _streamProvider;
     private readonly bool _ownsStreamProvider;
     private readonly Dictionary<Guid, string> _guidToPath = new();
+    private readonly List<BuildSceneEntry> _buildScenes = new();
     private readonly List<ZipArchive> _pakArchives = new();
 
     public override Dictionary<string, Guid> ResourcesMap { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -104,6 +106,64 @@ public class PlayerAssetBackend : PlayerAssetBackendBase
 
     protected internal override Task<EchoObject?> ReadSceneAsync(Guid sceneGuid) => RunSceneReader(() =>
         LoadAssetData(sceneGuid));
+
+    protected internal override Scene? LoadSceneSync(Guid sceneGuid)
+    {
+        Scene? scene = LoadScene(sceneGuid);
+        if (scene != null && sceneGuid != Guid.Empty)
+            scene.AssetID = sceneGuid;
+        return scene;
+    }
+
+    public override int SceneCountInBuildSettings => _buildScenes.Count;
+
+    public override bool TryResolveSceneByBuildIndex(int buildIndex, out BuildSceneEntry entry)
+    {
+        if ((uint)buildIndex < (uint)_buildScenes.Count)
+        {
+            entry = _buildScenes[buildIndex];
+            return true;
+        }
+        entry = default;
+        return false;
+    }
+
+    public override bool TryResolveSceneByNameOrPath(string nameOrPath, out BuildSceneEntry entry)
+    {
+        if (!string.IsNullOrWhiteSpace(nameOrPath))
+        {
+            string normalized = SceneManager.NormalizeScenePath(nameOrPath);
+            for (int i = 0; i < _buildScenes.Count; i++)
+            {
+                BuildSceneEntry candidate = _buildScenes[i];
+                if (SceneManager.PathsMatch(candidate.Path, normalized)
+                    || string.Equals(candidate.Name, normalized, StringComparison.OrdinalIgnoreCase))
+                {
+                    entry = candidate;
+                    return true;
+                }
+            }
+        }
+        entry = default;
+        return false;
+    }
+
+    public override bool TryResolveSceneByGuid(Guid sceneGuid, out BuildSceneEntry entry)
+    {
+        if (sceneGuid != Guid.Empty)
+        {
+            for (int i = 0; i < _buildScenes.Count; i++)
+            {
+                if (_buildScenes[i].Guid == sceneGuid)
+                {
+                    entry = _buildScenes[i];
+                    return true;
+                }
+            }
+        }
+        entry = default;
+        return false;
+    }
 
     /// <summary>Load a scene by GUID.</summary>
     public override Scene? LoadScene(Guid sceneGuid)
@@ -242,6 +302,33 @@ public class PlayerAssetBackend : PlayerAssetBackendBase
             foreach (var kvp in resTag.Tags)
                 if (Guid.TryParse(kvp.Value.StringValue, out var guid))
                     ResourcesMap[kvp.Key] = guid;
+
+        _buildScenes.Clear();
+        if (echo.TryGet("buildScenes", out var scenesTag) && scenesTag.TagType == EchoType.List)
+        {
+            int idx = 0;
+            foreach (var item in scenesTag.List)
+            {
+                if (item.TagType != EchoType.Compound) continue;
+                string scenePath = item.TryGet("path", out var pTag) ? pTag.StringValue ?? string.Empty : string.Empty;
+                string sceneName = item.TryGet("name", out var nTag) && !string.IsNullOrEmpty(nTag.StringValue)
+                    ? nTag.StringValue
+                    : Path.GetFileNameWithoutExtension(scenePath);
+                if (item.TryGet("guid", out var gTag) && Guid.TryParse(gTag.StringValue, out var guid) && guid != Guid.Empty)
+                {
+                    _buildScenes.Add(new BuildSceneEntry(idx++, scenePath, sceneName, guid));
+                }
+            }
+        }
+        else if (DefaultSceneGuid != Guid.Empty)
+        {
+            // Backward compatibility with legacy asset_manifest.bin files lacking a buildScenes list.
+            string fallbackPath = _guidToPath.TryGetValue(DefaultSceneGuid, out string? p) ? p : string.Empty;
+            string fallbackName = string.IsNullOrEmpty(fallbackPath)
+                ? string.Empty
+                : Path.GetFileNameWithoutExtension(fallbackPath);
+            _buildScenes.Add(new BuildSceneEntry(0, fallbackPath, fallbackName, DefaultSceneGuid));
+        }
     }
 
     /// <summary>Read Echo binary from byte array.</summary>

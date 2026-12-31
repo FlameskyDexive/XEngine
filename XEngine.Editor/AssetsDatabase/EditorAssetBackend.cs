@@ -14,7 +14,9 @@ using XEngine.Runtime;
 using XEngine.Editor.GUI.Popups;
 using XEngine.Editor.Projects.Scripting;
 using XEngine.Editor.Projects;
+using XEngine.Editor.Projects.Settings;
 using XEngine.Rosetta;
+using XEngine.Runtime.SceneManagement;
 
 namespace XEngine.Editor;
 
@@ -33,6 +35,145 @@ public partial class EditorAssetBackend : AssetBackendBase
         if (!path.EndsWith(".scene", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"Not a scene: {path}");
         return RunSceneReader(() => EchoObject.ReadFromString(File.ReadAllText(path)));
+    }
+
+    protected internal override Runtime.Resources.Scene? LoadSceneSync(Guid sceneGuid)
+    {
+        var entry = GetEntry(sceneGuid);
+        if (entry == null) return null;
+        string absPath = GetEntryAbsolutePath(entry);
+        if (!absPath.EndsWith(".scene", StringComparison.OrdinalIgnoreCase) || !File.Exists(absPath))
+            return null;
+
+        EchoObject? data = EchoObject.ReadFromString(File.ReadAllText(absPath));
+        if (data == null) return null;
+        Runtime.Resources.Scene? scene = Serializer.Deserialize<Runtime.Resources.Scene>(data);
+        if (scene != null)
+        {
+            scene.AssetID = sceneGuid;
+            scene.Path = entry.Path;
+            if (string.IsNullOrEmpty(scene.Name))
+                scene.Name = Path.GetFileNameWithoutExtension(entry.Path);
+        }
+        return scene;
+    }
+
+    public override int SceneCountInBuildSettings
+    {
+        get
+        {
+            BuildSettings? settings = TryGetBuildSettings();
+            if (settings == null) return 0;
+            int count = 0;
+            for (int i = 0; i < settings.Scenes.Count; i++)
+                if (settings.Scenes[i].Enabled && settings.Scenes[i].SceneGuid != Guid.Empty)
+                    count++;
+            return count;
+        }
+    }
+
+    public override bool TryResolveSceneByBuildIndex(int buildIndex, out BuildSceneEntry entry)
+    {
+        entry = default;
+        if (buildIndex < 0) return false;
+        BuildSettings? settings = TryGetBuildSettings();
+        if (settings == null) return false;
+
+        int enabledIdx = 0;
+        for (int i = 0; i < settings.Scenes.Count; i++)
+        {
+            SceneBuildEntry s = settings.Scenes[i];
+            if (!s.Enabled || s.SceneGuid == Guid.Empty) continue;
+            if (enabledIdx == buildIndex)
+            {
+                string path = !string.IsNullOrEmpty(s.Path) ? s.Path : (GuidToPath(s.SceneGuid) ?? string.Empty);
+                entry = new BuildSceneEntry(buildIndex, path, Path.GetFileNameWithoutExtension(path), s.SceneGuid);
+                return true;
+            }
+            enabledIdx++;
+        }
+        return false;
+    }
+
+    public override bool TryResolveSceneByNameOrPath(string nameOrPath, out BuildSceneEntry entry)
+    {
+        entry = default;
+        if (string.IsNullOrWhiteSpace(nameOrPath)) return false;
+
+        string normalized = SceneManager.NormalizeScenePath(nameOrPath);
+        BuildSettings? settings = TryGetBuildSettings();
+        if (settings != null)
+        {
+            int enabledIdx = 0;
+            for (int i = 0; i < settings.Scenes.Count; i++)
+            {
+                SceneBuildEntry s = settings.Scenes[i];
+                if (!s.Enabled || s.SceneGuid == Guid.Empty) continue;
+                string path = !string.IsNullOrEmpty(s.Path) ? s.Path : (GuidToPath(s.SceneGuid) ?? string.Empty);
+                string name = Path.GetFileNameWithoutExtension(path);
+                if (SceneManager.PathsMatch(path, normalized)
+                    || string.Equals(name, normalized, StringComparison.OrdinalIgnoreCase))
+                {
+                    entry = new BuildSceneEntry(enabledIdx, path, name, s.SceneGuid);
+                    return true;
+                }
+                enabledIdx++;
+            }
+        }
+
+        // Fallback: resolve any .scene asset tracked by the project database (BuildIndex = -1).
+        foreach (AssetEntry asset in _guidToEntry.Values)
+        {
+            if (asset.IsFolder || !asset.Path.EndsWith(".scene", StringComparison.OrdinalIgnoreCase))
+                continue;
+            string name = Path.GetFileNameWithoutExtension(asset.Path);
+            if (SceneManager.PathsMatch(asset.Path, normalized)
+                || string.Equals(name, normalized, StringComparison.OrdinalIgnoreCase))
+            {
+                entry = new BuildSceneEntry(-1, asset.Path, name, asset.Guid);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public override bool TryResolveSceneByGuid(Guid sceneGuid, out BuildSceneEntry entry)
+    {
+        entry = default;
+        if (sceneGuid == Guid.Empty) return false;
+
+        BuildSettings? settings = TryGetBuildSettings();
+        if (settings != null)
+        {
+            int enabledIdx = 0;
+            for (int i = 0; i < settings.Scenes.Count; i++)
+            {
+                SceneBuildEntry s = settings.Scenes[i];
+                if (!s.Enabled || s.SceneGuid == Guid.Empty) continue;
+                if (s.SceneGuid == sceneGuid)
+                {
+                    string path = !string.IsNullOrEmpty(s.Path) ? s.Path : (GuidToPath(sceneGuid) ?? string.Empty);
+                    entry = new BuildSceneEntry(enabledIdx, path, Path.GetFileNameWithoutExtension(path), sceneGuid);
+                    return true;
+                }
+                enabledIdx++;
+            }
+        }
+
+        AssetEntry? asset = GetEntry(sceneGuid);
+        if (asset != null && asset.Path.EndsWith(".scene", StringComparison.OrdinalIgnoreCase))
+        {
+            entry = new BuildSceneEntry(-1, asset.Path, Path.GetFileNameWithoutExtension(asset.Path), sceneGuid);
+            return true;
+        }
+        return false;
+    }
+
+    private static BuildSettings? TryGetBuildSettings()
+    {
+        try { return EditorRegistries.GetSettings<BuildSettings>(); }
+        catch { return null; }
     }
 
     /// <summary>★ AI tooling — Number of assets currently tracked. Surfaced for runtime_refresh's result.</summary>

@@ -460,6 +460,15 @@ public abstract class BuildPipeline
     /// <summary>Generate the asset manifest as Echo binary.</summary>
     protected void GenerateManifest(string outputPath, HashSet<Guid> assets,
         Dictionary<string, Guid> resourcesMap, Guid defaultSceneGuid)
+        => GenerateManifest(outputPath, assets, resourcesMap, defaultSceneGuid, buildScenes: null);
+
+    /// <summary>
+    /// Generate the asset manifest as Echo binary, optionally including the ordered enabled
+    /// <see cref="SceneBuildEntry"/> registry for runtime <c>SceneManager.LoadScene</c> by name or build index.
+    /// </summary>
+    protected void GenerateManifest(string outputPath, HashSet<Guid> assets,
+        Dictionary<string, Guid> resourcesMap, Guid defaultSceneGuid,
+        IReadOnlyList<SceneBuildEntry>? buildScenes)
     {
         var root = EchoObject.NewCompound();
         root["defaultScene"] = new EchoObject(defaultSceneGuid.ToString());
@@ -473,6 +482,23 @@ public abstract class BuildPipeline
         foreach (var (path, guid) in resourcesMap)
             resTag[path] = new EchoObject(guid.ToString());
         root["resources"] = resTag;
+
+        if (buildScenes != null && buildScenes.Count > 0)
+        {
+            var scenesList = EchoObject.NewList();
+            for (int i = 0; i < buildScenes.Count; i++)
+            {
+                SceneBuildEntry s = buildScenes[i];
+                if (!s.Enabled || s.SceneGuid == Guid.Empty) continue;
+                var item = EchoObject.NewCompound();
+                item["path"] = new EchoObject(s.Path ?? string.Empty);
+                item["name"] = new EchoObject(Path.GetFileNameWithoutExtension(s.Path ?? string.Empty));
+                item["guid"] = new EchoObject(s.SceneGuid.ToString());
+                scenesList.ListAdd(item);
+            }
+            if (scenesList.Count > 0)
+                root["buildScenes"] = scenesList;
+        }
 
         root.WriteToBinary(new FileInfo(outputPath));
     }

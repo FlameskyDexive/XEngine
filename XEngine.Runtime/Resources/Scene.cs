@@ -8,6 +8,7 @@ using System.Linq;
 using XEngine.Echo;
 using XEngine.PaperUI;
 using XEngine.Runtime.Rendering;
+using XEngine.Runtime.SceneManagement;
 using XEngine.Vector;
 
 namespace XEngine.Runtime.Resources;
@@ -73,14 +74,16 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     #region Scene Manager
 
     /// <summary>
-    /// The currently active scene managed by the built-in Scene Manager.
-    /// For simple games, use Scene.Load() and Scene.Current for automatic scene management.
-    /// For advanced use cases (e.g., multiplayer servers with multiple scenes),
-    /// create and manage your own Scene instances directly.
+    /// The currently active scene managed by <see cref="SceneManager"/>.
+    /// Kept in sync with <see cref="SceneManager.GetActiveScene"/> for full backward compatibility.
     /// </summary>
-    public static Scene? Current { get; private set; }
+    public static Scene? Current
+    {
+        get => SceneManager.GetActiveScene();
+        private set => SceneManager.SetCurrentSceneRaw(value);
+    }
 
-    /// <summary>Fires after a scene is loaded via Load().</summary>
+    /// <summary>Fires after a scene is loaded via Load() / LoadScene(Single).</summary>
     public static event Action? OnSceneLoaded;
 
     /// <summary>
@@ -96,85 +99,36 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         AsyncInstantiateOperation.CancelAll();
         OnSceneLoaded = null;
         RenderCollectFilter = null;
-        _dontDestroyOnLoad.Clear();
     }
 
-    // Objects marked via DontDestroyOnLoad (ReferenceEqualityComparer: GameObject is a class with
-    // identity semantics). They detach from the outgoing scene in Load() and re-parent into the new one.
-    private static readonly HashSet<GameObject> _dontDestroyOnLoad = new(ReferenceEqualityComparer.Instance);
+    internal static void InvokeLegacyOnSceneLoaded()
+    {
+        OnSceneLoaded?.Invoke();
+    }
 
     /// <summary>
-    /// Marks a GameObject to survive <see cref="Load(Scene)"/>: instead of being disposed with the
-    /// outgoing scene, it is detached and added to the newly loaded scene.
-    /// Root objects migrate with their whole subtree.
-    /// <para/>
-    /// Marked objects do not survive <see cref="Unload"/> — with no new scene to move into they are
-    /// disposed together with the old one.
+    /// Moves a root GameObject into the persistent <c>DontDestroyOnLoad</c> scene so it survives
+    /// <see cref="Load(Scene)"/> and <see cref="LoadSceneMode.Single"/> transitions.
+    /// Marked objects are disposed when <see cref="Unload"/> / <see cref="SceneManager.UnloadAll"/> runs.
     /// </summary>
     public static void DontDestroyOnLoad(GameObject gameObject)
-    {
-        if (gameObject == null || gameObject.IsDisposed) return;
-        _dontDestroyOnLoad.Add(gameObject);
-    }
+        => SceneManager.DontDestroyOnLoad(gameObject);
 
     /// <summary>Start loading a replacement scene by asset GUID on the game thread.
-    /// The current scene keeps running until activation. A new request cancels the previous load.</summary>
-    public static SceneLoadOperation LoadSceneAsync(Guid sceneGuid) => SceneLoadOperation.Start(sceneGuid);
+    /// The current scene keeps running until activation. A new request cancels the previous Single load.</summary>
+    public static SceneLoadOperation LoadSceneAsync(Guid sceneGuid)
+        => SceneManager.LoadSceneAsync(sceneGuid, new LoadSceneParameters(LoadSceneMode.Single));
 
     /// <summary>Load a scene reference without first resolving a synchronous scene instance.</summary>
     public static SceneLoadOperation LoadSceneAsync(AssetRef<Scene> scene) => LoadSceneAsync(scene.AssetID);
 
     /// <summary>
-    /// Loads a scene as the current active scene, replacing any previously loaded scene.
-    /// The previous scene will be disabled and disposed, except objects marked with
-    /// <see cref="DontDestroyOnLoad"/>, which migrate into the new scene.
+    /// Loads a scene as the current active scene, replacing any previously loaded scenes
+    /// (preserving the persistent <c>DontDestroyOnLoad</c> scene).
     /// </summary>
     public static void Load(Scene scene)
-    {
-        if (scene == null)
-            throw new ArgumentNullException(nameof(scene));
+        => SceneManager.LoadScene(scene, LoadSceneMode.Single);
 
-        SceneLoadOperation.CancelPending();
-        List<GameObject>? carried = null;
-        if (Current != null)
-        {
-            // Detach marked roots before Dispose() so the outgoing scene cannot reach them.
-            // A marked child keeps its parent's subtree: detaching the root carries everything.
-            foreach (GameObject go in _dontDestroyOnLoad)
-            {
-                if (go.IsDisposed || go.Scene != Current || go.Parent.IsValid()) continue;
-                (carried ??= new List<GameObject>()).Add(go);
-            }
-            if (carried != null)
-                foreach (GameObject go in carried)
-                    Current.Remove(go);
-
-
-            if (Current.IsActive)
-                Current.Disable();
-            Current.Dispose();
-        }
-
-        Current = scene;
-        Current.Enable();
-
-        if (carried != null)
-        {
-            foreach (GameObject go in carried)
-            {
-                if (go.IsDisposed) continue;
-                scene.Add(go);
-            }
-        }
-
-        _dontDestroyOnLoad.RemoveWhere(go => go.IsDisposed);
-        OnSceneLoaded?.Invoke();
-    }
-
-    /// <summary>
-    /// Unloads the current scene, disabling and disposing it.
-    /// After calling this, Scene.Current will be null.
-    /// </summary>
     /// <summary>
     /// Loads a scene as Current without calling Enable().
     /// Kept for backward compatibility now just calls Load() since lifecycle gating
@@ -183,45 +137,59 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     [Obsolete("Use Scene.Load() instead. Lifecycle gating is now per-component via [ExecuteAlways].")]
     public static void LoadWithoutEnable(Scene scene) => Load(scene);
 
-    public static void Unload()
-    {
-        SceneLoadOperation.CancelPending();
-        AsyncInstantiateOperation.CancelAll();
-        if (Current != null)
-        {
-            if (Current.IsActive)
-                Current.Disable();
-            Current.Dispose();
-            Current = null;
-        }
-
-        // Marked objects went down with the scene (there was no new scene to move into).
-        _dontDestroyOnLoad.Clear();
-    }
+    /// <summary>
+    /// Unloads all loaded scenes and the persistent <c>DontDestroyOnLoad</c> scene.
+    /// After calling this, <see cref="Current"/> will be null.
+    /// </summary>
+    public static void Unload() => SceneManager.UnloadAll();
 
     internal static void DispatchApplicationPause(bool pauseStatus)
-    {
-        if (Current is { IsDisposed: false, IsActive: true } scene)
-            scene._componentRegistry.RunApplicationPause(pauseStatus);
-    }
+        => SceneManager.DispatchApplicationPause(pauseStatus);
 
     internal static void DispatchApplicationFocus(bool hasFocus)
-    {
-        if (Current is { IsDisposed: false, IsActive: true } scene)
-            scene._componentRegistry.RunApplicationFocus(hasFocus);
-    }
+        => SceneManager.DispatchApplicationFocus(hasFocus);
 
     internal static void DispatchApplicationQuit()
-    {
-        if (Current is { IsDisposed: false, IsActive: true } scene)
-            scene._componentRegistry.RunApplicationQuit();
-    }
+        => SceneManager.DispatchApplicationQuit();
 
     internal static void DispatchLowMemory()
-    {
-        if (Current is { IsDisposed: false, IsActive: true } scene)
-            scene._componentRegistry.RunLowMemory();
-    }
+        => SceneManager.DispatchLowMemory();
+
+    #endregion
+
+    #region Multi-Scene Metadata
+
+    /// <summary>Project-relative asset path (e.g. "Assets/Scenes/Main.scene"), or empty for runtime scenes.</summary>
+    [field: SerializeIgnore]
+    public string Path { get; internal set; } = string.Empty;
+
+    /// <summary>Index in Build Settings enabled scenes list, or -1 if not registered in Build Settings.</summary>
+    [field: SerializeIgnore]
+    public int BuildIndex { get; internal set; } = -1;
+
+    /// <summary>True when this scene's object graph is currently loaded in memory.</summary>
+    [field: SerializeIgnore]
+    public bool IsLoaded { get; internal set; } = true;
+
+    /// <summary>True for the persistent DontDestroyOnLoad scene owned by <see cref="SceneManager"/>.</summary>
+    [field: SerializeIgnore]
+    public bool IsDontDestroyOnLoadScene { get; internal set; }
+
+    /// <summary>Physics isolation mode configured when this scene was loaded or created.</summary>
+    [field: SerializeIgnore]
+    public LocalPhysicsMode LocalPhysicsMode { get; internal set; } = LocalPhysicsMode.None;
+
+    /// <summary>True while this scene is registered in <see cref="SceneManager"/>.</summary>
+    [field: SerializeIgnore]
+    internal bool IsManagedBySceneManager { get; set; }
+
+    internal bool UsesSharedPhysics3D => IsManagedBySceneManager
+        && (LocalPhysicsMode & LocalPhysicsMode.Physics3D) == 0
+        && _physics == null;
+
+    internal bool UsesSharedPhysics2D => IsManagedBySceneManager
+        && (LocalPhysicsMode & LocalPhysicsMode.Physics2D) == 0
+        && _physics2D == null;
 
     #endregion
 
@@ -263,6 +231,16 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     {
         EnsureNotDisposed();
         _physicsSettings = settings;
+        if (UsesSharedPhysics3D || UsesSharedPhysics2D)
+            SceneManager.ConfigureDefaultPhysics(settings);
+        if (_physics != null) settings.Apply(_physics);
+        if (_physics2D != null) settings.Apply(_physics2D);
+    }
+
+    internal void ConfigurePhysicsLocalOnly(ScenePhysicsSettings settings)
+    {
+        EnsureNotDisposed();
+        _physicsSettings = settings;
         if (_physics != null) settings.Apply(_physics);
         if (_physics2D != null) settings.Apply(_physics2D);
     }
@@ -272,6 +250,8 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         get
         {
             EnsureNotDisposed();
+            if (UsesSharedPhysics3D)
+                return SceneManager.GetOrCreateDefaultPhysics();
             if (_physics == null)
             {
                 _physics = new PhysicsWorld();
@@ -281,12 +261,14 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         }
     }
 
-    /// <summary>Per-scene Box2D world. Independent of <see cref="Physics"/> (Jitter3D).</summary>
+    /// <summary>Per-scene or shared default Box2D world. Independent of <see cref="Physics"/> (Jitter3D).</summary>
     public PhysicsWorld2D Physics2D
     {
         get
         {
             EnsureNotDisposed();
+            if (UsesSharedPhysics2D)
+                return SceneManager.GetOrCreateDefaultPhysics2D();
             if (_physics2D == null)
             {
                 _physics2D = new PhysicsWorld2D();
@@ -980,6 +962,62 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
             AddObject(child);
     }
 
+    /// <summary>
+    /// Moves a root GameObject and its entire descendant subtree to <paramref name="destination"/>
+    /// without firing <c>OnDisable</c>/<c>OnEnable</c> or rebuilding shared physics bodies.
+    /// Caller must ensure both scenes are active and share the same 3D and 2D physics worlds.
+    /// </summary>
+    internal void TransferSubtreePreservingLifecycle(GameObject root, Scene destination)
+    {
+        EnsureNotDisposed();
+        destination.EnsureNotDisposed();
+
+        TransferNodePreservingLifecycle(root, destination);
+        BumpStructureVersion();
+        destination.BumpStructureVersion();
+    }
+
+    private void TransferNodePreservingLifecycle(GameObject obj, Scene destination)
+    {
+        if (obj.IsDisposed) return;
+
+        if (_allObjSet.Remove(obj))
+            _allObj.Remove(obj);
+
+        List<MonoBehaviour> components = obj._components;
+        for (int i = 0; i < components.Count; i++)
+        {
+            MonoBehaviour component = components[i];
+            if (component.IsDisposed) continue;
+            if (component.Enabled && component.EnabledInHierarchy)
+                _componentRegistry.Unregister(component);
+            if (component is GameCanvas canvas)
+                UI.CanvasRegistry.Unregister(canvas);
+            else if (component is LODGroup lod)
+                LodGroupRegistry.Unregister(lod);
+        }
+
+        obj.Scene = destination;
+        if (destination._allObjSet.Add(obj))
+            destination._allObj.Add(obj);
+
+        for (int i = 0; i < components.Count; i++)
+        {
+            MonoBehaviour component = components[i];
+            if (component.IsDisposed) continue;
+            if (component is GameCanvas canvas)
+                UI.CanvasRegistry.Register(canvas);
+            else if (component is LODGroup lod)
+                LodGroupRegistry.Register(lod);
+            if (component.Enabled && component.EnabledInHierarchy)
+                destination._componentRegistry.Register(component);
+        }
+
+        IReadOnlyList<GameObject> children = obj.Children;
+        for (int i = 0; i < children.Count; i++)
+            TransferNodePreservingLifecycle(children[i], destination);
+    }
+
     private void RemoveObject(GameObject obj)
     {
         // Create a copy to avoid modification during enumeration
@@ -1094,17 +1132,13 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     {
         base.OnDispose();
 
-        // Clear the current scene reference if this is the current scene
-        if (Current == this)
-            Current = null;
-
         // Scene-scoped locks auto-expire with the scene rather than leaking forever.
         AssetDatabase.ReleaseSceneLocks(this);
 #if !XENGINE_NO_VIDEO
         ReleaseUnclaimedPlayers();
 #endif
 
-        // Clear the physics worlds
+        // Clear private physics worlds owned exclusively by this scene (never touches SceneManager's shared world).
         _physics?.Clear();
         _physics2D?.Clear();
         _physicsSettings = null;
@@ -1118,6 +1152,8 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
                 allObjects.Add(obj);
         foreach (GameObject g in allObjects)
             g.Dispose();
+
+        SceneManager.OnSceneDisposed(this);
 
         _renderLightSystem?.Dispose();
         _renderLightSystem = null;
@@ -1300,12 +1336,14 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
         // A solver blow up (NaN or Inf transforms, degenerate collider) must not crash the frame.
         // Worlds that were never touched (no bodies, colliders or queries) do not step at all.
-        if (_physics != null)
-            try { _physics.Update(); }
+        PhysicsWorld? world3D = UsesSharedPhysics3D ? SceneManager.DefaultPhysics : _physics;
+        if (world3D != null)
+            try { world3D.Update(); }
         catch (Exception ex) { Debug.LogError($"[Physics] Step threw and was skipped this frame: {ex.Message}\n{ex.StackTrace}"); }
 
-        if (_physics2D != null)
-            try { _physics2D.Update(); }
+        PhysicsWorld2D? world2D = UsesSharedPhysics2D ? SceneManager.DefaultPhysics2D : _physics2D;
+        if (world2D != null)
+            try { world2D.Update(); }
         catch (Exception ex) { Debug.LogError($"[Physics2D] Step threw and was skipped this frame: {ex.Message}\n{ex.StackTrace}"); }
 
         // Same mid-step disposal hazard as Update: a fixed-step callback can load a scene.
@@ -1314,6 +1352,38 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         if (IsDisposed) return;
 
         Flush();
+    }
+
+    internal void StepLocalPhysicsOnly()
+    {
+        if (IsDisposed) return;
+        if (_physics != null)
+            try { _physics.Update(); }
+            catch (Exception ex) { Debug.LogError($"[Physics] Local step threw and was skipped this frame: {ex.Message}\n{ex.StackTrace}"); }
+
+        if (_physics2D != null)
+            try { _physics2D.Update(); }
+            catch (Exception ex) { Debug.LogError($"[Physics2D] Local step threw and was skipped this frame: {ex.Message}\n{ex.StackTrace}"); }
+    }
+
+    internal void RunStartCallbacks()
+    {
+        if (!IsDisposed) _componentRegistry.RunStart();
+    }
+
+    internal void RunUpdateCallbacks()
+    {
+        if (!IsDisposed) _componentRegistry.RunUpdate();
+    }
+
+    internal void RunLateUpdateCallbacks()
+    {
+        if (!IsDisposed) _componentRegistry.RunLateUpdate();
+    }
+
+    internal void RunFixedUpdateCallbacks()
+    {
+        if (!IsDisposed) _componentRegistry.RunFixedUpdate();
     }
 
     /// <summary>
