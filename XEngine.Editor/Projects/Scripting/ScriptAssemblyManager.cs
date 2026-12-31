@@ -809,6 +809,7 @@ public static class ScriptAssemblyManager
 
             // 5. Reinitialize all editor registries (re-scans assemblies for attributes)
             EditorApplication.Instance?.ReinitializeAfterReload();
+            EditorAssetBackend.Instance?.ReimportStalePostprocessorAssets();
             XEngine.Runtime.Window.PumpOsMessages();
 
             // 6. Restore the scene
@@ -817,6 +818,10 @@ public static class ScriptAssemblyManager
                 EditorApplication.Instance?.RestoreAutoSavedScene(autoSavePath);
 
             EditorApplication.Instance?.RestoreSelectionAfterReload();
+
+            Importers.AssetPostprocessorPipeline.DispatchAllAssets(
+                Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(),
+                didDomainReload: true);
 
             Runtime.Debug.LogSuccess("[ScriptAssemblyManager] Hot-reload successful!");
             return true;

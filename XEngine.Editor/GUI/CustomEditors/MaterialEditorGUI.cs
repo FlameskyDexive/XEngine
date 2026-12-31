@@ -279,6 +279,12 @@ public static class MaterialEditorGUI
         var entry = db?.GetEntry(material.AssetID);
         if (entry == null || string.IsNullOrEmpty(entry.Path)) return false;
 
+        if (!Importers.AssetModificationProcessorPipeline.AllowSaveAsset(entry.Path))
+        {
+            s_pending.Remove(material.AssetID);
+            return false;
+        }
+
         try
         {
             if (!ReferenceEquals(db!.GetLoadedAsset(material.AssetID), material))

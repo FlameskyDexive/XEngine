@@ -47,6 +47,13 @@ public class AssetEntry
     /// when the existing cache is newer than both source and .meta, otherwise it is reimported.
     /// </summary>
     [SerializeField] public string MetaFingerprint = "";
+    /// <summary>
+    /// Deterministic hash of all active <see cref="Importers.AssetPostprocessor"/> types (and their
+    /// <c>GetVersion()</c> / <c>GetPostprocessOrder()</c>) applicable to this entry's importer at the
+    /// last successful import. Empty when no custom postprocessors apply, so upgrading existing caches
+    /// triggers zero redundant reimports.
+    /// </summary>
+    [SerializeField] public string PostprocessorHash = "";
     [SerializeField] public string? MainAssetTypeName;  // Assembly-qualified type name of main asset
     [SerializeField] public Guid[] Dependencies = Array.Empty<Guid>();
     [SerializeField] public string[] Labels = Array.Empty<string>();

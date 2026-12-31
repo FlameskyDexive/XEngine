@@ -65,7 +65,7 @@ public partial class EditorAssetBackend
             if (moveCompanion) File.Move(oldMeta, newMeta);
             _batchMetadataChanged = true;
             _batchResourcesChanged |= IsResourcesPath(oldRelative) || IsResourcesPath(newRelative);
-            RemapFolderEntries(remaps);
+            RemapFolderEntries(remaps, _batchMoved);
             // A companion edit may have been queued at the old path immediately before the
             // rename. That event no longer has a source there; consume the current companions
             // at their new paths so labels/settings are not lost with the stale notification.
@@ -98,7 +98,8 @@ public partial class EditorAssetBackend
         if (entry.IsFolder) ReadFolderMetadata(document);
     }
 
-    private void RemapFolderEntries(List<(string oldPath, string newPath, Guid guid)> remaps)
+    private void RemapFolderEntries(List<(string oldPath, string newPath, Guid guid)> remaps,
+        List<(string OldPath, string NewPath)>? movedSink = null)
     {
         // Complete the index before notifying subscribers, so every callback sees one new tree.
         foreach (var (oldPath, _, _) in remaps) _pathToGuid.Remove(oldPath);
@@ -113,6 +114,10 @@ public partial class EditorAssetBackend
             if (TryGetLoaded(guid, out var loaded)) loaded.AssetPath = newPath;
         }
         MarkFolderIndexDirty();
-        foreach (var (oldPath, newPath, _) in remaps) OnAssetMoved?.Invoke(oldPath, newPath);
+        foreach (var (oldPath, newPath, _) in remaps)
+        {
+            OnAssetMoved?.Invoke(oldPath, newPath);
+            movedSink?.Add((oldPath, newPath));
+        }
     }
 }

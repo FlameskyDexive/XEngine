@@ -21,6 +21,11 @@ public static class AnimationAssetEditorUtil
     public static bool Save(EngineObject asset, AssetEntry entry)
     {
         if (Project.Current == null || !Project.Current.TryGetEditableAssetPath(entry.Path, out string absolutePath)) return false;
+        if (!Importers.AssetModificationProcessorPipeline.AllowSaveAsset(entry.Path))
+        {
+            Debug.Log($"[AssetModificationProcessor] Cancelled saving '{entry.Path}'.");
+            return false;
+        }
         try
         {
             Guid savedId = asset.AssetID;

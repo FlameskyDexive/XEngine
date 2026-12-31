@@ -20,13 +20,15 @@ public static class MetadataCache
     // Optional fields extend the logical v2 schema; old Echo rows default missing fields.
     private const int CurrentVersion = 2;
 
-    // Binary format is separate: v2 adds MetaFingerprint, v3 StableSourceId, v4 import diagnostics. Keep old
-    // layouts readable so reopening a project does not force a full import to populate new data.
+    // Binary format is separate: v2 adds MetaFingerprint, v3 StableSourceId, v4 import diagnostics,
+    // v5 PostprocessorHash. Keep old layouts readable so reopening a project does not force a full
+    // import to populate new data.
     private const byte LegacyBinaryFormatVersion = 1;
     private const byte MetaFingerprintFormatVersion = 2;
     private const byte StableSourceIdFormatVersion = 3;
     private const byte ImportDiagnosticsFormatVersion = 4;
-    private const byte BinaryFormatVersion = 4;
+    private const byte PostprocessorHashFormatVersion = 5;
+    private const byte BinaryFormatVersion = 5;
 
     // A distinctive header makes accidental recognition of an Echo text file effectively impossible while still
     // being cheap to check before falling back to the legacy reader.
@@ -277,6 +279,7 @@ public static class MetadataCache
             WriteString(writer, diagnostic.Message);
             WriteString(writer, diagnostic.StackTrace);
         }
+        WriteString(writer, entry.PostprocessorHash ?? "");
     }
 
     private static AssetEntry ReadAssetEntry(BinaryReader reader, byte formatVersion)
@@ -350,6 +353,9 @@ public static class MetadataCache
                     };
             }
         }
+        entry.PostprocessorHash = formatVersion >= PostprocessorHashFormatVersion
+            ? ReadString(reader) ?? ""
+            : "";
         return entry;
     }
 
@@ -357,8 +363,8 @@ public static class MetadataCache
     {
         if (entry.Guid == Guid.Empty)
             throw new InvalidDataException("Metadata cache contains an entry with an empty GUID.");
-        if (entry.Path == null || entry.ImporterType == null)
-            throw new InvalidDataException($"Metadata cache entry {entry.Guid} has a null path or importer.");
+        if (entry.Path == null || entry.ImporterType == null || entry.PostprocessorHash == null)
+            throw new InvalidDataException($"Metadata cache entry {entry.Guid} has a null path, importer, or postprocessor hash.");
         if (entry.Dependencies == null || entry.Labels == null || entry.SubAssets == null)
             throw new InvalidDataException($"Metadata cache entry {entry.Guid} has a null collection.");
 

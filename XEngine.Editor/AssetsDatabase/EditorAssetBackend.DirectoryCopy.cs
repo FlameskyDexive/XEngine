@@ -184,7 +184,13 @@ public partial class EditorAssetBackend
             if (IsResourcesPath(destination)) RefreshResourcesMap();
             else foreach (var family in families.Values)
                 if (IsResourcesPath(family.Entry.Path)) { RefreshResourcesMap(); break; }
-            if (imported.Count > 0) OnAssetsImported?.Invoke(imported.ToArray());
+            if (imported.Count > 0)
+            {
+                OnAssetsImported?.Invoke(imported.ToArray());
+                var batch = new AssetChangeBatch();
+                batch.AddImportedRange(imported);
+                batch.FlushToPostprocessors();
+            }
             return new(true, destination, rootGuid, imported, sourceOnly, failed, failed.Count == 0 ? null : string.Join("\n", failed));
         }
         catch (Exception ex)

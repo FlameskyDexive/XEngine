@@ -282,6 +282,14 @@ public static class EditorSceneManager
         string absolutePath = Path.Combine(Project.Current.AssetsPath, relativePath);
         try
         {
+            if (!File.Exists(absolutePath))
+                Importers.AssetModificationProcessorPipeline.NotifyWillCreateAsset(relativePath);
+            if (!Importers.AssetModificationProcessorPipeline.AllowSaveAsset(relativePath))
+            {
+                Debug.Log($"[AssetModificationProcessor] Cancelled saving scene '{relativePath}'.");
+                return false;
+            }
+
             Directory.CreateDirectory(Path.GetDirectoryName(absolutePath)!);
             var echo = Serializer.Serialize(typeof(object), Scene.Current);
             if (echo == null)
