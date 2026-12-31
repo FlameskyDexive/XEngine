@@ -103,8 +103,8 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
     private double _pendingRtSince;
     // Free Aspect follows the dock's logical panel size. On a scaled desktop that can create a
     // 1091x549 render target even while the host surface is 1920x1080, then enlarge it again for
-    // display. Keep a fixed HD target for a predictable sharpness/performance baseline in Play.
-    private const int DefaultResolutionIndex = 9; // HD (1280x720)
+    // display. Keep a fixed Full HD target and preserve the saved indices of other presets.
+    private const int DefaultResolutionIndex = 7; // Full HD (1920x1080)
     private int _resolutionIndex = DefaultResolutionIndex;
     private bool _showStats;
     private bool _warnIfNoCameras = true;
@@ -343,7 +343,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
 
             // Frame Debugger armed: render every frame so the capture sees the cameras and the
             // truncated replay refreshes the target at the selected event (Unity behavior).
-            // On-demand rendering off (default) also renders every presented frame.
+            // Disabling on-demand rendering also renders every presented frame.
             bool scheduled = _renderSchedule.ShouldRender(
                 playing || FrameDebugger.IsEnabled || !EditorSettings.Instance.OnDemandRendering,
                 scene,
@@ -755,7 +755,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
     }
 
     /// <summary>Render-target size for Game mode: panel-sized when free, else the picked aspect/resolution.</summary>
-    private (int width, int height) ResolveGameRenderSize(float panelWidth, float panelHeight, float backingScale = 1f)
+    internal (int width, int height) ResolveGameRenderSize(float panelWidth, float panelHeight, float backingScale = 1f)
     {
         var (_, targetW, targetH) = CurrentResolution;
         backingScale = float.IsFinite(backingScale) ? MathF.Max(0.01f, backingScale) : 1f;

@@ -15,7 +15,7 @@ The Game view shows what the player actually sees — the output rendered by the
 |---|---|
 | **View Mode** | Toggles between Game (raw picture) and Simulator (device simulation) |
 | **Display** | Chooses which Display's cameras render (up to 8 Displays, matching the Display setting on the camera component) |
-| **Resolution / Aspect** | Free aspect ratio or a fixed resolution; fixed resolutions preview at 1:1 pixels, defaulting to the 1280×720 (HD) preset |
+| **Resolution / Aspect** | New and reset Game views default to 1920×1080 (Full HD). Choose Free Aspect or another resolution as needed. Saved layouts retain their selection. |
 | **Scale** | A zoom slider plus numeric readout (e.g. 1.5x): enlarges or shrinks the picture on top of the panel fit |
 | **Stats** | Opens the render statistics overlay (see the next section) |
 | **Gizmos** | Draws Gizmos overlaid on the game picture |

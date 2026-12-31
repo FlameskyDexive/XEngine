@@ -12,8 +12,8 @@ namespace XEngine.Runtime.UI;
 /// </summary>
 public static class CanvasTargetSize
 {
-    public const float FallbackWidth = 1280f;
-    public const float FallbackHeight = 720f;
+    public const float FallbackWidth = 1920f;
+    public const float FallbackHeight = 1080f;
 
     /// <summary>Test hook. When set, <see cref="Resolve"/> applies this clockwise rotation.</summary>
     public static int? RotationOverride { get; set; }

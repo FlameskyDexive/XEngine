@@ -166,7 +166,7 @@ public class GameCanvas : MonoBehaviour
     [SerializeField] private ScaleMode _uiScaleMode = ScaleMode.ConstantPixelSize;
     public ScaleMode UIScaleMode { get => _uiScaleMode; set => SetField(ref _uiScaleMode, value, UIDirtyFlags.Layout); }
 
-    [SerializeField] private Float2 _referenceResolution = new(1280f, 720f);
+    [SerializeField] private Float2 _referenceResolution = new(CanvasTargetSize.FallbackWidth, CanvasTargetSize.FallbackHeight);
     public Float2 ReferenceResolution { get => _referenceResolution; set => SetField(ref _referenceResolution, value, UIDirtyFlags.Layout); }
 
     [SerializeField] private float _matchWidthOrHeight = 0.5f;

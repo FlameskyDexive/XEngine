@@ -38,7 +38,7 @@ public sealed class CanvasScaler : MonoBehaviour, ICanvasScaler
 
     [SerializeField] private ScaleMode _uiScaleMode = ScaleMode.ConstantPixelSize;
     [SerializeField] private float _scaleFactor = 1f;
-    [SerializeField] private Float2 _referenceResolution = new(1280f, 720f);
+    [SerializeField] private Float2 _referenceResolution = new(CanvasTargetSize.FallbackWidth, CanvasTargetSize.FallbackHeight);
     [SerializeField] private float _matchWidthOrHeight = 0.5f;
     [SerializeField] private ScreenMatchMode _screenMatchMode = ScreenMatchMode.MatchWidthOrHeight;
     [SerializeField] private float _referencePixelsPerUnit = 100f;
