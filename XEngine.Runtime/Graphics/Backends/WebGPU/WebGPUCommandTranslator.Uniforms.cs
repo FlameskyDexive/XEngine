@@ -396,41 +396,14 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         return _genericUniformScratch;
     }
 
-    private void ApplyObjectProperties(PropertyState? properties)
+    private ObjectUniformSnapshotCache _instanceSnapshots;
+
+    private void ApplyObjectProperties(PropertyState? properties, out bool materialOverrides)
     {
-        _objectUniforms = ObjectUniformsData.Identity;
+        _instanceSnapshots.Resolve(properties, out _objectUniforms, out materialOverrides);
         ClearObjectTextureBindings();
-        if (properties != null)
+        if (properties != null && properties._textures.Count != 0)
         {
-            if (properties._matrices.TryGetValue("xengine_ObjectToWorld", out Float4x4 objectToWorld))
-                _objectUniforms.xengine_ObjectToWorld = objectToWorld;
-            if (properties._matrices.TryGetValue("xengine_WorldToObject", out Float4x4 worldToObject))
-                _objectUniforms.xengine_WorldToObject = worldToObject;
-            if (properties._matrices.TryGetValue("xengine_PrevObjectToWorld", out Float4x4 previousObjectToWorld))
-                _objectUniforms.xengine_PrevObjectToWorld = previousObjectToWorld;
-            if (properties._ints.TryGetValue("_ObjectID", out int objectId))
-                _objectUniforms._ObjectID = objectId;
-            if (properties._ints.TryGetValue("_GIMode", out int giMode))
-                _objectUniforms._GIMode = giMode;
-            if (properties._ints.TryGetValue("_LightmapUV", out int lightmapUV))
-                _objectUniforms._LightmapUV = lightmapUV;
-            if (properties._ints.TryGetValue("_RenderingLayerMask", out int renderingLayerMask))
-                _objectUniforms._RenderingLayerMask = renderingLayerMask;
-            if (properties._floats.TryGetValue("_ReceiveShadows", out float receiveShadows))
-                _objectUniforms._ReceiveShadows = receiveShadows;
-            if (properties._ints.TryGetValue("_BakedLightingFlags", out int bakedLightingFlags))
-                _objectUniforms._BakedLightingFlags = bakedLightingFlags;
-            if (properties._floats.TryGetValue("_LodFade", out float lodFade))
-                _objectUniforms._LodFade = lodFade;
-            if (properties._vectors4.TryGetValue("_LightmapScaleOffset", out Float4 lightmapScaleOffset))
-                _objectUniforms._LightmapScaleOffset = lightmapScaleOffset;
-            if (properties._vectors4.TryGetValue("xengine_SHAr", out Float4 shAr)) _objectUniforms.xengine_SHAr = shAr;
-            if (properties._vectors4.TryGetValue("xengine_SHAg", out Float4 shAg)) _objectUniforms.xengine_SHAg = shAg;
-            if (properties._vectors4.TryGetValue("xengine_SHAb", out Float4 shAb)) _objectUniforms.xengine_SHAb = shAb;
-            if (properties._vectors4.TryGetValue("xengine_SHBr", out Float4 shBr)) _objectUniforms.xengine_SHBr = shBr;
-            if (properties._vectors4.TryGetValue("xengine_SHBg", out Float4 shBg)) _objectUniforms.xengine_SHBg = shBg;
-            if (properties._vectors4.TryGetValue("xengine_SHBb", out Float4 shBb)) _objectUniforms.xengine_SHBb = shBb;
-            if (properties._vectors4.TryGetValue("xengine_SHC", out Float4 shC)) _objectUniforms.xengine_SHC = shC;
             foreach (KeyValuePair<string, AssetRef<Resources.Texture2D>> entry in properties._textures)
             {
                 Resources.Texture2D? texture = entry.Value.Res;

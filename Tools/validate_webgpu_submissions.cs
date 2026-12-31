@@ -110,6 +110,57 @@ static void CheckUniformLayout()
 CheckUniformLayout();
 CheckUniformTemplates();
 
+static void CheckObjectTemplates()
+{
+    var cache = new ObjectUniformSnapshotCache();
+    var stable = new PropertyState();
+    stable.SetInt("_ObjectID", 55);
+    stable.SetInt("_GIMode", 2);
+    stable.SetInt("_RenderingLayerMask", 8);
+    stable.SetInt("_LightmapUV", 1);
+    stable.SetInt("_BakedLightingFlags", 7);
+    stable.SetFloat("_ReceiveShadows", 0f);
+    stable.SetFloat("_LodFade", -0.75f);
+    stable.SetMatrix("xengine_PrevObjectToWorld", default);
+    stable.SetVector("_LightmapScaleOffset", new Float4(1,2,3,4));
+    stable.SetVector("xengine_SHC", new Float4(5,6,7,8));
+    stable.AssignSnapshotId();
+    cache.Resolve(stable, out var draw, out bool material);
+    Check(!material && draw._ObjectID == 55 && draw._GIMode == 2 && draw._LightmapUV == 1
+        && draw._RenderingLayerMask == 8 && draw._ReceiveShadows == 0 && draw._LodFade == -0.75f
+        && draw._BakedLightingFlags == 7 && draw._LightmapScaleOffset.Equals(new Float4(1,2,3,4))
+        && draw.xengine_SHC.Equals(new Float4(5,6,7,8))
+        && draw.xengine_PrevObjectToWorld.Equals(default(Float4x4)), "Object packing");
+    draw.xengine_ObjectToWorld = default;
+    draw._ObjectID = 99;
+    cache.Resolve(stable, out draw, out material);
+    Check(!material && draw._ObjectID == 55 && draw.xengine_ObjectToWorld.Equals(Float4x4.Identity),
+        "Per-draw commands mutated the immutable instance");
+    var mutable = new PropertyState();
+    mutable.SetInt("_ObjectID", 3);
+    cache.Resolve(mutable, out draw, out material);
+    Check(!material && draw._ObjectID == 3 && draw._ReceiveShadows == 1 && draw._GIMode == 0, "New draw inherited GI");
+    mutable.SetFloat("_Metallic", .75f);
+    mutable.SetInt("_ObjectID", 4);
+    cache.Resolve(mutable, out draw, out material);
+    Check(material && draw._ObjectID == 4, "Pooled instance reused cached values");
+    mutable.AssignSnapshotId();
+    cache.Resolve(mutable, out draw, out material);
+    cache.Resolve(mutable, out draw, out material);
+    Check(material && draw._ObjectID == 4, "Material override lost on hit");
+    cache.Resolve(null, out draw, out material);
+    Check(!material && draw._ObjectID == 0 && draw._ReceiveShadows == 1, "Null state retained instance");
+    cache.Resolve(stable, out draw, out material);
+    long start = GC.GetAllocatedBytesForCurrentThread();
+    for (int i = 0; i < 8192; i++) cache.Resolve(stable, out draw, out material);
+    Check(GC.GetAllocatedBytesForCurrentThread() == start && !material && draw._ObjectID == 55,
+        "Unstable or allocating object snapshot hit");
+    Console.WriteLine("PASS instance packing, transforms, baked GI, material overrides, pooled draws and allocation-free hits");
+}
+
+CheckObjectTemplates();
+if (args.Contains("--uniforms-only")) return;
+
 var sampledLayout = new ShaderBindingLayout {
     Textures = [
         new(ShaderBindingKind.Texture, 0, "_Tint"),

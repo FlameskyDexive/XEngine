@@ -102,6 +102,7 @@ internal static class WebAotProfileGenerator
         "XEngine.Runtime.Rendering.MaterialUniformPacking",
         "XEngine.Runtime.Rendering.GenericMaterialUniformPacking",
         "XEngine.Runtime.Rendering.MaterialUniformSnapshotCache",
+        "XEngine.Runtime.Rendering.ObjectUniformSnapshotCache",
         "XEngine.Runtime.Rendering.TextureSamplingMetadata",
 
         // Render pipeline, culling, sorting, batching, sprites, meshes

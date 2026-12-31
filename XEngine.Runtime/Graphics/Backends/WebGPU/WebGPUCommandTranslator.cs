@@ -504,13 +504,13 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     case CommandOpcode.SetInstanceProperties:
                     {
                         var properties = objects[ReadU16(stream, ref pos)] as Rendering.PropertyState;
-                        ApplyObjectProperties(properties);
+                        ApplyObjectProperties(properties, out bool materialOverrides);
                         // Material-block keys in the instance state (per-draw _MainColor, clip
                         // uniforms...) must override the packed material cbuffer. Repack only when
                         // this draw carries such keys or the previous one did - the common 3D batch
                         // case (object-block-only states) keeps the packed buffer untouched.
                         Rendering.PropertyState? overrides =
-                            properties != null && Rendering.MaterialUniformPacking.HasMaterialBlockOverrides(properties)
+                            properties != null && materialOverrides
                                 ? properties
                                 : null;
                         if (overrides != null || _instanceMaterialOverrides != null)
