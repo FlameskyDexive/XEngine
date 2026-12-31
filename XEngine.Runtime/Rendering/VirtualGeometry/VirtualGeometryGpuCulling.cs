@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
 using XEngine.Runtime.VirtualGeometry;
@@ -19,6 +20,32 @@ namespace XEngine.Runtime.Rendering.VirtualGeometry;
 public static class VirtualGeometryGpuCulling
 {
     public const int ThreadGroupSize = 64;
+
+    // One instance owns its index buffer and one indirect argument per
+    // material. A single dispatch sequence fills every material range.
+    // Scope reuse to one viewer and pass. Other cameras and shadow cascades
+    // may need a different cut even in the same command buffer.
+    internal sealed class ViewDispatch
+    {
+        private readonly HashSet<VirtualGeometryRenderer> _prepared = new(ReferenceEqualityComparer.Instance);
+
+        public bool Prepare(CommandBuffer cmd, VirtualGeometryRenderable item, in ViewerData viewer, string? tagValue)
+        {
+            var owner = item.Owner;
+            if (!owner.GpuCullingActive || owner.Resources is not { } resources || !_prepared.Add(owner))
+                return false;
+
+            var model = item.World;
+            float scaleX = Float3.Length(new Float3(model[0, 0], model[1, 0], model[2, 0]));
+            float scaleY = Float3.Length(new Float3(model[0, 1], model[1, 1], model[2, 1]));
+            float scaleZ = Float3.Length(new Float3(model[0, 2], model[1, 2], model[2, 2]));
+            EncodeCull(cmd, resources, owner.GpuOutIndices!, owner.GpuCounters!, owner.GpuArgs!,
+                owner.GpuParams!, model, Math.Max(scaleX, Math.Max(scaleY, scaleZ)), viewer, owner.ThresholdFor(tagValue));
+            return true;
+        }
+
+        public void Clear() => _prepared.Clear();
+    }
 
     // Counts, cursors and offsets per submesh, then one persistent word
     // per cluster for the per-view cut and perspective hysteresis bits.

@@ -559,6 +559,53 @@ try
         Console.WriteLine("Compute BVH moved a receiver without replacing the shared mesh.");
     }
 
+    // A model with two material slots and a shared mesh must dispatch
+    // once per instance. Reversing the order or starting a fresh view
+    // should not drop a material or leak the previous view's visibility.
+    using (var localA = new GameObject("Two material slots"))
+    using (var localB = new GameObject("Second instance"))
+    {
+        var a = localA.AddComponent<VirtualGeometryRenderer>();
+        var b = localB.AddComponent<VirtualGeometryRenderer>();
+        a.SetRuntimeData(splitData);
+        b.SetRuntimeData(splitData);
+        Check(a.EnsureGpuResources() && b.EnsureGpuResources() && a.GpuCullingActive && b.GpuCullingActive,
+            "No GPU selector for the multi-material test.");
+        var slot0 = new VirtualGeometryRenderable(a, 0);
+        var slot1 = new VirtualGeometryRenderable(a, 1);
+        var other = new VirtualGeometryRenderable(b, 1);
+        foreach (var item in new[] { slot0, slot1, other })
+            item.Update(material, Float4x4.Identity, 0, false, 0, uint.MaxValue);
+        var pass = new VirtualGeometryGpuCulling.ViewDispatch();
+        using (var cmd = Graphics.GetCommandBuffer())
+        {
+            Check(pass.Prepare(cmd, slot1, nearViewer, "Opaque") &&
+                pass.Prepare(cmd, other, nearViewer, "Opaque") &&
+                !pass.Prepare(cmd, slot0, nearViewer, "Opaque") &&
+                !pass.Prepare(cmd, slot1, nearViewer, "Opaque"), "Culling was repeated per material or shared by instances.");
+            pass.Clear();
+            Graphics.SubmitAndWait(cmd);
+        }
+        foreach (var instance in new[] { a, b })
+        {
+            var indirect = MemoryMarshal.Cast<byte, uint>(Read(instance.GpuArgs!, 10 * sizeof(uint)));
+            Check(indirect[0] == 30 && indirect[5] > 0 && indirect[7] == 30,
+                "One GPU cull must fill the arguments for both materials.");
+        }
+        var reversed = nearViewer;
+        reversed.Position = Float3.UnitZ * 100;
+        using (var cmd = Graphics.GetCommandBuffer())
+        {
+            Check(pass.Prepare(cmd, slot0, reversed, "ShadowCaster") &&
+                !pass.Prepare(cmd, slot1, reversed, "ShadowCaster"), "A shadow camera reused the primary view.");
+            pass.Clear();
+            Graphics.SubmitAndWait(cmd);
+        }
+        var hiddenArgs = MemoryMarshal.Cast<byte, uint>(Read(a.GpuArgs!, 10 * sizeof(uint)));
+        Check(hiddenArgs[0] == 0 && hiddenArgs[5] == 0, "The next camera retained an earlier visible range.");
+        Console.WriteLine("GPU selection verified both material draws, separate instances and a new view.");
+    }
+
     Check(renderer.EnsureGpuResources() && renderer.GpuCullingActive, "GPU selector was not enabled.");
     Check(renderer.Staging.Length == 0 && renderer.ScratchIndex == null, "Redundant CPU scratch on GPU path.");
     renderer.UseGpuCulling = false;

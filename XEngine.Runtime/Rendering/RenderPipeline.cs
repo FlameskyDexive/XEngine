@@ -1,4 +1,4 @@
-﻿// This file is part of the XEngine Game Engine
+// This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
@@ -763,6 +763,7 @@ public abstract class RenderPipeline : EngineObject
     }
 
     private readonly List<VgBatch> _vgBatches = new();
+    private readonly VirtualGeometryGpuCulling.ViewDispatch _vgDispatch = new();
     private readonly List<List<int>> _indexListPool = new();
     private int _indexListRented;
 
@@ -1921,13 +1922,20 @@ public abstract class RenderPipeline : EngineObject
         }
 
         // ========== PHASE 2b: Virtual Geometry Batches ==========
-        // Cluster selection runs here (per pass, per view) so shadow cascades and color
-        // passes each see their own LOD. Scratch updates and draws are encoded as
-        // [update slice, draw] pairs, and the executor preserves that order.
+        // Prepare indirect arguments before drawing any material. CPU
+        // scratch updates stay ordered immediately before their draws.
         if (_vgBatches.Count > 0)
         {
             if (hasSortOffsets)
                 _vgBatches.Sort(static (a, b) => a.SortKey.CompareTo(b.SortKey));
+
+            try
+            {
+                for (int i = 0; i < _vgBatches.Count; i++)
+                    if (renderables[_vgBatches[i].RenderIndex] is VirtualGeometryRenderable vgItem)
+                        _vgDispatch.Prepare(cmd, vgItem, in viewer, tagValue);
+            }
+            finally { _vgDispatch.Clear(); }
 
             for (int i = 0; i < _vgBatches.Count; i++)
             {
@@ -2089,28 +2097,16 @@ public abstract class RenderPipeline : EngineObject
         if (!pass.TryGetMaterialVariant(material, out ShaderVariant? variantNullable) || variantNullable == null)
             return;
 
-        float threshold = owner.ThresholdFor(tagValue);
-
         renderable.GetRenderingData(viewer, out PropertyState properties, out Mesh _, out Float4x4 model, out InstanceData[]? _);
         properties.SetInt("_RenderingLayerMask", unchecked((int)renderable.GetRenderingLayerMask()));
         properties.SetFloat("_ReceiveShadows", renderable.ReceiveShadows ? 1.0f : 0.0f);
 
-        // GPU path: three-pass compute cull writes the visible indices and the indirect
-        // args on the GPU; the draw reads them without a CPU round-trip.
         bool gpuCull = owner.GpuCullingActive;
-        if (gpuCull)
-        {
-            float scaleX = Float3.Length(new Float3(model[0, 0], model[1, 0], model[2, 0]));
-            float scaleY = Float3.Length(new Float3(model[0, 1], model[1, 1], model[2, 1]));
-            float scaleZ = Float3.Length(new Float3(model[0, 2], model[1, 2], model[2, 2]));
-            VirtualGeometryGpuCulling.EncodeCull(cmd, resources, owner.GpuOutIndices!, owner.GpuCounters!,
-                owner.GpuArgs!, owner.GpuParams!, model, Math.Max(scaleX, Math.Max(scaleY, scaleZ)), viewer, threshold);
-        }
-        else
+        if (!gpuCull)
         {
             // Selection before binding: staging must hold this view's clusters when the
             // UpdateBuffer below encodes.
-            owner.EnsureSelection(viewer, threshold);
+            owner.EnsureSelection(viewer, owner.ThresholdFor(tagValue));
             owner.UploadVisiblePages(cmd);
         }
 
