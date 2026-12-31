@@ -9,13 +9,14 @@ internal static class EditorCli
     internal static readonly string[] Help =
     [
         "xengine create PATH [--open [--headless]] | open [PATH] [--headless | --focus] | info | status | close | restart",
-        "xengine open --headless [--graphics metal|vulkan] supports editing, play and stop without a window. On macOS, screenshot renders a 1920x1080 PNG on demand (default Metal).",
+        "xengine open --headless [--graphics auto|metal|vulkan|d3d11|d3d12] supports editing, play and stop without a window.",
+        "Headless screenshots render a 1920x1080 PNG on demand. macOS defaults to Metal. Windows defaults to Vulkan and also supports d3d11 and d3d12.",
         "Editor launches stay in the background by default. Use --focus to bring the editor forward.",
         "xengine play | stop | logs | screenshot",
         "xengine command [NAME [JSON]] | list",
         "Uses the nearest enclosing .xengine project. Override with -p, --project or --project-path.",
         "project create PATH [--dry-run] [--idempotency-key KEY --intent TEXT] [--open]",
-        "project open [PATH] [--headless] [--graphics metal|vulkan] [--wait started|ready] [--timeout SECONDS] [--focus]",
+        "project open [PATH] [--headless | --focus] [--graphics BACKEND] [--wait started|ready] [--timeout SECONDS]",
         "project info [PATH] | project list DIR",
         "project close | editor restart [--if-dirty fail|save]",
         "editor status | editor attach | editor wait --state ready | editor refresh | editor logs | editor screenshot",
