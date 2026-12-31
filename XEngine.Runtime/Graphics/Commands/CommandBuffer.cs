@@ -54,6 +54,29 @@ public sealed class CommandBuffer : IDisposable
     // the pool wholesale on buffer reset.
     private readonly List<PropertyState> _rentedSnapshots = new(8);
 
+    // The render thread resolves BLAS handles in-place. Own these arrays until the
+    // command buffer is returned, including when two cameras record in one frame.
+    private sealed class TlasInputs(int count)
+    {
+        internal readonly RayTracingInstanceDesc[] Instances = new RayTracingInstanceDesc[count];
+        internal readonly GraphicsAccelerationStructure[] Blas = new GraphicsAccelerationStructure[count];
+        internal TlasInputs? Next;
+    }
+
+    private static readonly Stack<TlasInputs> s_freeTlas = new(4);
+    private TlasInputs? _tlasInputs;
+
+    internal (RayTracingInstanceDesc[] Instances, GraphicsAccelerationStructure[] Blas) RentTlasInputs(int count)
+    {
+        TlasInputs? batch;
+        lock (s_freeTlas) s_freeTlas.TryPop(out batch);
+        if (batch == null || batch.Instances.Length != count)
+            batch = new TlasInputs(count);
+        batch.Next = _tlasInputs;
+        _tlasInputs = batch;
+        return (batch.Instances, batch.Blas);
+    }
+
     /// <summary>Frame Debugger draw annotations, anchored to the stream offset they were
     /// recorded at (sidecar, not opcodes).</summary>
     private List<AnnotationRecord>? _drawAnnotations;
@@ -113,13 +136,26 @@ public sealed class CommandBuffer : IDisposable
         PresentationSurface = default;
     }
 
+    // Dedicated synchronous read commands execute the copy during translation.
+    // Backends batching a whole frame must first submit earlier writes.
+    internal bool ReadsTexture { get; private set; }
+
     /// <summary>Pool calls this after execution to wipe the buffer for reuse.</summary>
     internal void OnReturn()
     {
         _streamPos = 0;
+        ReadsTexture = false;
         _objects.Clear();
         _nameMap.Clear();
         _store.Reset();
+        while (_tlasInputs is { } batch)
+        {
+            _tlasInputs = batch.Next;
+            batch.Next = null;
+            Array.Clear(batch.Blas);
+            lock (s_freeTlas)
+                if (s_freeTlas.Count < 4) s_freeTlas.Push(batch);
+        }
         for (int i = 0; i < _rentedSnapshots.Count; i++)
             PropertyStatePool.Return(_rentedSnapshots[i]);
         _rentedSnapshots.Clear();
@@ -625,6 +661,40 @@ public sealed class CommandBuffer : IDisposable
         Write(in r);
     }
 
+    /// <summary>Expand packed indices directly into a structured buffer transfer.</summary>
+    internal Span<uint> ReserveStructuredWords(GraphicsBuffer buffer, int first, int count)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(first);
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        int bytes = checked(count * sizeof(uint));
+        uint offset = checked((uint)first * sizeof(uint));
+        if (buffer.OriginalType != BufferType.StructuredBuffer || offset > buffer.SizeInBytes ||
+            bytes > buffer.SizeInBytes - offset)
+            throw new ArgumentException("Invalid structured upload.", nameof(buffer));
+        WriteHeader(CommandOpcode.UpdateBuffer);
+        Write(PushObject(buffer));
+        Write(offset);
+        var data = _store.Reserve(bytes, out var r);
+        Write(in r);
+        return MemoryMarshal.Cast<byte, uint>(data);
+    }
+
+    // Write generated indices directly into the payload that outlives this
+    // recording. The caller fills every element before recording another command.
+    internal Span<uint> ReserveIndexUpdate(GraphicsBuffer buffer, int count)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        int bytes = checked(count * sizeof(uint));
+        if (buffer.OriginalType != BufferType.ElementsBuffer || bytes > buffer.SizeInBytes)
+            throw new ArgumentException("Invalid index buffer upload.", nameof(buffer));
+        var data = _store.Reserve(bytes, out var r);
+        WriteHeader(CommandOpcode.UpdateBuffer);
+        Write(PushObject(buffer));
+        Write(0u);
+        Write(in r);
+        return MemoryMarshal.Cast<byte, uint>(data);
+    }
+
     /// <summary>Upload a 2D pixel rectangle into a texture's mip level.</summary>
     public void UpdateTexture<T>(Texture2D tex, int x, int y, uint w, uint h,
                                   ReadOnlySpan<T> data, int mip = 0) where T : unmanaged
@@ -847,12 +917,19 @@ public sealed class CommandBuffer : IDisposable
                          PropertyState? instanceProperties = null,
                          int subMeshIndex = -1,
                          RasterizerState? rasterOverride = null)
+        => TryDrawMesh(mesh, material, passIndex, in model, instanceProperties, subMeshIndex, rasterOverride);
+
+    private bool TryDrawMesh(Mesh mesh, Material material, int passIndex = 0,
+                         in Float4x4 model = default,
+                         PropertyState? instanceProperties = null,
+                         int subMeshIndex = -1,
+                         RasterizerState? rasterOverride = null)
     {
         if (mesh == null) throw new ArgumentNullException(nameof(mesh));
         if (material == null) throw new ArgumentNullException(nameof(material));
 
         mesh.Upload();
-        if (mesh.VertexArrayObject == null || mesh.VertexCount <= 0) return;
+        if (mesh.VertexArrayObject == null || mesh.VertexCount <= 0) return false;
 
         // Mesh-attribute keywords (mirrors RenderPipeline.DrawMeshNow today).
         material.SetKeyword("HAS_NORMALS", mesh.HasNormals);
@@ -868,10 +945,10 @@ public sealed class CommandBuffer : IDisposable
         material.SetKeyword("BLENDSHAPES", mesh.HasBlendShapes);
 
         Shader? shader = material.Shader;
-        if (shader == null) return;
+        if (shader == null) return false;
         var pass = shader.GetPass(passIndex);
         if (!pass.TryGetMaterialVariant(material, out ShaderVariant? variant) || variant == null)
-            return;
+            return false;
 
         SetShader(variant);
         SetRasterState(rasterOverride ?? pass.ResolveState(material));
@@ -906,6 +983,7 @@ public sealed class CommandBuffer : IDisposable
         {
             DrawIndexed(mesh.VertexArrayObject, mesh.MeshTopology, (uint)mesh.IndexCount, 0, 0, index32);
         }
+        return true;
     }
 
     /// <summary>Blit <paramref name="source"/> to <paramref name="destination"/>. If
@@ -996,7 +1074,21 @@ public sealed class CommandBuffer : IDisposable
             ClearRenderTarget(clear | ClearFlags.Stencil, color);
         }
 
-        DrawMesh(Mesh.GetFullscreenQuad(), material, pass);
+        BlitQuad(material, pass, defaultBlit ? null : source?.MainTexture, true);
+    }
+
+    private void BlitQuad(Material material, int pass, Texture2D? fallbackSource, bool fromRenderTarget)
+    {
+        var quad = Mesh.GetFullscreenQuad();
+        if (TryDrawMesh(quad, material, pass) || fallbackSource == null) return;
+        // An asynchronously reloading effect shader cannot write its target.
+        // Preserve the input instead of exposing stale pooled pixels to the
+        // next pass. Match the respective default Blit overload's UV policy.
+        var copy = Rendering.RenderPipeline.GetBlitMaterial();
+        copy.SetTexture("_MainTex", fallbackSource);
+        copy.SetFloat("_FlipY", fromRenderTarget
+            ? ResolveDefaultBlitFlipY(Graphics.BackendDevice?.Backend ?? GraphicsBackend.Null) : 0f);
+        DrawMesh(quad, copy);
     }
 
     /// <summary>Preserve sampled row order with each backend's fullscreen-quad convention.</summary>
@@ -1030,7 +1122,7 @@ public sealed class CommandBuffer : IDisposable
             material.SetFloat("_FlipY", 0f);
         SetRenderTarget(destination.frameBuffer);
         SetViewport(0, 0, (uint)destination.Width, (uint)destination.Height);
-        DrawMesh(Mesh.GetFullscreenQuad(), material, pass);
+        BlitQuad(material, pass, defaultBlit ? null : source, false);
     }
 
     /// <summary>Render a fullscreen quad with <paramref name="material"/> into
@@ -1191,6 +1283,7 @@ public sealed class CommandBuffer : IDisposable
     internal void EncodeGetTextureData(GraphicsTexture tex, int mip, byte[] destination)
     {
         WriteHeader(CommandOpcode.GetTextureData);
+        ReadsTexture = true;
         Write(PushObject(tex));
         Write(mip);
         Write(PushObject(destination));
@@ -1201,6 +1294,7 @@ public sealed class CommandBuffer : IDisposable
     internal void EncodeGetTextureCubeFaceData(GraphicsTexture tex, int face, int mip, byte[] destination)
     {
         WriteHeader(CommandOpcode.GetTextureCubeFaceData);
+        ReadsTexture = true;
         Write(PushObject(tex));
         Write(face);
         Write(mip);
@@ -1212,6 +1306,7 @@ public sealed class CommandBuffer : IDisposable
     internal void EncodeGetTextureDataPtr(GraphicsTexture tex, int mip, nint destination)
     {
         WriteHeader(CommandOpcode.GetTextureDataPtr);
+        ReadsTexture = true;
         Write(PushObject(tex));
         Write(mip);
         Write((long)destination);

@@ -61,6 +61,9 @@ public enum TextureImageFormat
     Astc6x6Srgb,
     Astc8x8,
     Astc8x8Srgb,
+
+    /// <summary>One byte per texel, sampled as a filterable red channel in the range [0,1].</summary>
+    R8Unorm,
 }
 
 /// <summary>
@@ -142,6 +145,8 @@ public enum GpuBarrierKind : byte
     AccelStructBuildToTrace,
     /// <summary>Compute shader geometry write (e.g. GPU skinning) followed by acceleration structure build/refit.</summary>
     ComputeToAccelStructBuild,
+    /// <summary>Reuse an index or vertex-shader storage buffer as a compute output.</summary>
+    VertexToCompute,
 }
 
 public struct RasterizerState

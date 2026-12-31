@@ -281,6 +281,7 @@ Pass "Resolve"
             float _BlendFactor;
             float _MotionScale;
             float _Sharpness;
+            float _FastResolve;
         };
 
         Texture2D _MainTex : register(t0);
@@ -321,6 +322,8 @@ Pass "Resolve"
             return color / max(1.0 - Luminance(color), 0.000001);
         }
 
+        // Reprojection can discard entire lanes. History is a single-mip render target,
+        // so use explicit LOD throughout (implicit derivatives are invalid here in WGSL).
         float4 SampleHistoryCatmullRom(float2 uv, float2 texelSize)
         {
             float2 position = uv * _Resolution;
@@ -336,29 +339,44 @@ Pass "Resolve"
             float2 tc12 = (center + w2 / w12) * texelSize;
             float2 tc0 = (center - 1.0) * texelSize;
             float2 tc3 = (center + 2.0) * texelSize;
+            if (_FastResolve > 0.5)
+            {
+                // The four corner lobes have very small weights. Renormalize the
+                // cross so that a constant field remains constant on every subpixel.
+                float k = w12.x * w12.y;
+                float4 sum = _HistoryTex.SampleLevel(_HistoryTexSampler, tc12, 0) * k;
+                sum += (_HistoryTex.SampleLevel(_HistoryTexSampler, float2(tc0.x, tc12.y), 0) * w0.x +
+                        _HistoryTex.SampleLevel(_HistoryTexSampler, float2(tc3.x, tc12.y), 0) * w3.x) * w12.y;
+                sum += (_HistoryTex.SampleLevel(_HistoryTexSampler, float2(tc12.x, tc0.y), 0) * w0.y +
+                        _HistoryTex.SampleLevel(_HistoryTexSampler, float2(tc12.x, tc3.y), 0) * w3.y) * w12.x;
+                return max(sum / (w12.x + w12.y - k), 0.0);
+            }
             float4 result =
-                (_HistoryTex.Sample(_HistoryTexSampler, float2(tc12.x, tc0.y)) * w12.x +
-                 _HistoryTex.Sample(_HistoryTexSampler, float2(tc0.x, tc0.y)) * w0.x +
-                 _HistoryTex.Sample(_HistoryTexSampler, float2(tc3.x, tc0.y)) * w3.x) * w0.y +
-                (_HistoryTex.Sample(_HistoryTexSampler, float2(tc12.x, tc12.y)) * w12.x +
-                 _HistoryTex.Sample(_HistoryTexSampler, float2(tc0.x, tc12.y)) * w0.x +
-                 _HistoryTex.Sample(_HistoryTexSampler, float2(tc3.x, tc12.y)) * w3.x) * w12.y +
-                (_HistoryTex.Sample(_HistoryTexSampler, float2(tc12.x, tc3.y)) * w12.x +
-                 _HistoryTex.Sample(_HistoryTexSampler, float2(tc0.x, tc3.y)) * w0.x +
-                 _HistoryTex.Sample(_HistoryTexSampler, float2(tc3.x, tc3.y)) * w3.x) * w3.y;
+                (_HistoryTex.SampleLevel(_HistoryTexSampler, float2(tc12.x, tc0.y), 0) * w12.x +
+                 _HistoryTex.SampleLevel(_HistoryTexSampler, float2(tc0.x, tc0.y), 0) * w0.x +
+                 _HistoryTex.SampleLevel(_HistoryTexSampler, float2(tc3.x, tc0.y), 0) * w3.x) * w0.y +
+                (_HistoryTex.SampleLevel(_HistoryTexSampler, float2(tc12.x, tc12.y), 0) * w12.x +
+                 _HistoryTex.SampleLevel(_HistoryTexSampler, float2(tc0.x, tc12.y), 0) * w0.x +
+                 _HistoryTex.SampleLevel(_HistoryTexSampler, float2(tc3.x, tc12.y), 0) * w3.x) * w12.y +
+                (_HistoryTex.SampleLevel(_HistoryTexSampler, float2(tc12.x, tc3.y), 0) * w12.x +
+                 _HistoryTex.SampleLevel(_HistoryTexSampler, float2(tc0.x, tc3.y), 0) * w0.x +
+                 _HistoryTex.SampleLevel(_HistoryTexSampler, float2(tc3.x, tc3.y), 0) * w3.x) * w3.y;
             return max(result, 0.0);
         }
 
         float2 GetClosestMotionVector(float2 uv, float2 texelSize)
         {
-            float closestDepth = 1.0;
+            float closestDepth = _CameraDepthTexture.SampleLevel(_CameraDepthSampler, uv, 0).r;
+            float2 centerMotion = _MotionVectorsTex.SampleLevel(_MotionVectorsSampler, uv, 0).rg;
+            if (closestDepth < 0.999999)
+                return centerMotion;
             float2 closestUV = uv;
             for (int y = -1; y <= 1; y++)
             {
                 for (int x = -1; x <= 1; x++)
                 {
                     float2 sampleUV = uv + float2(x, y) * texelSize;
-                    float depth = _CameraDepthTexture.Sample(_CameraDepthSampler, sampleUV).r;
+                    float depth = _CameraDepthTexture.SampleLevel(_CameraDepthSampler, sampleUV, 0).r;
                     if (depth < closestDepth)
                     {
                         closestDepth = depth;
@@ -366,55 +384,103 @@ Pass "Resolve"
                     }
                 }
             }
-            return _MotionVectorsTex.Sample(_MotionVectorsSampler, closestUV).rg;
+            return _MotionVectorsTex.SampleLevel(_MotionVectorsSampler, closestUV, 0).rg;
         }
 
         float4 main(PSInput input) : SV_Target
         {
             float2 texelSize = 1.0 / _Resolution;
-            float3 currentColor = _MainTex.Sample(_MainTexSampler, input.TexCoords).rgb;
+            // Offscreen targets are indexed from the raster origin. The fullscreen
+            // quad's UV origin changes with the API's viewport orientation.
+            float2 uv = input.position.xy * texelSize;
+            float ySign = sign(ddy(input.TexCoords.y));
+            float3 currentColor = _MainTex.SampleLevel(_MainTexSampler, uv, 0).rgb;
             if (_HistoryValid < 0.5)
                 return float4(currentColor, 1.0);
 
-            float2 motionVector = GetClosestMotionVector(input.TexCoords, texelSize);
-            float2 historyUV = input.TexCoords - motionVector;
+            float2 motionVector = GetClosestMotionVector(uv, texelSize);
+            // Motion is the difference of two non-jittered clip positions.
+            motionVector.y *= ySign;
+            float2 historyUV = uv - motionVector;
             bool validReproject = historyUV.x >= 0.0 && historyUV.x <= 1.0 && historyUV.y >= 0.0 && historyUV.y <= 1.0;
             if (!validReproject)
                 return float4(currentColor, 1.0);
 
             float3 historyColor = SampleHistoryCatmullRom(historyUV, texelSize).rgb;
+            // Reconstruct the current pixel at the unjittered sample point. Use
+            // the same nine taps for the variance bounds and the reconstruction.
+            float2 subpixel = _Jitter * float2(1.0, ySign);
+            float3 filtered = 0.0;
+            float filterWeight = 0.0;
             float3 firstMoment = 0.0;
             float3 secondMoment = 0.0;
             for (int y = -1; y <= 1; y++)
             {
                 for (int x = -1; x <= 1; x++)
                 {
-                    float3 sampleColor = RGBToYCoCg(Tonemap(_MainTex.Sample(_MainTexSampler, input.TexCoords + float2(x, y) * texelSize).rgb));
-                    firstMoment += sampleColor;
-                    secondMoment += sampleColor * sampleColor;
+                    if (_FastResolve > 0.5 && x != 0 && y != 0) continue;
+                    float2 delta = float2(x, y) - subpixel;
+                    float radius2 = dot(delta, delta);
+                    float window = saturate(1.0 - 0.42 * radius2);
+                    float w = (1.0 - radius2) * window * window;
+                    w = max(w, 0.0) + 0.20 * min(w, 0.0);
+                    float3 s = Tonemap(_MainTex.SampleLevel(_MainTexSampler, uv + float2(x, y) * texelSize, 0).rgb);
+                    filtered += s * w;
+                    filterWeight += w;
+                    float3 yc = RGBToYCoCg(s);
+                    firstMoment += yc;
+                    secondMoment += yc * yc;
                 }
             }
-            firstMoment /= 9.0;
-            secondMoment /= 9.0;
+            float taps = _FastResolve > 0.5 ? 5.0 : 9.0;
+            firstMoment /= taps;
+            secondMoment /= taps;
             float3 sigma = sqrt(max(secondMoment - firstMoment * firstMoment, 0.0));
             float motionLength = length(motionVector * _Resolution);
-            float gammaScale = lerp(1.0, 0.5, saturate(motionLength * _MotionScale));
-            float3 aabbMin = firstMoment - gammaScale * sigma;
-            float3 aabbMax = firstMoment + gammaScale * sigma;
-            float3 clippedHistory = clamp(RGBToYCoCg(Tonemap(historyColor)), aabbMin, aabbMax);
-            historyColor = InverseTonemap(YCoCgToRGB(clippedHistory));
-            float blendFactor = lerp(_BlendFactor, 0.0, saturate(motionLength * 0.1));
-            float3 result = InverseTonemap(lerp(Tonemap(currentColor), Tonemap(historyColor), blendFactor));
-            if (_Sharpness > 0.0)
+            // Catmull-Rom has negative lobes next to a very bright HDR sample.
+            // A negative luminance close to -1 would invert the tonemap.
+            float3 old = RGBToYCoCg(Tonemap(max(0.0, historyColor)));
+            float velocity = saturate(motionLength * _MotionScale);
+            float response = sqrt(velocity);
+            float gammaScale = lerp(3.15, 1.14, response);
+            float3 extent = gammaScale * sigma + lerp(0.010, 0.00035, velocity);
+            float3 lo = firstMoment - extent;
+            float3 hi = firstMoment + extent;
+            // A subpixel line can disappear from the whole 3x3 footprint for
+            // one jitter phase. Only grow the rejection bounds when a nearby
+            // sample supports the missing contrast. Never blur the output or
+            // carry that extra support into disocclusions during fast motion.
+            [branch]
+            if (_FastResolve < 0.5 && motionLength < 2.0 &&
+                (old.x < lo.x || old.x > hi.x))
             {
-                float3 blur = 0.0;
-                blur += _MainTex.Sample(_MainTexSampler, input.TexCoords + float2(-texelSize.x, 0.0)).rgb;
-                blur += _MainTex.Sample(_MainTexSampler, input.TexCoords + float2(texelSize.x, 0.0)).rgb;
-                blur += _MainTex.Sample(_MainTexSampler, input.TexCoords + float2(0.0, -texelSize.y)).rgb;
-                blur += _MainTex.Sample(_MainTexSampler, input.TexCoords + float2(0.0, texelSize.y)).rgb;
-                result = max(result + (result - blur * 0.25) * _Sharpness, 0.0);
+                float3 lower = firstMoment;
+                float3 upper = firstMoment;
+                float2 edge = texelSize * 0.5;
+                [unroll]
+                for (int i = 0; i < 4; ++i)
+                {
+                    float2 offset = float2((i & 1) == 0 ? -1.5 : 1.5,
+                                           (i & 2) == 0 ? -1.5 : 1.5);
+                    float2 sampleUV = clamp(uv + offset * texelSize, edge, 1.0 - edge);
+                    float3 tap = _MainTex.SampleLevel(_MainTexSampler, sampleUV, 0).rgb;
+                    float3 yc = RGBToYCoCg(Tonemap(tap));
+                    lower = min(lower, yc);
+                    upper = max(upper, yc);
+                }
+                float confidence = 0.88 * (1.0 - smoothstep(0.06, 2.0, motionLength));
+                lo = min(lo, lerp(firstMoment, lower, confidence));
+                hi = max(hi, lerp(firstMoment, upper, confidence));
             }
-            return float4(result, 1.0);
+            float3 clipped = clamp(old, lo, hi);
+            // A moving silhouette can disagree with the reprojected surface.
+            // Keep valid fast-moving detail and reject inconsistent history.
+            float rejection = saturate(abs(old.x - clipped.x) / (0.021 + sigma.x));
+            float blendFactor = _BlendFactor * (1.0 - 0.44 * response) * (1.0 - 0.84 * rejection);
+            float3 current = filtered / max(1e-4, filterWeight);
+            current += (current - YCoCgToRGB(firstMoment)) * _Sharpness * (0.72 + 0.16 * response);
+            float3 result = lerp(current, max(YCoCgToRGB(clipped), 0.0), blendFactor);
+            return float4(InverseTonemap(max(result, 0.0)), 1.0);
         }
     }
 

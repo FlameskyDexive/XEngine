@@ -309,6 +309,18 @@ The C# backend P/Invokes the unified `webgpu.h` ABI. emdawnwebgpu (browser) is e
 
 ---
 
+## meshoptimizer
+
+The host tool `Tools/VirtualGeometry/xengine-clusters` builds regional hierarchies using
+[meshoptimizer v1.3](https://github.com/zeux/meshoptimizer/tree/v1.3), including
+`demo/clusterlod.h`. CMake verifies the archive and copies its [MIT license](https://github.com/zeux/meshoptimizer/blob/v1.3/LICENSE.md)
+beside the compiler as `meshoptimizer-LICENSE.md`. Include that file when distributing
+the compiler. The player reads baked data and has no dependency on the host library.
+
+Copyright (c) 2016-2026 Arseny Kapoulkine
+
+---
+
 ## Additional core NuGet dependencies
 
 | Package | Version | License | Role |

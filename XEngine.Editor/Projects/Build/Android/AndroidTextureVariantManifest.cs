@@ -35,7 +35,8 @@ internal static class AndroidTextureVariantManifest
         IReadOnlyCollection<Guid> assets,
         TexturePlatformSettings settings,
         AndroidTextureCapabilities capabilities,
-        AndroidTextureVariantBuildPlan? suppliedPlan = null)
+        AndroidTextureVariantBuildPlan? suppliedPlan = null,
+        AndroidPhysicalAssetPayload? physical = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(project);
@@ -44,17 +45,32 @@ internal static class AndroidTextureVariantManifest
 
         AndroidTextureVariantBuildPlan plan = suppliedPlan ??
             AndroidTexturePayloadEncoder.CreatePlan(project, assets, settings, capabilities);
+        return WritePlan(path, settings, capabilities, plan, physical);
+    }
+
+    internal static int WritePlan(string path, TexturePlatformSettings settings, AndroidTextureCapabilities capabilities,
+        AndroidTextureVariantBuildPlan plan, AndroidPhysicalAssetPayload? physical)
+    {
         var entries = new List<TextureEntry>(plan.Entries.Count);
         for (int i = 0; i < plan.Entries.Count; i++)
         {
             AndroidTextureVariantBuildEntry entry = plan.Entries[i];
+            AndroidPhysicalAssetEntry? shipped = null;
+            if (physical != null && physical.Assets.TryGetValue(entry.Guid, out shipped))
+            {
+                if (shipped.TexturePayloadSha256 == null)
+                    throw new InvalidDataException($"Missing packaged texture digest for {entry.Guid:N}.");
+                if (entry.EncodedPayload && !string.Equals(shipped.TexturePayloadSha256,
+                    entry.PackagedPayloadSha256, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"Encoded texture changed during packaging: {entry.Guid:N}.");
+            }
             entries.Add(new TextureEntry(
                 entry.Guid,
                 entry.AssetPath,
                 entry.SourcePayloadBytes,
                 entry.SourcePayloadSha256,
-                entry.PackagedPayload.LongLength,
-                entry.PackagedPayloadSha256,
+                shipped?.UncompressedBytes ?? entry.PackagedPayload.LongLength,
+                shipped?.TexturePayloadSha256 ?? entry.PackagedPayloadSha256,
                 entry.RequestedFormat,
                 entry.EffectiveFormat,
                 entry.IsFallback,
@@ -69,7 +85,8 @@ internal static class AndroidTextureVariantManifest
                 entry.MipCount,
                 entry.EncodedPayload,
                 entry.PayloadFormat,
-                entry.PayloadPath));
+                entry.PayloadPath,
+                shipped?.Container));
         }
 
         entries.Sort(static (left, right) => CompareGuid(left.Guid, right.Guid));
@@ -166,11 +183,13 @@ internal static class AndroidTextureVariantManifest
                 generateMipmaps = entry.GenerateMipmaps,
                 sRgb = entry.SRgb,
                 normalMap = entry.NormalMap,
-                alphaMode = entry.AlphaMode,
+                alphaMode = entry.PayloadFormat, // Compatibility with older schema v1 readers
+                payloadFormat = entry.PayloadFormat,
                 width = entry.Width,
                 height = entry.Height,
                 mipCount = entry.MipCount,
                 payloadPath = entry.PayloadPath,
+                container = entry.Container,
                 encodedPayload = entry.EncodedPayload,
             };
         }
@@ -199,6 +218,7 @@ internal static class AndroidTextureVariantManifest
         int Height,
         int MipCount,
         bool EncodedPayload,
-        string AlphaMode,
-        string PayloadPath);
+        string PayloadFormat,
+        string PayloadPath,
+        string? Container);
 }

@@ -32,11 +32,12 @@ public sealed class VirtualGeometryGpuResources
     public bool HasUV2;
     public bool HasColors;
 
-    public long SizeBytes => (long)VertexCount * Layout.Size;
+    public long SizeBytes => (long)VertexCount * Layout.Size + (long)ClusterCount * 64 + (long)IndexCount * sizeof(uint);
 
     // ── GPU culling state (uploaded lazily by VirtualGeometryGpuCulling, compute backends only) ──
     public int SubMeshCount;
     public int ClusterCount;
+    public int IndexCount;
     public GraphicsBuffer? ClusterBuffer;
     public GraphicsBuffer? IndexBufferGpu;
 }
@@ -63,8 +64,19 @@ public static class VirtualGeometrySystem
 
     private static readonly object _gate = new();
     private static readonly Dictionary<int, Entry> _entries = new();
-    private static readonly Dictionary<int, XTask<VirtualGeometryGpuResources>> _pending = new();
+    private sealed class PendingUpload
+    {
+        // Compiler-generated XTasks can be single-consumer. Multiple renderers may
+        // poll the same upload, so expose an explicitly multi-await completion.
+        internal readonly XTaskCompletionSource<VirtualGeometryGpuResources> Completion = new();
+        internal int RefCount = 1;
+    }
+
+    private static readonly Dictionary<int, PendingUpload> _pending = new();
     private static long _frameCounter;
+    private static long _pagedBytes;
+
+    internal static void TrackPageBytes(long delta) => System.Threading.Interlocked.Add(ref _pagedBytes, delta);
 
     /// <summary>
     /// Acquires resources, uploading synchronously. The blob interleave for large meshes can
@@ -72,22 +84,46 @@ public static class VirtualGeometrySystem
     /// </summary>
     public static VirtualGeometryGpuResources Acquire(VirtualGeometryData data)
     {
-        VirtualGeometryGpuResources resources = GetOrUpload(data);
+        ObjectDisposedException.ThrowIf(data.IsDisposed, data);
+        int key = data.InstanceID;
         lock (_gate)
         {
-            _entries[data.InstanceID].RefCount++;
-            _entries[data.InstanceID].LastUseFrame = _frameCounter;
+            if (_entries.TryGetValue(key, out var entry))
+            {
+                entry.RefCount++;
+                entry.LastUseFrame = _frameCounter;
+                return entry.Resources;
+            }
         }
-        return resources;
+
+        // Do not wait on an in-flight upload on the render thread. If a worker
+        // finishes concurrently, keep the winning resource and retire the duplicate.
+        var built = BuildResources(data);
+        PendingUpload? waiting;
+        VirtualGeometryGpuResources result;
+        lock (_gate)
+        {
+            _pending.Remove(key, out waiting);
+            if (!_entries.TryGetValue(key, out var entry))
+                _entries.Add(key, entry = new Entry { Resources = built });
+            entry.RefCount += 1 + (waiting?.RefCount ?? 0);
+            entry.LastUseFrame = _frameCounter;
+            result = entry.Resources;
+        }
+        if (!ReferenceEquals(result, built)) Graphics.DeferDispose(built.VertexBuffer);
+        waiting?.Completion.TrySetResult(result);
+        return result;
     }
 
     /// <summary>
-    /// Acquires resources, building the interleaved vertex blob and creating the GPU buffer
-    /// on the thread pool. Completed results are served synchronously; concurrent calls for
-    /// the same asset share one task.
+    /// Requests one reference immediately, even if the upload is pending. Pair with
+    /// Release when a renderer is disabled before completion, or after use.
     /// </summary>
     public static XTask<VirtualGeometryGpuResources> AcquireAsync(VirtualGeometryData data)
     {
+        ObjectDisposedException.ThrowIf(data.IsDisposed, data);
+        if (OperatingSystem.IsBrowser()) return XTask.FromResult(Acquire(data));
+        PendingUpload request;
         lock (_gate)
         {
             if (_entries.TryGetValue(data.InstanceID, out var entry))
@@ -96,52 +132,52 @@ public static class VirtualGeometrySystem
                 entry.LastUseFrame = _frameCounter;
                 return XTask.FromResult(entry.Resources);
             }
-
-            if (_pending.TryGetValue(data.InstanceID, out var pending))
-                return pending;
-
-            XTask<VirtualGeometryGpuResources> task = UploadAsync(data);
-            _pending[data.InstanceID] = task;
-            return task;
+            if (_pending.TryGetValue(data.InstanceID, out var existing))
+            {
+                existing.RefCount++;
+                return existing.Completion.Task;
+            }
+            _pending.Add(data.InstanceID, request = new PendingUpload());
         }
+        UploadAsync(data, request).Forget();
+        return request.Completion.Task;
     }
 
-    private static async XTask<VirtualGeometryGpuResources> UploadAsync(VirtualGeometryData data)
+    private static async XTaskVoid UploadAsync(VirtualGeometryData data, PendingUpload request)
     {
-        await XTask.SwitchToThreadPool();
-        VirtualGeometryGpuResources resources = BuildResources(data);
-        lock (_gate)
+        int key = data.InstanceID;
+        VirtualGeometryGpuResources resources;
+        try
         {
-            _pending.Remove(data.InstanceID);
-            if (!_entries.TryGetValue(data.InstanceID, out var entry))
-            {
-                entry = new Entry { Resources = resources, RefCount = 0 };
-                _entries[data.InstanceID] = entry;
-            }
-            entry.RefCount++;
-            entry.LastUseFrame = _frameCounter;
-            return resources;
+            await XTask.SwitchToThreadPool();
+            resources = BuildResources(data);
         }
-    }
-
-    private static VirtualGeometryGpuResources GetOrUpload(VirtualGeometryData data)
-    {
-        lock (_gate)
+        catch (Exception error)
         {
-            if (_entries.TryGetValue(data.InstanceID, out var entry))
-                return entry.Resources;
+            lock (_gate)
+            {
+                if (_pending.GetValueOrDefault(key) != request) return;
+                _pending.Remove(key);
+            }
+            request.Completion.TrySetException(error);
+            return;
         }
 
-        var resources = BuildResources(data);
+        bool published = false;
+        bool retained = false;
         lock (_gate)
         {
-            if (!_entries.TryGetValue(data.InstanceID, out var entry))
+            if (_pending.GetValueOrDefault(key) == request)
             {
-                entry = new Entry { Resources = resources };
-                _entries[data.InstanceID] = entry;
+                _pending.Remove(key);
+                retained = request.RefCount > 0 || !data.IsDisposed;
+                if (retained)
+                    _entries.Add(key, new Entry { Resources = resources, RefCount = request.RefCount, LastUseFrame = _frameCounter });
+                published = true;
             }
-            return entry.Resources;
         }
+        if (!retained) Graphics.DeferDispose(resources.VertexBuffer);
+        if (published) request.Completion.TrySetResult(resources);
     }
 
     public static void Release(VirtualGeometryData data)
@@ -149,44 +185,58 @@ public static class VirtualGeometrySystem
         int key = data.InstanceID;
         lock (_gate)
         {
-            if (!_entries.TryGetValue(key, out var entry)) return;
-
-            entry.RefCount--;
-            if (entry.RefCount <= 0)
+            if (_pending.TryGetValue(key, out var pending))
             {
-                entry.RefCount = 0;
-                entry.LastUseFrame = _frameCounter;
-                // Keep the GPU resources resident for a grace period (cheap re-enable);
-                // the per-frame budget tick evicts idle entries under pressure.
+                pending.RefCount = Math.Max(0, pending.RefCount - 1);
+                return;
             }
+            if (!_entries.TryGetValue(key, out var entry)) return;
+            entry.RefCount = Math.Max(0, entry.RefCount - 1);
+            if (entry.RefCount == 0) entry.LastUseFrame = _frameCounter;
+        }
+        if (data.IsDisposed) RetireIdle(key);
+    }
+
+    internal static void RetireIdle(int key)
+    {
+        lock (_gate)
+        {
+            if (!_entries.TryGetValue(key, out var entry) || entry.RefCount != 0) return;
+            _entries.Remove(key);
+            Retire(entry.Resources);
         }
     }
 
-    /// <summary>Per-frame maintenance: updates usage frames and evicts idle entries over budget.</summary>
-    public static void FrameTick()
+    private static void Retire(VirtualGeometryGpuResources resources)
     {
+        Graphics.DeferDispose(resources.VertexBuffer);
+        if (resources.ClusterBuffer != null) Graphics.DeferDispose(resources.ClusterBuffer);
+        if (resources.IndexBufferGpu != null) Graphics.DeferDispose(resources.IndexBufferGpu);
+    }
+
+    /// <summary>Per-frame maintenance: updates usage frames and evicts idle entries over budget.</summary>
+    public static void FrameTick() => FrameTick(long.MaxValue);
+
+    internal static void FrameTick(long geometryBytes)
+    {
+        long budget = Math.Min(BudgetBytes, geometryBytes);
         List<Entry>? evict = null;
         long residentBytes;
         lock (_gate)
         {
             _frameCounter++;
-            residentBytes = 0;
+            residentBytes = System.Threading.Interlocked.Read(ref _pagedBytes);
             foreach (var kv in _entries)
                 residentBytes += kv.Value.Resources.SizeBytes;
 
-            if (residentBytes > BudgetBytes)
-                evict = SelectEvictionsLocked(_frameCounter);
+            if (residentBytes > budget)
+                evict = SelectEvictionsLocked(_frameCounter, budget);
         }
 
         RenderStats.SetVirtualGeometryResidentBytes(residentBytes);
         if (evict == null) return;
 
-        for (int i = 0; i < evict.Count; i++)
-        {
-            Graphics.DeferDispose(evict[i].Resources.VertexBuffer);
-            if (evict[i].Resources.ClusterBuffer != null) Graphics.DeferDispose(evict[i].Resources.ClusterBuffer!);
-            if (evict[i].Resources.IndexBufferGpu != null) Graphics.DeferDispose(evict[i].Resources.IndexBufferGpu!);
-        }
+        for (int i = 0; i < evict.Count; i++) Retire(evict[i].Resources);
     }
 
     /// <summary>Byte budget policy, isolated for testing: LRU among idle entries (no live
@@ -217,9 +267,10 @@ public static class VirtualGeometrySystem
         return result;
     }
 
-    private static List<Entry>? SelectEvictionsLocked(long currentFrame)
+    private static List<Entry>? SelectEvictionsLocked(long currentFrame, long budget)
     {
-        var evictions = SelectEvictions(_entries, BudgetBytes, currentFrame, IdleGraceFrames);
+        var evictions = SelectEvictions(_entries, budget - System.Threading.Interlocked.Read(ref _pagedBytes),
+            currentFrame, IdleGraceFrames);
         if (evictions.Count == 0) return null;
 
         for (int i = 0; i < evictions.Count; i++)
@@ -232,14 +283,14 @@ public static class VirtualGeometrySystem
     {
         lock (_gate)
         {
-            long total = 0;
+            long total = System.Threading.Interlocked.Read(ref _pagedBytes);
             foreach (var kv in _entries)
                 total += kv.Value.Resources.SizeBytes;
             return total;
         }
     }
 
-    private static VirtualGeometryGpuResources BuildResources(VirtualGeometryData data)
+    internal static VirtualGeometryGpuResources DescribeResources(VirtualGeometryData data)
     {
         var resources = new VirtualGeometryGpuResources
         {
@@ -260,21 +311,25 @@ public static class VirtualGeometrySystem
         if (resources.HasColors) elements.Add(new Element(VertexSemantic.Color, VertexType.Float, 4));
         if (resources.HasTangents) elements.Add(new Element(VertexSemantic.Tangent, VertexType.Float, 4, 0, true));
         resources.Layout = new VertexFormat([.. elements]);
+        return resources;
+    }
 
-        byte[] blob = BuildVertexBlob(data, resources);
+    private static VirtualGeometryGpuResources BuildResources(VirtualGeometryData data)
+    {
+        var resources = DescribeResources(data);
+        byte[] blob = new byte[checked(resources.Layout.Size * resources.VertexCount)];
+        WriteVertexRange(data, resources, blob, 0, resources.VertexCount);
         resources.VertexBuffer = Graphics.CreateBuffer(BufferType.VertexBuffer, blob, dynamic: false);
         return resources;
     }
 
-    private static byte[] BuildVertexBlob(VirtualGeometryData data, VirtualGeometryGpuResources resources)
+    internal static void WriteVertexRange(VirtualGeometryData data, VirtualGeometryGpuResources resources,
+        byte[] blob, int start, int count)
     {
         int stride = resources.Layout.Size;
-        byte[] blob = new byte[stride * data.Positions.Length];
-        int count = data.Positions.Length;
-
-        for (int i = 0; i < count; i++)
+        for (int i = start; i < start + count; i++)
         {
-            int o = i * stride;
+            int o = (i - start) * stride;
             WriteFloat3(blob, ref o, data.Positions[i]);
             if (resources.HasUV) WriteFloat2(blob, ref o, data.UV![i]);
             if (resources.HasUV2) WriteFloat2(blob, ref o, data.UV2![i]);
@@ -296,7 +351,6 @@ public static class VirtualGeometrySystem
                 WriteFloat(blob, ref o, t.W);
             }
         }
-        return blob;
     }
 
     private static void WriteFloat(byte[] blob, ref int offset, float value)

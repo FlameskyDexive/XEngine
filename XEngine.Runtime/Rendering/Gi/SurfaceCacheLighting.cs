@@ -50,16 +50,18 @@ public readonly struct SurfaceCacheLight
 /// </summary>
 public sealed class SurfaceCacheLightingIntegrator
 {
+    // Equal-area strata on the unit disk, projected onto a cosine-weighted
+    // hemisphere. The same sequence and basis are used in SurfaceCacheCompute.
     private static readonly Float3[] BounceDirections =
     [
-        new(0.57735026f, 0.57735026f, 0.57735026f),
-        new(-0.57735026f, 0.57735026f, 0.57735026f),
-        new(0.57735026f, -0.57735026f, 0.57735026f),
-        new(-0.57735026f, -0.57735026f, 0.57735026f),
-        new(0.57735026f, 0.57735026f, -0.57735026f),
-        new(-0.57735026f, 0.57735026f, -0.57735026f),
-        new(0.57735026f, -0.57735026f, -0.57735026f),
-        new(-0.57735026f, -0.57735026f, -0.57735026f),
+        new(0.25000000f, 0.00000000f, 0.96824584f),
+        new(-0.31929009f, 0.29249588f, 0.90138782f),
+        new(0.04887247f, -0.55687654f, 0.82915620f),
+        new(0.40244448f, 0.52491756f, 0.75000000f),
+        new(-0.73853511f, -0.13063646f, 0.66143783f),
+        new(0.69960493f, -0.44503139f, 0.55901699f),
+        new(-0.23400416f, 0.87048380f, 0.43301270f),
+        new(-0.44627131f, -0.85926825f, 0.25000000f),
     ];
 
     private readonly SurfaceCacheRayScene _scene;
@@ -125,19 +127,33 @@ public sealed class SurfaceCacheLightingIntegrator
         ReadOnlySpan<SurfaceCacheLight> lights, Float3 skyColor, float skyIntensity,
         bool multiBounce, float bounceStrength = 0.5f)
     {
-        Float3 direct = EvaluateDirect(position, normal, albedo, lights, skyColor, skyIntensity);
-        Float3 result = direct;
+        // The forward pass already evaluates direct sun. Integrate only
+        // arriving radiance here, including the sky *only* on an escape ray.
         Float3 n = Float3.NormalizeSafe(normal, Float3.UnitY);
-        for (int i = 0; i < BounceDirections.Length; i++)
+        Float3 axis = MathF.Abs(n.Y) < 0.95f ? Float3.UnitY : Float3.UnitX;
+        Float3 t = Float3.NormalizeSafe(Float3.Cross(axis, n), Float3.UnitZ);
+        Float3 b = Float3.Cross(n, t);
+        Float3 sky = Sanitize(skyColor) * MathF.Max(0f, skyIntensity);
+        Float3 result = Float3.Zero;
+        foreach (Float3 sample in BounceDirections)
         {
-            Float3 direction = BounceDirections[i];
-            if (Float3.Dot(direction, n) <= 0f) continue;
-            if (!_scene.TryTrace(new SurfaceCacheRay(position + n * 0.003f, direction, 0.001f, float.PositiveInfinity), out SurfaceCacheHit hit))
-                continue;
-            Float3 incoming = hit.Emission;
-            if (multiBounce)
-                incoming += EvaluateDirect(hit.Position, hit.Normal, hit.Albedo, lights, skyColor, skyIntensity);
-            result += albedo * incoming * (MathF.Max(Float3.Dot(n, direction), 0f) * MathF.Max(bounceStrength, 0f) / BounceDirections.Length);
+            Float3 direction = t * sample.X + b * sample.Y + n * sample.Z;
+            Float3 incoming;
+            if (_scene.TryTrace(new SurfaceCacheRay(position + n * 0.003f, direction, 0.001f, float.PositiveInfinity), out SurfaceCacheHit hit))
+            {
+                incoming = hit.Emission;
+                if (multiBounce)
+                {
+                    Float3 face = Float3.Dot(hit.Normal, direction) > 0f ? -hit.Normal : hit.Normal;
+                    incoming += EvaluateDirect(hit.Position, face, hit.Albedo, lights, sky, 0.12f);
+                }
+                incoming *= MathF.Max(0f, bounceStrength);
+            }
+            else
+            {
+                incoming = sky * Math.Clamp(0.25f + direction.Y * 1.5f, 0f, 1f);
+            }
+            result += albedo * incoming * (1f / BounceDirections.Length);
         }
         return Sanitize(result);
     }

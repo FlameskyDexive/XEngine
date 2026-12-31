@@ -1160,6 +1160,11 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
                     "A command buffer presentation target must be the surface active in BeginFrame(surface).");
             if (_frameCmdActive)
             {
+                // GetTexImage and cube-face reads perform their own synchronous
+                // transfer while translating. Submit the frame so far before
+                // recording timestamps or handing the new command to the translator.
+                if (commandBuffer.ReadsTexture)
+                    FlushFrameRecordingAndWait();
                 int timingSlot = BeginGpuCommandTiming(commandBuffer, _frameCmd);
                 _translator!.Translate(commandBuffer, _frameCmd, _frameCmdSamplers, _frameCmdBuffers, _frameCmdImages, _frameCmdFramebuffers, preserveUniformArena: true);
                 if (timingSlot >= 0)
@@ -1478,20 +1483,36 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
 
     // ─────────────────────── Resource helpers used by translator ───────────────────────
 
-    internal uint FindMemoryType(uint typeFilter, MemoryPropertyFlags properties)
+    internal uint FindMemoryType(uint typeFilter, MemoryPropertyFlags properties, MemoryPropertyFlags preferred = 0)
     {
         _vk.GetPhysicalDeviceMemoryProperties(_physicalDevice, out PhysicalDeviceMemoryProperties memProps);
+        return SelectMemoryType(ref memProps, typeFilter, properties, preferred);
+    }
+
+    internal static uint SelectMemoryType(ref PhysicalDeviceMemoryProperties memProps, uint typeFilter,
+        MemoryPropertyFlags required, MemoryPropertyFlags preferred)
+    {
+        uint fallback = uint.MaxValue;
         for (uint i = 0; i < memProps.MemoryTypeCount; i++)
         {
-            if ((typeFilter & (1u << (int)i)) != 0 &&
-                (memProps.MemoryTypes[(int)i].PropertyFlags & properties) == properties)
-                return i;
+            if ((typeFilter & (1u << (int)i)) == 0) continue;
+            var flags = memProps.MemoryTypes[(int)i].PropertyFlags;
+            if ((flags & required) != required) continue;
+            if ((flags & preferred) == preferred) return i;
+            if (fallback == uint.MaxValue) fallback = i;
         }
+        if (fallback != uint.MaxValue) return fallback;
         throw new InvalidOperationException("Failed to find suitable Vulkan memory type.");
     }
 
+    // Write-combined staging is suited to uploads, but a CPU read of a large
+    // image can stall for hundreds of milliseconds. Prefer cached readback
+    // memory if available. Coherency is still required for both paths.
+    private static MemoryPropertyFlags ReadbackPreference =>
+        OperatingSystem.IsWindows() || OperatingSystem.IsAndroid() ? MemoryPropertyFlags.HostCachedBit : 0;
+
     internal void CreateBuffer(ulong size, BufferUsageFlags usage, MemoryPropertyFlags memProps,
-        out Buffer buffer, out DeviceMemory memory)
+        out Buffer buffer, out DeviceMemory memory, MemoryPropertyFlags preferred = 0)
     {
         var info = new BufferCreateInfo
         {
@@ -1512,7 +1533,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
         {
             SType = StructureType.MemoryAllocateInfo,
             AllocationSize = reqs.Size,
-            MemoryTypeIndex = FindMemoryType(reqs.MemoryTypeBits, memProps),
+            MemoryTypeIndex = FindMemoryType(reqs.MemoryTypeBits, memProps, preferred),
             PNext = needsAddress ? &allocFlags : null,
         };
         AllocateDeviceMemory(in alloc, out memory, "vkAllocateMemory");
@@ -1833,6 +1854,16 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
     {
         if (length <= 0)
             return Array.Empty<byte>();
+        lock (_gate)
+        {
+            EnsureInitialized();
+            if (_frameCmdActive) FlushFrameRecordingAndWait();
+            return ReadSubmittedBuffer(resource, offset, length);
+        }
+    }
+
+    private byte[] ReadSubmittedBuffer(VkBufferResource resource, ulong offset, int length)
+    {
         if (resource.Buffer.Handle == 0)
             throw new InvalidOperationException("Vulkan buffer has been released.");
 
@@ -1841,7 +1872,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
             BufferUsageFlags.TransferDstBit,
             MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit,
             out Buffer readbackBuffer,
-            out DeviceMemory readbackMemory);
+            out DeviceMemory readbackMemory, ReadbackPreference);
         try
         {
             VkCommandBuffer commandBuffer = AllocateTransientCommandBuffer();
@@ -1898,6 +1929,18 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
 
     internal byte[] ReadTexture2D(VkImageResource resource, uint mipLevel, int bytesPerPixel)
     {
+        lock (_gate)
+        {
+            EnsureInitialized();
+            if (_frameCmdActive) FlushFrameRecordingAndWait();
+            return ReadSubmittedTexture2D(resource, mipLevel, bytesPerPixel);
+        }
+    }
+
+    // Called under _gate, after frame writes have reached the queue. Flushing
+    // from within Translate would invalidate its command buffer and its arenas.
+    internal byte[] ReadSubmittedTexture2D(VkImageResource resource, uint mipLevel, int bytesPerPixel)
+    {
         if (mipLevel >= resource.MipLevels)
             throw new ArgumentOutOfRangeException(nameof(mipLevel));
         uint width = Math.Max(1u, resource.Width >> checked((int)mipLevel));
@@ -1905,7 +1948,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
         return ReadTextureSubresource(resource, width, height, 0, mipLevel, bytesPerPixel);
     }
 
-    internal byte[] ReadTextureCubeFace(VkImageResource resource, uint face, uint mipLevel, int bytesPerPixel)
+    internal byte[] ReadSubmittedCubeFace(VkImageResource resource, uint face, uint mipLevel, int bytesPerPixel)
     {
         if (face >= 6)
             throw new ArgumentOutOfRangeException(nameof(face));
@@ -1930,7 +1973,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
             BufferUsageFlags.TransferDstBit,
             MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit,
             out Buffer readbackBuffer,
-            out DeviceMemory readbackMemory);
+            out DeviceMemory readbackMemory, ReadbackPreference);
         try
         {
             VkCommandBuffer commandBuffer = AllocateTransientCommandBuffer();
@@ -3274,7 +3317,13 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
             SType = StructureType.PhysicalDeviceRayTracingPipelineFeaturesKhr,
         };
 
-        void* probeNext = null;
+        // Slang's SV_VertexID lowering can use BaseVertex (DrawParameters).
+        // Query core 1.1 support even on devices without ray tracing.
+        var drawParameters = new PhysicalDeviceShaderDrawParametersFeatures
+        {
+            SType = StructureType.PhysicalDeviceShaderDrawParametersFeatures,
+        };
+        void* probeNext = properties.ApiVersion >= Vk.Version11 ? &drawParameters : null;
         if (deviceFaultSupported)
         {
             faultFeatures.PNext = probeNext;
@@ -3341,7 +3390,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
             RayTracingPipeline = true,
         };
 
-        void* createNext = null;
+        void* createNext = drawParameters.ShaderDrawParameters ? &drawParameters : null;
         if (deviceFaultSupported)
         {
             deviceExtList.Add("VK_EXT_device_fault");
@@ -4333,8 +4382,19 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
                 anisotropy),
             DeviceExtensions = extensions,
         };
+        // Use one device-local heap as a bound. Multiple heaps can alias the
+        // same physical memory through different mappings, particularly on UMA.
+        _vk.GetPhysicalDeviceMemoryProperties(_physicalDevice, out PhysicalDeviceMemoryProperties memory);
+        ulong localMemory = 0;
+        for (int i = 0; i < memory.MemoryHeapCount; i++)
+        {
+            var heap = memory.MemoryHeaps[i];
+            if ((heap.Flags & MemoryHeapFlags.DeviceLocalBit) != 0)
+                localMemory = Math.Max(localMemory, heap.Size);
+        }
         _capabilities = new GraphicsDeviceCapabilities
         {
+            LocalMemoryBytes = (long)Math.Min(localMemory, (ulong)long.MaxValue),
             MaxTextureSize = (int)props.Limits.MaxImageDimension2D,
             MaxCubeMapTextureSize = (int)props.Limits.MaxImageDimensionCube,
             MaxArrayTextureLayers = (int)props.Limits.MaxImageArrayLayers,

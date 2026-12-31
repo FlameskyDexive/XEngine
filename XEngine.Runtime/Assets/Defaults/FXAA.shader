@@ -326,8 +326,9 @@ Pass "FXAA"
             float2 offset = isHorizontal ? float2(inverseScreenSize.x, 0.0) : float2(0.0, inverseScreenSize.y);
             float2 uv1 = currentUv - offset;
             float2 uv2 = currentUv + offset;
-            float lumaEnd1 = GetLuminance(_MainTex.Sample(_MainTexSampler, uv1).rgb) - lumaLocalAverage;
-            float lumaEnd2 = GetLuminance(_MainTex.Sample(_MainTexSampler, uv2).rgb) - lumaLocalAverage;
+            // The edge search diverges per pixel. Its input is a single-level color target.
+            float lumaEnd1 = GetLuminance(_MainTex.SampleLevel(_MainTexSampler, uv1, 0.0).rgb) - lumaLocalAverage;
+            float lumaEnd2 = GetLuminance(_MainTex.SampleLevel(_MainTexSampler, uv2, 0.0).rgb) - lumaLocalAverage;
             bool reached1 = abs(lumaEnd1) >= gradientScaled;
             bool reached2 = abs(lumaEnd2) >= gradientScaled;
             if (!reached1) uv1 -= offset;
@@ -335,8 +336,8 @@ Pass "FXAA"
             [loop]
             for (int i = 2; i < 12 && !(reached1 && reached2); i++)
             {
-                if (!reached1) lumaEnd1 = GetLuminance(_MainTex.Sample(_MainTexSampler, uv1).rgb) - lumaLocalAverage;
-                if (!reached2) lumaEnd2 = GetLuminance(_MainTex.Sample(_MainTexSampler, uv2).rgb) - lumaLocalAverage;
+                if (!reached1) lumaEnd1 = GetLuminance(_MainTex.SampleLevel(_MainTexSampler, uv1, 0.0).rgb) - lumaLocalAverage;
+                if (!reached2) lumaEnd2 = GetLuminance(_MainTex.SampleLevel(_MainTexSampler, uv2, 0.0).rgb) - lumaLocalAverage;
                 reached1 = abs(lumaEnd1) >= gradientScaled;
                 reached2 = abs(lumaEnd2) >= gradientScaled;
                 float quality = QualityStep(i);
@@ -359,7 +360,7 @@ Pass "FXAA"
             float2 finalUv = texCoord;
             if (isHorizontal) finalUv.y += finalOffset * stepLength;
             else finalUv.x += finalOffset * stepLength;
-            return _MainTex.Sample(_MainTexSampler, finalUv).rgb;
+            return _MainTex.SampleLevel(_MainTexSampler, finalUv, 0.0).rgb;
         }
 
         float4 main(PSInput input) : SV_Target

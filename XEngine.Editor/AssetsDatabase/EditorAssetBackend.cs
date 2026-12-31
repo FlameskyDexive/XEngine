@@ -1271,6 +1271,12 @@ public partial class EditorAssetBackend : AssetBackendBase
         }
     }
 
+    // These built-in importers record source dependencies but never
+    // produce a Library file. Check exact types so custom importers and
+    // editor-only assets that do emit a cache retain normal repair behavior.
+    private static bool TracksOnlySource(AssetImporter? importer)
+        => importer?.GetType() == typeof(ScriptImporter) || importer?.GetType() == typeof(DefaultImporter);
+
     /// <summary>Reconcile a single asset file against the index: register new assets, flag changed ones
     /// for reimport, and handle GUID collisions/regeneration. Isolated per-file so ScanAssets can skip a
     /// broken file without losing the rest of the scan. <paramref name="isReadOnlyPackage"/> marks
@@ -1283,6 +1289,9 @@ public partial class EditorAssetBackend : AssetBackendBase
 
         // Get default settings from the importer (for new meta files)
         var importer = EditorRegistries.CreateImporterByName(importerName);
+        // The fallback has no extension registration. Resolve it exactly
+        // as ImportCoreAtPath does before checking version and cache state.
+        if (importer == null && importerName == nameof(DefaultImporter)) importer = new DefaultImporter();
         var defaultSettings = importer?.NewAssetSettings();
 
         // Ensure .meta exists. For read-only package assets, only read an existing .meta — never
@@ -1362,7 +1371,7 @@ public partial class EditorAssetBackend : AssetBackendBase
 
             if (!metaFingerprintMatches
                 || entry.LastModifiedTicks != currentTicks
-                || !File.Exists(GetCachePath(existingGuid))
+                || (!TracksOnlySource(importer) && !File.Exists(GetCachePath(existingGuid)))
                 || (importer != null && entry.ImporterVersion != importer.Version))
                 entry.NeedsReimport = true;
 

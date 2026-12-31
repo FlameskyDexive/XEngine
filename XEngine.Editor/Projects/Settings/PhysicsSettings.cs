@@ -75,25 +75,25 @@ public class PhysicsSettings : ProjectSettingsBase
     private void ApplyToScene(Runtime.Resources.Scene scene)
     {
         if (scene == null) return;
-        scene.Physics.Gravity = new Float3(GravityX, GravityY, GravityZ);
-        scene.Physics.SolverIterations = SolverIterations;
-        scene.Physics.RelaxIterations = RelaxIterations;
-        scene.Physics.Substep = SubSteps;
-        scene.Physics.AllowSleep = AllowSleep;
-        scene.Physics.UseMultithreading = UseMultithreading;
-        scene.Physics.AutoSyncTransforms = AutoSyncTransforms;
-        scene.Physics.EnhancedDeterminism = EnhancedDeterminism;
-        scene.Physics.ThreadModel = ThreadModel;
-        scene.Physics.EnableAuxiliaryContactPoints = EnableAuxiliaryContactPoints;
-        scene.Physics.PersistentContactManifold = PersistentContactManifold;
-        scene.Physics.SpeculativeRelaxationFactor = SpeculativeRelaxationFactor;
-        scene.Physics.SweepVelocityThreshold = SweepVelocityThreshold;
-        scene.Physics.BounceThreshold = BounceThreshold;
-        scene.Physics.QueriesHitTriggers = QueriesHitTriggers;
-        scene.Physics.DefaultMaterial = DefaultMaterial.Res;
-        scene.Physics2D.Gravity = new Float2(GravityX, GravityY);
-        scene.Physics2D.AutoSyncTransforms = AutoSyncTransforms;
-        scene.Physics2D.QueriesHitTriggers = QueriesHitTriggers;
+        scene.ConfigurePhysics(new ScenePhysicsSettings
+        {
+            Gravity = new Float3(GravityX, GravityY, GravityZ),
+            SolverIterations = SolverIterations,
+            RelaxIterations = RelaxIterations,
+            Substep = SubSteps,
+            AllowSleep = AllowSleep,
+            UseMultithreading = UseMultithreading,
+            AutoSyncTransforms = AutoSyncTransforms,
+            EnhancedDeterminism = EnhancedDeterminism,
+            ThreadModel = ThreadModel,
+            EnableAuxiliaryContactPoints = EnableAuxiliaryContactPoints,
+            PersistentContactManifold = PersistentContactManifold,
+            SpeculativeRelaxationFactor = SpeculativeRelaxationFactor,
+            SweepVelocityThreshold = SweepVelocityThreshold,
+            BounceThreshold = BounceThreshold,
+            QueriesHitTriggers = QueriesHitTriggers,
+            DefaultMaterial = DefaultMaterial.Res,
+        });
     }
 
     public override void ResetToDefaults()

@@ -1,4 +1,4 @@
-﻿// This file is part of the XEngine Game Engine
+// This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
@@ -763,6 +763,7 @@ public abstract class RenderPipeline : EngineObject
     }
 
     private readonly List<VgBatch> _vgBatches = new();
+    private readonly VirtualGeometryGpuCulling.ViewDispatch _vgDispatch = new();
     private readonly List<List<int>> _indexListPool = new();
     private int _indexListRented;
 
@@ -1127,7 +1128,8 @@ public abstract class RenderPipeline : EngineObject
     /// pass in this batch will request a grab texture.</param>
     /// <param name="skipGBufferMaterials">When true, skip shaders that already wrote a GBuffer pass
     /// (Deferred hybrid: Lit deferred, Unlit/Terrain stay Forward).</param>
-    internal void DrawRenderables(CommandBuffer cmd, IReadOnlyList<IRenderable> renderables, string shaderTag, string tagValue, ViewerData viewer, bool[] culledRenderableIndices, bool updatePreviousMatrices, RenderTexture? currentRT = null, bool skipGBufferMaterials = false, Material? overrideMaterial = null, bool depthPriming = false)
+    internal void DrawRenderables(CommandBuffer cmd, IReadOnlyList<IRenderable> renderables, string shaderTag, string tagValue, ViewerData viewer, bool[] culledRenderableIndices, bool updatePreviousMatrices, RenderTexture? currentRT = null, bool skipGBufferMaterials = false, Material? overrideMaterial = null, bool depthPriming = false,
+        VirtualGeometryBatch? visibilityOwner = null)
     {
         bool hasRenderOrder = !string.IsNullOrWhiteSpace(shaderTag);
         bool hasSortOffsets = false;
@@ -1190,7 +1192,7 @@ public abstract class RenderPipeline : EngineObject
 
             // Virtual geometry renderables carry no Mesh — they draw through the dedicated
             // branch with per-view cluster selection. One batch per matching shader pass.
-            if (renderable is VirtualGeometryRenderable vgRenderable)
+            if (renderable is VirtualGeometryRenderable or VirtualGeometryBatch.BatchDraw)
             {
                 int vgPassIndex = -1;
                 foreach (ShaderPass pass in material.Shader.PassArray)
@@ -1921,19 +1923,27 @@ public abstract class RenderPipeline : EngineObject
         }
 
         // ========== PHASE 2b: Virtual Geometry Batches ==========
-        // Cluster selection runs here (per pass, per view) so shadow cascades and color
-        // passes each see their own LOD. Scratch updates and draws are encoded as
-        // [update slice, draw] pairs, and the executor preserves that order.
+        // Prepare indirect arguments before drawing any material. CPU
+        // scratch updates stay ordered immediately before their draws.
         if (_vgBatches.Count > 0)
         {
             if (hasSortOffsets)
                 _vgBatches.Sort(static (a, b) => a.SortKey.CompareTo(b.SortKey));
 
+            try
+            {
+                for (int i = 0; i < _vgBatches.Count; i++)
+                    if (renderables[_vgBatches[i].RenderIndex] is VirtualGeometryRenderable vgItem)
+                        _vgDispatch.Prepare(cmd, vgItem, in viewer, tagValue);
+            }
+            finally { _vgDispatch.Clear(); }
+
             for (int i = 0; i < _vgBatches.Count; i++)
             {
                 VgBatch batch = _vgBatches[i];
                 DrawVirtualGeometryBatch(cmd, renderables[batch.RenderIndex], batch.Material, batch.PassIndex,
-                    viewer, needsWorldToObject, updatePreviousMatrices, tagValue, batch.ForceTwoSidedCull);
+                    viewer, needsWorldToObject, updatePreviousMatrices, tagValue, batch.ForceTwoSidedCull,
+                    depthPriming && overrideMaterial == null, visibilityOwner);
             }
         }
     }
@@ -2035,14 +2045,46 @@ public abstract class RenderPipeline : EngineObject
     /// buffer. Existing materials and shaders render unchanged.
     /// </summary>
     private void DrawVirtualGeometryBatch(CommandBuffer cmd, IRenderable renderable, Material material, int passIndex,
-        ViewerData viewer, bool needsWorldToObject, bool updatePreviousMatrices, string? tagValue, bool forceTwoSidedCull = false)
+        ViewerData viewer, bool needsWorldToObject, bool updatePreviousMatrices, string? tagValue,
+        bool forceTwoSidedCull, bool depthPriming, VirtualGeometryBatch? visibilityOwner)
     {
+        if (renderable is VirtualGeometryBatch.BatchDraw draw)
+        {
+            if (draw.Count == 0) return;
+            bool coverage = tagValue == "Prepass" && draw.Batch.CapturesSections(visibilityOwner);
+            if (coverage) passIndex = material.Shader.GetPassIndex("VisibleSections");
+            bool compacted = depthPriming && draw.Batch.CanDrawVisible(visibilityOwner);
+            ShaderPass batchPass = material.Shader.GetPass(passIndex);
+            if (!batchPass.TryGetMaterialVariant(material, out ShaderVariant? shader) || shader == null) return;
+            if (!compacted) draw.Batch.Expand(cmd);
+            draw.GetRenderingData(viewer, out var state, out _, out var identity, out _);
+            cmd.SetShader(shader);
+            RasterizerState raster = ResolveRasterStateForModel(batchPass.ResolveState(material), viewer.ProjectionFlipsWinding, in identity);
+            if (forceTwoSidedCull)
+                raster.CullFace = RasterizerState.PolyFace.None;
+            // The prepass and opaque draw use the same published ranges. Keep
+            // depth testing but avoid rewriting the primed depth attachment.
+            if (depthPriming)
+                ApplyDepthPriming(material, ref raster);
+            cmd.SetRasterState(in raster);
+            cmd.SetMaterialProperties(material);
+            cmd.SetInstanceProperties(state);
+            cmd.SetMatrix("xengine_ObjectToWorld", in identity);
+            draw.Batch.Bind(cmd);
+            if (coverage) draw.Batch.BindVisibility(cmd);
+            if (FrameDebugger.IsCapturing)
+                FrameDebugger.RecordDrawAnnotation(cmd, null, material, passIndex, DescribeRenderableForDebug(renderable));
+            if (compacted) draw.Batch.DrawVisible(cmd, draw);
+            else cmd.DrawIndexed(draw.VertexArray, Topology.Triangles, (uint)draw.Count, (uint)draw.First, 0, true);
+            RenderStats.RecordVirtualGeometryDraw(0);
+            if (draw.First == 0)
+                RenderStats.RecordVirtualGeometry(draw.Batch.PublishedClusters, draw.Batch.PublishedIndices / 3);
+            return;
+        }
         var vg = (VirtualGeometryRenderable)renderable;
         VirtualGeometryRenderer owner = vg.Owner;
         var resources = owner.Resources;
-        var vao = owner.ScratchVao;
-        var scratch = owner.ScratchIndex;
-        if (resources == null || vao == null || scratch == null) return;
+        if (resources == null) return;
 
         material.SetKeyword("HAS_NORMALS", resources.HasNormals);
         material.SetKeyword("HAS_TANGENTS", resources.HasTangents);
@@ -2061,34 +2103,25 @@ public abstract class RenderPipeline : EngineObject
         if (!pass.TryGetMaterialVariant(material, out ShaderVariant? variantNullable) || variantNullable == null)
             return;
 
-        float threshold = owner.ThresholdFor(tagValue);
-
         renderable.GetRenderingData(viewer, out PropertyState properties, out Mesh _, out Float4x4 model, out InstanceData[]? _);
         properties.SetInt("_RenderingLayerMask", unchecked((int)renderable.GetRenderingLayerMask()));
         properties.SetFloat("_ReceiveShadows", renderable.ReceiveShadows ? 1.0f : 0.0f);
 
-        // GPU path: three-pass compute cull writes the visible indices and the indirect
-        // args on the GPU; the draw reads them without a CPU round-trip.
         bool gpuCull = owner.GpuCullingActive;
-        if (gpuCull)
-        {
-            float scaleX = Float3.Length(new Float3(model[0, 0], model[1, 0], model[2, 0]));
-            float scaleY = Float3.Length(new Float3(model[0, 1], model[1, 1], model[2, 1]));
-            float scaleZ = Float3.Length(new Float3(model[0, 2], model[1, 2], model[2, 2]));
-            VirtualGeometryGpuCulling.EncodeCull(cmd, resources, owner.GpuOutIndices!, owner.GpuCounters!,
-                owner.GpuArgs!, owner.GpuParams!, model, Math.Max(scaleX, Math.Max(scaleY, scaleZ)), viewer, threshold);
-        }
-        else
+        if (!gpuCull)
         {
             // Selection before binding: staging must hold this view's clusters when the
             // UpdateBuffer below encodes.
-            owner.EnsureSelection(viewer, threshold);
+            owner.EnsureSelection(viewer, owner.ThresholdFor(tagValue));
+            owner.UploadVisiblePages(cmd);
         }
 
         cmd.SetShader(variantNullable);
         RasterizerState vgPassState = pass.ResolveState(material);
         if (forceTwoSidedCull)
             vgPassState.CullFace = RasterizerState.PolyFace.None;
+        if (depthPriming)
+            ApplyDepthPriming(material, ref vgPassState);
         RasterizerState rasterState = ResolveRasterStateForModel(
             vgPassState, viewer.ProjectionFlipsWinding, in model);
         cmd.SetRasterState(in rasterState);
@@ -2119,6 +2152,7 @@ public abstract class RenderPipeline : EngineObject
             return;
         }
 
+        if (owner.ScratchVao is not { } vao || owner.ScratchIndex is not { } scratch) return;
         var range = owner.Ranges[vg.SubMesh];
         if (range.Count <= 0) return;
 

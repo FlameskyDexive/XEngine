@@ -36,6 +36,11 @@ public sealed class RayTracingCapabilities
 /// <summary>Device limits and feature flags queried after <see cref="IGraphicsDevice.Initialize"/>.</summary>
 public sealed class GraphicsDeviceCapabilities
 {
+    /// <summary>Capacity of the dedicated or largest device-local heap as reported by the driver.
+    /// Zero means unavailable. On unified-memory devices this can overlap system memory.
+    /// This is not a measurement of free video memory.</summary>
+    public long LocalMemoryBytes { get; init; }
+
     public int MaxTextureSize { get; init; } = 16384;
     public int MaxCubeMapTextureSize { get; init; } = 16384;
     public int MaxArrayTextureLayers { get; init; } = 2048;
@@ -55,6 +60,11 @@ public sealed class GraphicsDeviceCapabilities
 
     /// <summary>True when compute/ray-tracing shaders can write to <c>RWTexture2D</c> storage textures.</summary>
     public bool SupportsStorageTextures { get; init; }
+
+    /// <summary>Use the full GPU-expanded indices when same-frame compaction
+    /// is known to lose color draws on this adapter. Independent of compute
+    /// support and of ordinary indirect draws.</summary>
+    public bool DisableVirtualGeometryCompaction { get; init; }
 
     /// <summary>Ray-tracing hardware and compute capability snapshot for this device.</summary>
     public RayTracingCapabilities RayTracing { get; init; } = RayTracingCapabilities.Unsupported;

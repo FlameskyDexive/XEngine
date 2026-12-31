@@ -31,6 +31,12 @@ using Scene = XEngine.Runtime.Resources.Scene;
 public sealed class BundleAssetBackend : PlayerAssetBackendBase
 {
     private readonly ResourceLocator _locator;
+    private IAssetStreamProvider? _pageProvider;
+    private string[] _pageRoots = [];
+
+    internal override (IAssetStreamProvider? Provider, string[] Roots) WorldPageSource()
+        => (_pageProvider, _pageRoots);
+
     private readonly ConcurrentDictionary<Guid, AssetHandle> _handles = new();
     private readonly List<string> _packageNames;
     private Dictionary<string, (PackageManifest Manifest, AssetStreamBuiltinStorage Storage)>? _streamPackages;
@@ -100,6 +106,7 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
         var packageNames = new List<string>(packageRoots.Count);
         var streamPackages = new Dictionary<string, (PackageManifest Manifest, AssetStreamBuiltinStorage Storage)>(StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var pageRoots = new List<string>();
         try
         {
             for (int index = 0; index < packageRoots.Count; index++)
@@ -107,6 +114,10 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
                 string root = AssetStreamPath.Normalize(packageRoots[index]);
                 int separator = root.LastIndexOf('/');
                 string packageName = separator < 0 ? root : root[(separator + 1)..];
+                // Simulation mounts "default" directly. Native players commonly
+                // mount "Content/default" or a named variant below Content.
+                string content = separator < 0 ? string.Empty : root[..separator];
+                if (!pageRoots.Contains(content)) pageRoots.Add(content);
                 if (packageName.Length == 0 || !seen.Add(packageName))
                     throw new InvalidDataException($"Duplicate or invalid AssetBundle package root: {root}");
                 if (XAssets.ContainsPackage(packageName))
@@ -130,6 +141,8 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
             return new BundleAssetBackend(locator, defaultSceneGuid, packageNames)
             {
                 _streamPackages = streamPackages,
+                _pageProvider = provider,
+                _pageRoots = pageRoots.ToArray(),
             };
         }
         catch

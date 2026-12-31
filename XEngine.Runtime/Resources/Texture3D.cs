@@ -94,7 +94,8 @@ public sealed class Texture3D : Texture, ISerializable
     {
         EnsureNotDisposed();
         ValidateBoxOperation(boxX, boxY, boxZ, boxWidth, boxHeight, boxDepth);
-        if (data.Length < boxWidth * boxHeight * boxDepth)
+        long requiredBytes = checked((long)boxWidth * boxHeight * boxDepth * GetBytesPerPixel(ImageFormat));
+        if ((long)data.Length * sizeof(T) < requiredBytes)
             throw new ArgumentException("Not enough voxel data", nameof(data));
 
         fixed (void* ptr = data.Span)
@@ -130,7 +131,7 @@ public sealed class Texture3D : Texture, ISerializable
     public unsafe void GetData<T>(Memory<T> data) where T : unmanaged
     {
         EnsureNotDisposed();
-        if (data.Length < Width * Height * Depth)
+        if ((long)data.Length * sizeof(T) < GetSize())
             throw new ArgumentException("Insufficient space to store the requested voxel data", nameof(data));
 
         fixed (void* ptr = data.Span)
@@ -140,49 +141,7 @@ public sealed class Texture3D : Texture, ISerializable
     public int GetSize()
     {
         EnsureNotDisposed();
-        int size = (int)Width * (int)Height * (int)Depth;
-        switch (ImageFormat)
-        {
-            case TextureImageFormat.Byte:
-                return size * 1;
-            case TextureImageFormat.UnsignedInt:
-            case TextureImageFormat.Int:
-            case TextureImageFormat.Float:
-                return size * 4;
-            case TextureImageFormat.UnsignedInt2:
-            case TextureImageFormat.Int2:
-            case TextureImageFormat.Float2:
-                return size * 4 * 2;
-            case TextureImageFormat.UnsignedInt3:
-            case TextureImageFormat.Int3:
-            case TextureImageFormat.Float3:
-                return size * 4 * 3;
-            case TextureImageFormat.UnsignedInt4:
-            case TextureImageFormat.Int4:
-            case TextureImageFormat.Float4:
-                return size * 4 * 4;
-            case TextureImageFormat.Depth16f:
-                return size * 2;
-            case TextureImageFormat.Depth24f:
-                return size * 3;
-            case TextureImageFormat.Depth32f:
-                return size * 4;
-
-            case TextureImageFormat.Short:
-            case TextureImageFormat.UnsignedShort:
-                return size * 1 * 2;
-            case TextureImageFormat.Short2:
-            case TextureImageFormat.UnsignedShort2:
-                return size * 2 * 2;
-            case TextureImageFormat.Short3:
-            case TextureImageFormat.UnsignedShort3:
-                return size * 3 * 2;
-            case TextureImageFormat.Short4:
-            case TextureImageFormat.UnsignedShort4:
-                return size * 4 * 2;
-
-            default: return size * 4;
-        }
+        return checked((int)((long)Width * Height * Depth * GetBytesPerPixel(ImageFormat)));
     }
 
     /// <summary>

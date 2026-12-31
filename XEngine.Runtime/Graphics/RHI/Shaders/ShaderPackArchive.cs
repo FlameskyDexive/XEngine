@@ -13,9 +13,9 @@ using XEngine.Runtime.AssetStreaming;
 namespace XEngine.Runtime.RHI.Shaders;
 
 /// <summary>
-/// Compact grouped-solid Brotli archive (<c>XSPK</c>) for offline Player shader packages.
+/// Compact grouped-solid shader archive (<c>XSPK</c>) for offline Player shader packages.
 /// Variants of the same shader share most of their bytecode and reflection metadata, so grouping
-/// entries by shader into bounded Brotli blocks achieves ~20-35x compression while keeping startup
+/// entries by shader into bounded blocks reduces duplicated data while keeping startup
 /// indexing (&lt;1 ms, reading only block 0 for <c>catalog.xshadercatalog</c>) and on-demand shader
 /// decompression fast and memory-bounded.
 /// </summary>
@@ -23,7 +23,9 @@ public static class ShaderPackArchive
 {
     public const string DefaultFileName = "shaders.xshaderpack";
     internal const uint Magic = 0x4B505358; // "XSPK" little-endian
-    internal const ushort FormatVersion = 1;
+    internal const ushort FormatVersion = 1; // Original Brotli blocks.
+    internal const ushort ZLibVersion = 2; // Same index with zlib blocks, supported on browser-wasm.
+    private const int WebBlockBytes = 256 * 1024;
     private const int DefaultMaxUncompressedBlockBytes = 2 * 1024 * 1024;
     private const int DefaultMergeSmallGroupThresholdBytes = 128 * 1024;
     private const int DefaultBrotliQuality = 8;
@@ -31,7 +33,7 @@ public static class ShaderPackArchive
 
     /// <summary>
     /// Opens a read-only <see cref="IAssetStreamProvider"/> over a shader pack stream.
-    /// Automatically detects <c>XSPK</c> grouped-Brotli archives and falls back to legacy
+    /// Automatically detects <c>XSPK</c> Brotli and zlib archives and falls back to legacy
     /// ZIP-formatted <c>.xshaderpack</c> archives. Takes ownership of <paramref name="packageStream"/>.
     /// </summary>
     public static IAssetStreamProvider OpenProvider(Stream packageStream, string description)
@@ -62,6 +64,14 @@ public static class ShaderPackArchive
     /// <c>catalog.xshadercatalog</c> and <c>*.xshader</c> files. Returns the total bytes written.
     /// </summary>
     public static long WriteFromDirectory(string sourceDirectory, string destinationFilePath)
+        => WriteFromDirectory(sourceDirectory, destinationFilePath, useZLib: false);
+
+    /// <summary>Group related shader variants into independently readable zlib
+    /// blocks for hosts without a native Brotli decoder.</summary>
+    public static long WriteZLibFromDirectory(string sourceDirectory, string destinationFilePath)
+        => WriteFromDirectory(sourceDirectory, destinationFilePath, useZLib: true);
+
+    private static long WriteFromDirectory(string sourceDirectory, string destinationFilePath, bool useZLib)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationFilePath);
@@ -76,7 +86,7 @@ public static class ShaderPackArchive
             throw new InvalidDataException($"Shader package directory is empty: {source}");
 
         // Map artifact filenames to their logical shader group via catalog.xshadercatalog so
-        // variants of the same shader sit adjacent inside the same Brotli block.
+        // variants of the same shader sit adjacent inside the same compression block.
         var groupByFile = new Dictionary<string, (string ShaderGroup, string SortKey)>(StringComparer.Ordinal);
         string? catalogFile = null;
         var entries = new List<(string FileName, string FullPath, string ShaderGroup, string SortKey)>(files.Length);
@@ -157,7 +167,7 @@ public static class ShaderPackArchive
             long writtenBytes;
             using (var output = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                WriteEntries(output, rawEntries);
+                WriteEntries(output, rawEntries, useZLib);
                 output.Flush();
                 writtenBytes = output.Length;
             }
@@ -177,7 +187,7 @@ public static class ShaderPackArchive
         }
     }
 
-    internal static void WriteEntries(Stream destination, IReadOnlyList<PackInputEntry> inputEntries)
+    internal static void WriteEntries(Stream destination, IReadOnlyList<PackInputEntry> inputEntries, bool useZLib = false)
     {
         ArgumentNullException.ThrowIfNull(destination);
         ArgumentNullException.ThrowIfNull(inputEntries);
@@ -185,7 +195,9 @@ public static class ShaderPackArchive
             throw new InvalidDataException("Shader pack cannot be empty.");
 
         // Partition entries into solid blocks: block 0 holds catalog alone for <1 ms startup;
-        // subsequent blocks group by shader up to DefaultMaxUncompressedBlockBytes.
+        // Use smaller web blocks to limit transient memory and main-thread work.
+        // Keep a single oversized shader intact even if it exceeds this target.
+        int blockBytes = useZLib ? WebBlockBytes : DefaultMaxUncompressedBlockBytes;
         var blocks = new List<BlockBuild>();
         BlockBuild? current = null;
         string? currentGroup = null;
@@ -199,7 +211,7 @@ public static class ShaderPackArchive
             bool startNewBlock = current == null
                 || isCatalog
                 || current.IsCatalogBlock
-                || (current.UncompressedBytes > 0 && current.UncompressedBytes + item.Bytes.Length > DefaultMaxUncompressedBlockBytes)
+                || (current.UncompressedBytes > 0 && current.UncompressedBytes + item.Bytes.Length > blockBytes)
                 || (currentGroup != null
                     && !string.Equals(currentGroup, item.Group, StringComparison.Ordinal)
                     && current.UncompressedBytes >= DefaultMergeSmallGroupThresholdBytes);
@@ -216,7 +228,7 @@ public static class ShaderPackArchive
             current.UncompressedBytes += item.Bytes.Length;
         }
 
-        // Compress each block with Brotli.
+        // Record one codec per archive. Each block is independently readable.
         var compressedBlocks = new byte[blocks.Count][];
         var entryRecords = new List<EntryRecord>(inputEntries.Count);
 
@@ -234,7 +246,8 @@ public static class ShaderPackArchive
                     entryRecords.Add(new EntryRecord(path, blockIndex, offset, bytes.Length));
                 }
 
-                compressedBlocks[blockIndex] = CompressBrotli(rawBuffer.AsSpan(0, block.UncompressedBytes));
+                var input = rawBuffer.AsSpan(0, block.UncompressedBytes);
+                compressedBlocks[blockIndex] = useZLib ? CompressZLib(input) : CompressBrotli(input);
             }
             finally
             {
@@ -261,7 +274,7 @@ public static class ShaderPackArchive
 
         using var writer = new BinaryWriter(destination, Encoding.UTF8, leaveOpen: true);
         writer.Write(Magic);
-        writer.Write(FormatVersion);
+        writer.Write(useZLib ? ZLibVersion : FormatVersion);
         writer.Write((ushort)0); // flags
         writer.Write(blocks.Count);
         writer.Write(entryRecords.Count);
@@ -288,6 +301,14 @@ public static class ShaderPackArchive
 
         for (int i = 0; i < blocks.Count; i++)
             writer.Write(compressedBlocks[i]);
+    }
+
+    private static byte[] CompressZLib(ReadOnlySpan<byte> input)
+    {
+        using var result = new MemoryStream();
+        using (var codec = new ZLibStream(result, CompressionLevel.SmallestSize, leaveOpen: true))
+            codec.Write(input);
+        return result.ToArray();
     }
 
     private static byte[] CompressBrotli(ReadOnlySpan<byte> input)
@@ -367,7 +388,7 @@ public static class ShaderPackArchive
 }
 
 /// <summary>
-/// Read-only <see cref="IAssetStreamProvider"/> backed by an <c>XSPK</c> grouped-Brotli shader pack.
+/// Read-only <see cref="IAssetStreamProvider"/> backed by an <c>XSPK</c> shader pack.
 /// Decompresses blocks lazily on demand and caches the most recently accessed block so sequential
 /// lookups within the same shader family avoid redundant decompression.
 /// </summary>
@@ -380,6 +401,7 @@ public sealed class ShaderPackStreamProvider : IAssetStreamProvider
     private readonly object _gate = new();
     private readonly Stream _stream;
     private readonly long _baseOffset;
+    private readonly bool _useZLib;
     private readonly BlockDescriptor[] _blocks;
     private readonly Dictionary<string, EntryDescriptor> _entries;
     private readonly string[] _paths;
@@ -405,9 +427,12 @@ public sealed class ShaderPackStreamProvider : IAssetStreamProvider
             if (magic != ShaderPackArchive.Magic)
                 throw new InvalidDataException("Shader pack magic header does not match XSPK.");
             ushort version = reader.ReadUInt16();
-            if (version != ShaderPackArchive.FormatVersion)
+            _useZLib = version == ShaderPackArchive.ZLibVersion;
+            if (!_useZLib && version != ShaderPackArchive.FormatVersion)
                 throw new InvalidDataException($"Unsupported shader pack version {version}.");
-            _ = reader.ReadUInt16(); // flags
+            ushort flags = reader.ReadUInt16();
+            if (_useZLib && flags != 0)
+                throw new InvalidDataException($"Unsupported shader pack flags {flags}.");
 
             int blockCount = reader.ReadInt32();
             int entryCount = reader.ReadInt32();
@@ -554,7 +579,15 @@ public sealed class ShaderPackStreamProvider : IAssetStreamProvider
             }
 
             byte[] output = new byte[block.UncompressedSize];
-            if (!BrotliDecoder.TryDecompress(
+            if (_useZLib)
+            {
+                using var data = new MemoryStream(compressed, 0, block.CompressedSize, writable: false);
+                using var decoder = new ZLibStream(data, CompressionMode.Decompress);
+                decoder.ReadExactly(output);
+                if (decoder.ReadByte() != -1)
+                    throw new InvalidDataException($"Shader pack block {blockIndex} exceeds its declared length.");
+            }
+            else if (!BrotliDecoder.TryDecompress(
                     compressed.AsSpan(0, block.CompressedSize),
                     output.AsSpan(),
                     out int bytesWritten) ||

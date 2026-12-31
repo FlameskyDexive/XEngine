@@ -53,9 +53,9 @@ internal static class MiniGamePalTemplates
               if (typeof {{api}}.getGPU === 'function') {
                 try {
                   const gpu = {{api}}.getGPU();
-                  globalThis.navigator = globalThis.navigator || {};
-                  if (gpu) {
-                    globalThis.navigator.gpu = gpu;
+                  if (!globalThis.navigator) globalThis.navigator = {};
+                  if (gpu && typeof gpu.requestAdapter === 'function') {
+                    if (globalThis.navigator.gpu !== gpu) globalThis.navigator.gpu = gpu;
                     globalThis.__xengineHasWebGpu = true;
                     return true;
                   }
@@ -271,6 +271,11 @@ internal static class MiniGamePalTemplates
             }
 
             function readFileSync(rel, encoding) {
+              if (!encoding && rel.startsWith('dotnet') && rel.endsWith('.wasm.br')) {
+                if (typeof fs.readCompressedFileSync !== 'function')
+                  throw new Error('Compressed Webcil subpackages require FileSystemManager.readCompressedFileSync');
+                return fs.readCompressedFileSync({ filePath: rel, compressionAlgorithm: 'br' });
+              }
               return encoding ? fs.readFileSync(rel, encoding) : fs.readFileSync(rel);
             }
 

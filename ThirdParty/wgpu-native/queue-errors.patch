@@ -1,0 +1,72 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index ba92673..d54d18a 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -376,3 +376,11 @@ impl Drop for WGPUTextureImpl {
+                     Ok(_) => (),
+-                    Err(cause) => handle_error_fatal(cause, "wgpuTextureRelease"),
++                    Err(cause) => {
++                        // discard checks the device before taking the acquired image.
++                        // A lost device still owns the image's swapchain semaphore.
++                        // Detach the raw texture before the surface is unconfigured.
++                        if matches!(&cause, wgc::present::SurfaceError::Device(_)) {
++                            self.context.texture_destroy(self.id);
++                        }
++                        handle_surface_error(&self.error_sink, cause, "wgpuTextureRelease");
++                    }
+                 }
+@@ -3089,3 +3097,12 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
+     if let Err(cause) = context.queue_submit(queue_id, &command_buffers) {
+-        handle_error_fatal(cause.1, "wgpuQueueSubmit");
++        // Route submission errors through the queue's registered WebGPU
++        // callbacks. Unwrap the transparent device variant so handle_error
++        // can classify DeviceError::Lost and OutOfMemory by their type.
++        let error_sink = &queue.as_ref().expect("invalid queue").error_sink;
++        match cause.1 {
++            wgc::device::queue::QueueSubmitError::Queue(err) => {
++                handle_error(error_sink, err, None, "wgpuQueueSubmit");
++            }
++            err => handle_error(error_sink, err, None, "wgpuQueueSubmit"),
++        }
+     }
+@@ -4034,2 +4051,11 @@ pub unsafe extern "C" fn wgpuShaderModuleRelease(shader_module: native::WGPUShad
+
++// A presentable texture can outlive a lost device. Report the failure
++// without aborting in Drop or unwinding through the host ABI.
++fn handle_surface_error(sink: &ErrorSink, cause: wgc::present::SurfaceError, op: &'static str) {
++    match cause {
++        wgc::present::SurfaceError::Device(err) => handle_error(sink, err, None, op),
++        err => handle_error(sink, err, None, op),
++    }
++}
++
+ #[no_mangle]
+@@ -4053,3 +4079,6 @@ pub unsafe extern "C" fn wgpuSurfaceConfigure(
+     match context.surface_configure(surface.id, device.id, &surface_config) {
+-        Some(cause) => handle_error_fatal(cause, "wgpuSurfaceConfigure"),
++        Some(wgc::present::ConfigureSurfaceError::Device(err)) => {
++            handle_error(&device.error_sink, err, None, "wgpuSurfaceConfigure");
++        }
++        Some(cause) => handle_error(&device.error_sink, cause, None, "wgpuSurfaceConfigure"),
+         None => {
+@@ -4210,3 +4239,9 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
+         }
+-        Err(cause) => handle_error_fatal(cause, "wgpuSurfaceGetCurrentTexture"),
++        Err(cause) => {
++            let sink = surface_data.error_sink.clone();
++            drop(surface_data_guard);
++            surface_texture.texture = std::ptr::null_mut();
++            surface_texture.status = native::WGPUSurfaceGetCurrentTextureStatus_Error;
++            handle_surface_error(&sink, cause, "wgpuSurfaceGetCurrentTexture");
++        }
+     };
+@@ -4222,3 +4257,8 @@ pub unsafe extern "C" fn wgpuSurfacePresent(surface: native::WGPUSurface) -> nat
+         Err(cause) => {
+-            log::warn!("Presentation error: {}", cause);
++            let sink = surface.data.lock().as_ref().map(|d| d.error_sink.clone());
++            if let Some(sink) = sink {
++                handle_surface_error(&sink, cause, "wgpuSurfacePresent");
++            } else {
++                log::warn!("Presentation error: {}", cause);
++            }
+             return native::WGPUStatus_Error;

@@ -19,14 +19,15 @@ internal static class AndroidRuntimePayloadBuilder
         string outputDirectory,
         string runtimeIdentifier,
         AndroidToolchainSnapshot toolchain,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool enableWebGpu = false)
         => await BuildAsync(
             searchRoot,
             outputDirectory,
             runtimeIdentifier,
             toolchain,
             editorDirectory: Path.GetDirectoryName(typeof(AndroidRuntimePayloadBuilder).Assembly.Location),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, enableWebGpu).ConfigureAwait(false);
 
     internal static async Task<string> BuildAsync(
         string searchRoot,
@@ -34,10 +35,12 @@ internal static class AndroidRuntimePayloadBuilder
         string runtimeIdentifier,
         AndroidToolchainSnapshot toolchain,
         string? editorDirectory,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool enableWebGpu = false)
     {
         Directory.CreateDirectory(outputDirectory);
-        string? prebuiltDirectory = ResolvePrebuiltPayloadDirectory(editorDirectory, runtimeIdentifier);
+        // The stock Android payload excludes WebGPU. Never silently substitute it.
+        string? prebuiltDirectory = enableWebGpu ? null : ResolvePrebuiltPayloadDirectory(editorDirectory, runtimeIdentifier);
         if (prebuiltDirectory != null)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -55,6 +58,10 @@ internal static class AndroidRuntimePayloadBuilder
             "-c", "Release",
             "-r", runtimeIdentifier,
             "-p:IsAndroidTarget=true",
+            // The player uses the same pure IL payload for all APK ABIs. The SDK
+            // otherwise stamps it with the CPU of the first resolved RID.
+            "-p:PlatformTarget=AnyCPU",
+            "-p:XEngineIncludeWebGPU=" + (enableWebGpu ? "true" : "false"),
             "-p:AndroidIntermediateRoot=" + Path.Combine(outputDirectory, ".obj") + Path.DirectorySeparatorChar,
             "-p:CopyLocalLockFileAssemblies=true",
             "-o", outputDirectory,

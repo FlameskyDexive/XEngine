@@ -37,6 +37,8 @@ public class DesktopBuildProfile : PlatformBuildProfile
         DesktopGraphicsBackends.Vulkan,
         DesktopGraphicsBackends.Direct3D12,
         DesktopGraphicsBackends.Direct3D11,
+        DesktopGraphicsBackends.WebGPU,
+        DesktopGraphicsBackends.WebGPU | DesktopGraphicsBackends.Vulkan,
         DesktopGraphicsBackends.Vulkan | DesktopGraphicsBackends.Direct3D11,
         DesktopGraphicsBackends.Direct3D12 | DesktopGraphicsBackends.Direct3D11,
     ];
@@ -57,6 +59,8 @@ public class DesktopBuildProfile : PlatformBuildProfile
         DesktopGraphicsBackends.Auto => XEngine.Rosetta.Loc.Get("pref.auto"),
         DesktopGraphicsBackends.Direct3D12 => "Direct3D 12",
         DesktopGraphicsBackends.Direct3D11 => "Direct3D 11",
+        DesktopGraphicsBackends.WebGPU => "WebGPU (wgpu-native)",
+        DesktopGraphicsBackends.WebGPU | DesktopGraphicsBackends.Vulkan => "WebGPU + Vulkan (Compat)",
         DesktopGraphicsBackends.Vulkan | DesktopGraphicsBackends.Direct3D11 => "Vulkan + Direct3D 11 (Compat)",
         DesktopGraphicsBackends.Direct3D12 | DesktopGraphicsBackends.Direct3D11 => "Direct3D 12 + Direct3D 11 (Compat)",
         DesktopGraphicsBackends.Vulkan => "Vulkan",

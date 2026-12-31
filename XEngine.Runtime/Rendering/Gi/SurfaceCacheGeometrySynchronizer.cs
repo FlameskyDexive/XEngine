@@ -6,13 +6,33 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.Rendering.VirtualGeometry;
 using XEngine.Vector;
 
 namespace XEngine.Runtime.Rendering;
 
-/// <summary>Feeds current MeshRenderable / SkinnedMeshRenderable geometry into a scene-owned ray scene.</summary>
+/// <summary>Feeds rigid, skinned and virtualized geometry into a scene-owned ray scene.</summary>
 public static class SurfaceCacheGeometrySynchronizer
 {
+    private sealed record RigidProxy(uint Version, uint[] Indices);
+    private static readonly ConditionalWeakTable<Mesh, RigidProxy> s_rigidProxies = new();
+
+    /// <summary>
+    /// Supply a lower-cost triangle list for the diffuse ray scene on a runtime rigid mesh,
+    /// before its first submission. Indices refer to the visual mesh's vertices. The source
+    /// may be reused immediately. An empty proxy omits a decorative mesh from the ray scene.
+    /// Changing the source mesh invalidates this override. Does not change rasterization.
+    /// </summary>
+    public static void SetRigidProxy(Mesh mesh, ReadOnlySpan<uint> indices)
+    {
+        ArgumentNullException.ThrowIfNull(mesh);
+        if (indices.Length % 3 != 0) throw new ArgumentException("Expected a triangle list.", nameof(indices));
+        int size = mesh.VerticesForEngine.Length;
+        foreach (uint index in indices)
+            if (index >= size) throw new ArgumentOutOfRangeException(nameof(indices));
+        s_rigidProxies.AddOrUpdate(mesh, new RigidProxy(mesh.Version, indices.ToArray()));
+    }
+
     private readonly struct CachedMaterialProps
     {
         public readonly ulong StateHash;
@@ -38,6 +58,7 @@ public static class SurfaceCacheGeometrySynchronizer
     {
         public GameObject Owner;
         public MeshRenderer? MeshRenderer;
+        public VirtualGeometryRenderer? VirtualRenderer;
         public Material Material;
         public ulong TransformVersion;
         public ulong MaterialHash;
@@ -70,9 +91,31 @@ public static class SurfaceCacheGeometrySynchronizer
         public ulong LastSyncedGiLodFingerprint;
         public bool HasUntrackedSkinned;
         public bool HasSyncedOnce;
+        public bool UpdatesDeferred;
     }
 
     private static readonly ConditionalWeakTable<Scene, SyncSceneState> s_sceneState = new();
+
+    /// <summary>
+    /// Temporarily reuse this scene's last nonempty ray geometry across cameras while streaming
+    /// a batch of meshes. Lighting still updates and an empty scene can still collect its first
+    /// geometry. Call on the scene thread. Pair true with false when the batch ends or is cancelled.
+    /// Resuming forces the next automatic collection even if only mesh references changed.
+    /// Explicit calls to <see cref="Sync"/> still take effect immediately.
+    /// </summary>
+    public static void DeferUpdates(Scene scene, bool defer)
+    {
+        if (scene == null) return;
+        if (defer)
+        {
+            s_sceneState.GetOrCreateValue(scene).UpdatesDeferred = true;
+        }
+        else if (s_sceneState.TryGetValue(scene, out var state) && state.UpdatesDeferred)
+        {
+            state.UpdatesDeferred = false;
+            state.HasSyncedOnce = false;
+        }
+    }
 
     /// <summary>Telemetry for last sync: number of alpha-cutout and LOD-managed renderers synced.</summary>
     public static int LastSyncedCutoutRenderers { get; private set; }
@@ -94,6 +137,9 @@ public static class SurfaceCacheGeometrySynchronizer
 
         SurfaceCacheRayScene rayScene = scene.GetOrCreateSurfaceCacheRayScene();
         SyncSceneState state = s_sceneState.GetOrCreateValue(scene);
+        if (state.UpdatesDeferred && state.HasSyncedOnce && rayScene.InstanceCount > 0)
+            return rayScene.InstanceCount;
+
         ulong giLodFingerprint = LodGroupRegistry.ComputeGiLodFingerprint(scene);
         long renderStateVersion = scene.RenderStateVersion;
         long materialMutationVersion = Material.SurfaceCacheMaterialMutationVersion;
@@ -156,6 +202,9 @@ public static class SurfaceCacheGeometrySynchronizer
             MeshRenderer? mr = entry.MeshRenderer;
             if (mr != null && (mr.IsDisposed || mr.Enabled != entry.WasComponentEnabled))
                 return true;
+            VirtualGeometryRenderer? vg = entry.VirtualRenderer;
+            if (vg != null && (vg.IsDisposed || vg.Enabled != entry.WasComponentEnabled))
+                return true;
             if (entry.Material.IsDisposed || entry.Material.GetStateHash() != entry.MaterialHash)
                 return true;
         }
@@ -214,9 +263,27 @@ public static class SurfaceCacheGeometrySynchronizer
                 GameObject? owner = renderable.GetOwner();
                 if (owner == null || !owner.EnabledInHierarchy)
                     continue;
+                if (renderable is VirtualGeometryBatch.BatchDraw batch)
+                {
+                    // This is an immutable set in world space. The draw list may change every
+                    // frame while the view-independent GI instances stay resident.
+                    if (batch.GetSubMeshIndex() == 0) synced += batch.Batch.SyncRays(rayScene);
+                    continue;
+                }
                 bool skinned = renderable is SkinnedMeshRenderable skinnedRenderable
                     && skinnedRenderable.SkinMatrices is { Length: > 0 };
-                renderable.GetRenderingData(default, out _, out Mesh mesh, out Float4x4 model, out InstanceData[]? instances);
+                Mesh mesh;
+                Float4x4 model;
+                InstanceData[]? instances;
+                VirtualGeometryRenderable? vg = renderable as VirtualGeometryRenderable;
+                if (vg != null)
+                {
+                    mesh = vg.RayProxy!;
+                    model = vg.World;
+                    instances = null;
+                }
+                else
+                    renderable.GetRenderingData(default, out _, out mesh, out model, out instances);
                 if ((instances != null && !skinned) || mesh == null || mesh.VerticesForEngine.Length == 0
                     || mesh.IndicesForEngine.Length < 3)
                     continue;
@@ -231,6 +298,12 @@ public static class SurfaceCacheGeometrySynchronizer
                 int submesh = renderable.GetSubMeshIndex();
                 int instanceId = unchecked(owner.InstanceID * 31 + submesh + 1);
                 uint[] indices = mesh.IndicesForEngine;
+                if (!skinned && vg == null && s_rigidProxies.TryGetValue(mesh, out RigidProxy? proxy)
+                    && proxy.Version == mesh.Version)
+                {
+                    indices = proxy.Indices;
+                    if (indices.Length == 0) continue;
+                }
 
                 if (skinned)
                 {
@@ -273,16 +346,17 @@ public static class SurfaceCacheGeometrySynchronizer
                     if (recordTracked)
                     {
                         material._isTrackedBySurfaceCache = true;
-                        MeshRenderer? mr = owner.GetComponent<MeshRenderer>();
+                        MeshRenderer? mr = vg != null ? null : owner.GetComponent<MeshRenderer>();
                         state.Tracked.Add(new TrackedStaticRenderer
                         {
                             Owner = owner,
                             MeshRenderer = mr,
+                            VirtualRenderer = vg?.Owner,
                             Material = material,
                             TransformVersion = owner.Transform.WorldVersion,
                             MaterialHash = matProps.StateHash,
                             WasEnabled = owner.EnabledInHierarchy,
-                            WasComponentEnabled = mr != null && mr.Enabled,
+                            WasComponentEnabled = vg != null ? vg.Owner.Enabled : mr != null && mr.Enabled,
                         });
                     }
                 }

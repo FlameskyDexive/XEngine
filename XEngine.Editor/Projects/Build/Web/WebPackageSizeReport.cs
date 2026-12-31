@@ -25,7 +25,21 @@ internal sealed record MiniGameTargetSizeBudget(
     internal long TotalBytes => MainBytes + SubpackageBytes;
     internal bool MainWithinBudget => MainBytes <= MainLimitBytes;
     internal bool TotalWithinBudget => TotalBytes <= TotalLimitBytes;
-    internal bool WithinBudget => MainWithinBudget && TotalWithinBudget;
+    internal long? SingleSubpackageLimitBytes { get; init; }
+    internal IReadOnlyDictionary<string, long>? Subpackages { get; init; }
+
+    internal bool SubpackagesWithinBudget
+    {
+        get
+        {
+            if (SingleSubpackageLimitBytes is not long limit || Subpackages == null) return true;
+            foreach (long size in Subpackages.Values)
+                if (size > limit) return false;
+            return true;
+        }
+    }
+
+    internal bool WithinBudget => MainWithinBudget && TotalWithinBudget && SubpackagesWithinBudget;
 }
 
 internal sealed class WebPackageSizeSnapshot
@@ -144,6 +158,10 @@ internal sealed class WebPackageSizeSnapshot
         for (int i = 0; i < TargetBudgets.Count; i++)
         {
             MiniGameTargetSizeBudget target = TargetBudgets[i];
+            if (target.SingleSubpackageLimitBytes is long limit && target.Subpackages != null)
+                foreach (var pack in target.Subpackages)
+                    if (pack.Value > limit)
+                        failures.Add($"{target.PlatformId}/{pack.Key} {pack.Value} > {limit}");
             if (target.PlatformId is "wechat" or "douyin")
                 continue;
             if (!target.MainWithinBudget)
@@ -171,6 +189,9 @@ internal static class WebPackageSizeReport
     internal const int SchemaVersion = 2;
     internal const string FileName = "web-package-size.json";
     internal const long WeChatMainPackageLimitBytes = 4L * 1024 * 1024;
+    // The packer's smaller fill target leaves room for bootstraps and maps.
+    // Enforce the final byte limit after writing all of those files.
+    internal const long WeChatSubpackageLimitBytes = 4L * 1024 * 1024;
     internal const long WeChatTotalPackageLimitBytes = 20L * 1024 * 1024;
     internal const long WeChatTotalWithVirtualPayBytes = 30L * 1024 * 1024;
     internal const long DouyinMainPackageLimitBytes = 4L * 1024 * 1024;
@@ -241,13 +262,20 @@ internal static class WebPackageSizeReport
                 tMain.UniqueBytes + tMain.BrotliBytes,
                 tSub.UniqueBytes + tSub.BrotliBytes,
                 desc.MainPackageLimitBytes,
-                desc.TotalPackageLimitBytes);
+                desc.TotalPackageLimitBytes)
+            {
+                SingleSubpackageLimitBytes = desc.Id == "wechat" ? WeChatSubpackageLimitBytes : null,
+                Subpackages = tSub.Subpackages
+            };
             targetBudgets.Add(budget);
             targetJsonMap[desc.Id] = new
             {
                 displayName = budget.DisplayName,
                 mainBytes = budget.MainBytes,
                 subpackageBytes = budget.SubpackageBytes,
+                subpackages = budget.Subpackages,
+                singleSubpackageLimitBytes = budget.SingleSubpackageLimitBytes,
+                subpackagesWithinBudget = budget.SubpackagesWithinBudget,
                 totalBytes = budget.TotalBytes,
                 mainLimitBytes = budget.MainLimitBytes,
                 totalLimitBytes = budget.TotalLimitBytes,
@@ -341,7 +369,7 @@ internal static class WebPackageSizeReport
             if (IsMiniGameSubpackageRelative(relative))
                 continue;
 
-            AddFile(file, exportRoot, bucket, ref result, largest);
+            AddFile(file, exportRoot, bucket, ref result, largest, packaged: true);
         }
 
         return result;
@@ -387,7 +415,12 @@ internal static class WebPackageSizeReport
             string relative = Path.GetRelativePath(miniGameDirectory, file).Replace('\\', '/');
             if (!IsMiniGameSubpackageRelative(relative))
                 continue;
-            AddFile(file, exportRoot, bucket, ref result, largest);
+            int slash = relative.IndexOf('/');
+            string root = slash < 0 ? relative : relative[..(slash + 1)];
+            long bytes = AddFile(file, exportRoot, bucket, ref result, largest, packaged: true);
+            result.Subpackages ??= new SortedDictionary<string, long>(StringComparer.Ordinal);
+            result.Subpackages.TryGetValue(root, out long previous);
+            result.Subpackages[root] = previous + bytes;
         }
 
         return result;
@@ -417,32 +450,35 @@ internal static class WebPackageSizeReport
         return result;
     }
 
-    private static void AddFile(
+    private static long AddFile(
         string file,
         string exportRoot,
         string bucket,
         ref Bucket result,
-        List<FileEntry> largest)
+        List<FileEntry> largest,
+        bool packaged = false)
     {
         string name = Path.GetFileName(file);
-        if (name is ".keep" or ".gitkeep")
-            return;
+        if (!packaged && name is (".keep" or ".gitkeep"))
+            return 0;
 
         long length = new FileInfo(file).Length;
         string relative = Path.GetRelativePath(exportRoot, file).Replace('\\', '/');
         if (name.EndsWith(".br", StringComparison.OrdinalIgnoreCase))
             result.BrotliBytes += length;
-        else if (!name.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
+        else if (packaged || !name.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
             result.UniqueBytes += length;
 
         result.Magick |= name.Contains("Magick", StringComparison.OrdinalIgnoreCase);
         result.Vulkan |= name.Contains("Vulkan", StringComparison.OrdinalIgnoreCase);
         result.Slang |= name.Contains("Slang", StringComparison.OrdinalIgnoreCase);
         largest.Add(new FileEntry(relative, bucket, length));
+        return length;
     }
 
     private struct Bucket
     {
+        internal SortedDictionary<string, long>? Subpackages;
         internal long UniqueBytes;
         internal long BrotliBytes;
         internal bool Magick;

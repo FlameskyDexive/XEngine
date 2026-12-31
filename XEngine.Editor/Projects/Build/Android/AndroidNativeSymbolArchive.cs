@@ -99,7 +99,7 @@ internal static class AndroidNativeSymbolArchive
                 "bin",
                 configuration,
                 "net11.0-android",
-                layout.RuntimeIdentifiers[0]);
+                layout.OutputRid);
             if (Directory.Exists(managedDirectory))
             {
                 string[] pdbs = Directory.GetFiles(managedDirectory, "*.pdb", SearchOption.AllDirectories);
@@ -360,7 +360,7 @@ internal static class AndroidNativeSymbolArchive
             "obj",
             configuration,
             "net11.0-android",
-            layout.RuntimeIdentifiers[0],
+            layout.OutputRid,
             "app_shared_libraries",
             entry.Abi,
             debugFileName);

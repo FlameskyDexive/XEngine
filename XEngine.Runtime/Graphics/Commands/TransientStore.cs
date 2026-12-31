@@ -56,14 +56,20 @@ internal sealed class TransientStore
     /// executor can use to read it back.</summary>
     public Ref Park(ReadOnlySpan<byte> data)
     {
-        if (data.Length == 0)
-            return new Ref((ushort)_activePage, (uint)_activeWritePos, 0);
+        data.CopyTo(Reserve(data.Length, out var reference));
+        return reference;
+    }
 
-        EnsureRoom(data.Length);
+    /// <summary>Writable command payload. The producer must fill the complete
+    /// span before submission and must never retain it across a reset.</summary>
+    internal Span<byte> Reserve(int bytes, out Ref reference)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(bytes);
+        EnsureRoom(bytes);
         int offset = _activeWritePos;
-        data.CopyTo(_pages[_activePage].AsSpan(offset, data.Length));
-        _activeWritePos += data.Length;
-        return new Ref((ushort)_activePage, (uint)offset, (uint)data.Length);
+        _activeWritePos += bytes;
+        reference = new Ref((ushort)_activePage, (uint)offset, (uint)bytes);
+        return _pages[_activePage].AsSpan(offset, bytes);
     }
 
     public Ref Park<T>(ReadOnlySpan<T> data) where T : unmanaged
@@ -117,7 +123,7 @@ internal sealed class TransientStore
 
     private void EnsureRoom(int bytes)
     {
-        if (_activeWritePos + bytes <= _activePageSize)
+        if (bytes <= _activePageSize - _activeWritePos)
             return;
 
         // The payload is usually the only write in a texture command. Adding

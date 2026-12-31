@@ -90,6 +90,10 @@ public sealed class AndroidPlatformHost : IDisposable
         {
             if (Graphics.BackendDevice is VulkanGraphicsDevice { IsInitialized: true } vulkan)
                 vulkan.AttachSurface(surface);
+#if XENGINE_BACKEND_WEBGPU
+            else if (Graphics.BackendDevice is { Backend: RHI.GraphicsBackend.WebGPU, IsInitialized: true } gpu)
+                gpu.Initialize(surface);
+#endif
             else
                 Graphics.Initialize(debug: false);
 
@@ -168,6 +172,10 @@ public sealed class AndroidPlatformHost : IDisposable
 
         if (Graphics.BackendDevice is VulkanGraphicsDevice vulkan)
             vulkan.DetachSurface();
+#if XENGINE_BACKEND_WEBGPU
+        else if (Graphics.BackendDevice is { Backend: RHI.GraphicsBackend.WebGPU } gpu)
+            gpu.Initialize(null);
+#endif
         Window.NotifySurfaceDestroyed();
         _surface = null;
         _lastFrameTimeNanos = 0;

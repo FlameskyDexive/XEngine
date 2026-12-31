@@ -7,6 +7,7 @@ using System.IO;
 using StbImageSharp;
 
 using XEngine.Echo;
+using XEngine.Runtime.Rendering;
 
 namespace XEngine.Runtime.Resources;
 
@@ -31,6 +32,13 @@ public sealed class Texture2D : Texture, ISerializable
     private uint _width;
     private uint _height;
     internal volatile TextureUpload? PendingUpload;
+    internal WorldTexturePages? WorldPages { get; private set; }
+
+    /// <summary>Full authored resolution of streamed world maps. Width and Height describe
+    /// the permanently available image, including when no camera has requested detail.</summary>
+    public uint SourceWidth => WorldPages?.SourceWidth ?? Width;
+    public uint SourceHeight => WorldPages?.SourceHeight ?? Height;
+    public int DetailPageCount => WorldPages?.Archive.Count ?? 0;
     internal bool UploadComplete => PendingUpload == null;
     internal void CompleteUpload() => PendingUpload?.Complete();
 
@@ -112,6 +120,18 @@ public sealed class Texture2D : Texture, ISerializable
             Graphics.SetTextureFilters(Handle, IsMipmapped ? DefaultMipmapMinFilter : DefaultMinFilter, DefaultMagFilter);
         MinFilter = IsMipmapped ? DefaultMipmapMinFilter : DefaultMinFilter;
         MagFilter = DefaultMagFilter;
+    }
+
+    // Streaming code supplies every mip in block rows. Reserve the whole
+    // chain before the first upload, keeping it private until completion.
+    internal Texture2D(uint width, uint height, TextureImageFormat format, uint levels)
+        : base(TextureType.Texture2D, format)
+    {
+        if (!Texture.IsCompressedFormat(format) || levels == 0)
+            throw new ArgumentException("A precomputed texture chain requires compressed mip levels.");
+        Handle.MipLevelsHint = levels;
+        IsMipmapped = levels > 1;
+        RecreateImage(width, height);
     }
 
     /// <summary>True when this texture supports unordered-access writes (<c>RWTexture2D</c>) in compute/ray-tracing shaders.</summary>
@@ -325,6 +345,7 @@ public sealed class Texture2D : Texture, ISerializable
 
     public void Serialize(ref EchoObject compoundTag, SerializationContext ctx)
     {
+        if (WorldPages != null) compoundTag.Add("TexturePages", new(WorldPages.Directory));
         compoundTag.Add("Width", new(Width));
         compoundTag.Add("Height", new(Height));
         compoundTag.Add("IsMipMapped", new(IsMipmapped));
@@ -378,6 +399,9 @@ public sealed class Texture2D : Texture, ISerializable
         object[] values = new object[] { Width, Height, false, imageFormat };
         typeof(Texture2D).GetConstructor(param).Invoke(this, values);
         Srgb = srgb;
+        WorldPages = value.TryGet("TexturePages", out var directory)
+            ? new WorldTexturePages(directory.ByteArrayValue, this)
+            : null;
 
         byte[] data = value["Data"].ByteArrayValue;
         Memory<byte> memory = data;
@@ -581,12 +605,18 @@ public sealed class Texture2D : Texture, ISerializable
         if (flipY)
             FlipRows(importedPixels, checked((int)width), checked((int)height));
         ApplyAlphaSourceToPixels(importedPixels.AsSpan(), alphaSource);
+        return UploadRgba(importedPixels, width, height, generateMipmaps, srgbSampling, retainSourcePixels: true);
+    }
 
+    private static Texture2D UploadRgba(byte[] importedPixels, uint width, uint height, bool generateMipmaps,
+        bool srgbSampling, bool retainSourcePixels)
+    {
         TextureImageFormat imageFormat = srgbSampling ? TextureImageFormat.Color4bSrgb : TextureImageFormat.Color4b;
         Texture2D texture = new(width, height, false, imageFormat);
         try
         {
-            texture._importedPixels = importedPixels;
+            if (retainSourcePixels)
+                texture._importedPixels = importedPixels;
             texture.SetData<byte>(importedPixels.AsMemory());
             if (generateMipmaps)
                 texture.GenerateMipmaps();
@@ -654,17 +684,49 @@ public sealed class Texture2D : Texture, ISerializable
     public static Texture2D FromStream(Stream stream, bool generateMipmaps = false, bool srgbSampling = false,
         TextureAlphaSource alphaSource = TextureAlphaSource.FromInput)
     {
+        return DecodeForUpload(stream, alphaSource).Upload(generateMipmaps, srgbSampling, retainSourcePixels: true);
+    }
+
+    /// <summary>
+    /// CPU-side RGBA data ready for upload. Decode on a worker and create the GPU
+    /// texture on the graphics thread. Release the reference after the upload.
+    /// </summary>
+    public sealed class DecodedRgba
+    {
+        private readonly byte[] _pixels;
+        internal byte[] Pixels => _pixels;
+        public uint Width { get; }
+        public uint Height { get; }
+
+        internal DecodedRgba(byte[] pixels, uint width, uint height)
+        {
+            _pixels = pixels;
+            Width = width;
+            Height = height;
+        }
+
+        /// <summary>
+        /// Creates a texture for sampling. Set <paramref name="retainSourcePixels"/>
+        /// to true for imported assets that will be serialized to a cache later.
+        /// </summary>
+        public Texture2D Upload(bool generateMipmaps = false, bool srgbSampling = false, bool retainSourcePixels = false)
+            => UploadRgba(_pixels, Width, Height, generateMipmaps, srgbSampling, retainSourcePixels);
+    }
+
+    /// <summary>
+    /// Decodes an image stream to bottom-up RGBA. This step does not touch the
+    /// graphics device or retain the stream. It can be scheduled independently.
+    /// </summary>
+    public static DecodedRgba DecodeForUpload(Stream stream, TextureAlphaSource alphaSource = TextureAlphaSource.FromInput)
+    {
         ArgumentNullException.ThrowIfNull(stream);
         ValidateAlphaSource(alphaSource);
         ImageResult image = ImageResult.FromStream(stream, ColorComponents.RedGreenBlueAlpha);
-        return FromRgbaPixels(
-            image.Data,
-            checked((uint)image.Width),
-            checked((uint)image.Height),
-            generateMipmaps,
-            srgbSampling,
-            alphaSource,
-            flipY: true);
+        if (image.Width <= 0 || image.Height <= 0 || image.Data.Length != checked(image.Width * image.Height * 4))
+            throw new InvalidDataException("Decoded image does not contain a full RGBA surface.");
+        FlipRows(image.Data, image.Width, image.Height);
+        ApplyAlphaSourceToPixels(image.Data.AsSpan(), alphaSource);
+        return new DecodedRgba(image.Data, (uint)image.Width, (uint)image.Height);
     }
 
     /// <summary>
@@ -825,7 +887,7 @@ public sealed class Texture2D : Texture, ISerializable
         throw new InvalidDataException($"Unsupported serialized Texture2D DataEncoding '{encoding}'.");
     }
 
-    private static void FlipRows(byte[] pixels, int width, int height)
+    internal static void FlipRows(byte[] pixels, int width, int height)
     {
         int stride = checked(width * 4);
         var row = new byte[stride];

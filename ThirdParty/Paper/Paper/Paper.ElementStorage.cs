@@ -122,8 +122,8 @@ public partial class Paper
         _rootElementIndex = rootHandle.Index;
 
         ref var rootData = ref rootHandle.Data;
-        rootData._elementStyle.SetDirectValue(GuiProp.Width, UnitValue.Pixels(width));
-        rootData._elementStyle.SetDirectValue(GuiProp.Height, UnitValue.Pixels(height));
+        rootData._elementStyle.SetNextValue(GuiProp.Width, UnitValue.Pixels(width));
+        rootData._elementStyle.SetNextValue(GuiProp.Height, UnitValue.Pixels(height));
     }
 
     internal void ClearElements()

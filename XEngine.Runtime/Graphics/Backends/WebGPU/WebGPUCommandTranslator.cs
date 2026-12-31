@@ -35,6 +35,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     private GraphicsFrameBuffer? _pendingRenderTarget;
     private GraphicsFrameBuffer? _pendingReadTarget;
     private ShaderVariant? _currentShader;
+    private ShaderVariant? _computeShader;
     private RasterizerState _currentRaster = new() { DepthTest = false, DepthWrite = false, CullFace = RasterizerState.PolyFace.None };
     private bool _colorLoadClear;
     private WGPUColor _colorClear;
@@ -59,9 +60,13 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     private uint _scratchWidth;
     private uint _scratchHeight;
 
-    public WebGPUCommandTranslator(WebGPUGraphicsDevice device)
+    private readonly WebGPUBindGroupCache? _groupCache;
+    internal long BindGroupReuses => _groupCache?.Reuses ?? 0;
+
+    public WebGPUCommandTranslator(WebGPUGraphicsDevice device, bool cacheGroups = false)
     {
         _device = device;
+        if (cacheGroups) _groupCache = new WebGPUBindGroupCache(WebGPUNative.wgpuBindGroupRelease);
     }
 
     public void Translate(CommandBuffer commandBuffer)
@@ -75,6 +80,8 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         _pendingRenderTarget = null;
         _pendingReadTarget = null;
         _currentShader = null;
+        _computeShader = null;
+        _computeProperties.Clear();
         _currentRaster = new RasterizerState();
         _colorLoadClear = false;
         _depthLoadClear = false;
@@ -181,8 +188,15 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     }
                     case CommandOpcode.SetTextureSamplerParametersOp:
                     {
-                        _ = ReadU16(stream, ref pos);
-                        pos += sizeof(float) + sizeof(int);
+                        var texture = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
+                        _ = ReadF32(stream, ref pos); // There is no sampler LOD bias in WebGPU.
+                        int level = ReadI32(stream, ref pos);
+                        if (texture.Handle != 0 && _device.Textures.TryGetValue(texture.Handle, out var resource) &&
+                            resource.AnisoLevel != level)
+                        {
+                            resource.AnisoLevel = level;
+                            resource.SamplerDirty = true;
+                        }
                         break;
                     }
                     case CommandOpcode.SetTextureFiltersOp:
@@ -235,10 +249,24 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     }
                     case CommandOpcode.AllocateTexture3D:
                     case CommandOpcode.UpdateTexture3D:
+                    {
+                        var tex = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
+                        int mip = ReadI32(stream, ref pos);
+                        bool allocate = op == CommandOpcode.AllocateTexture3D;
+                        int x = allocate ? 0 : ReadI32(stream, ref pos);
+                        int y = allocate ? 0 : ReadI32(stream, ref pos);
+                        int z = allocate ? 0 : ReadI32(stream, ref pos);
+                        uint w = ReadU32(stream, ref pos);
+                        uint h = ReadU32(stream, ref pos);
+                        uint d = ReadU32(stream, ref pos);
+                        ReadOnlySpan<byte> data = ReadBlob<byte>(stream, ref pos, store);
+                        TransferVolume(tex, mip, x, y, z, w, h, d, data, allocate);
+                        break;
+                    }
                     case CommandOpcode.GetTextureCubeFaceData:
                     {
                         SkipOpcode(op, stream, ref pos, objects, store);
-                        throw new NotSupportedException($"WebGPU {op} is not implemented yet (2D resources only).");
+                        throw new NotSupportedException("WebGPU cubemap face readback is not implemented.");
                     }
                     case CommandOpcode.ResolveTexture:
                     {
@@ -327,6 +355,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     {
                         object? shader = objects[ReadU16(stream, ref pos)];
                         _currentShader = shader as ShaderVariant;
+                        _computeShader = null;
                         break;
                     }
                     case CommandOpcode.SetUniformBuffer:
@@ -350,14 +379,14 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     {
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
                         var texture = objects[ReadU16(stream, ref pos)] as Resources.Texture2D;
-                        if (texture != null)
+                        if (texture?.GetLiveHandle() is { } handle)
                         {
-                            _textures[name] = texture.Handle;
+                            WritableTextures[name] = handle;
                             Rendering.PropertyState.s_globalTextures[name] = texture;
                         }
                         else
                         {
-                            _textures.Remove(name);
+                            WritableTextures.Remove(name);
                             Rendering.PropertyState.s_globalTextures.TryRemove(name, out _);
                         }
                         break;
@@ -388,6 +417,41 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         if (framebuffer.Handle != 0 && _device.Framebuffers.Remove(framebuffer.Handle, out WebGPUFramebufferResource? resource))
                             resource.ReleaseViews();
                         framebuffer.Handle = 0;
+                        break;
+                    }
+                    case CommandOpcode.SetComputeShader:
+                        _computeShader = objects[ReadU16(stream, ref pos)] as ShaderVariant;
+                        break;
+                    case CommandOpcode.DispatchCompute:
+                    {
+                        uint x = ReadU32(stream, ref pos);
+                        uint y = ReadU32(stream, ref pos);
+                        uint z = ReadU32(stream, ref pos);
+                        DispatchCompute(x, y, z);
+                        break;
+                    }
+                    case CommandOpcode.DispatchIndirect:
+                    {
+                        var args = objects[ReadU16(stream, ref pos)] as GraphicsBuffer;
+                        uint offset = ReadU32(stream, ref pos);
+                        DispatchCompute(0, 0, 0, RequireIndirectBuffer(args, offset, 3 * sizeof(uint)), offset);
+                        break;
+                    }
+                    case CommandOpcode.ResourceBarrier:
+                        // WebGPU inserts transitions at pass boundaries. Each dispatch ends its own pass.
+                        _ = ReadU8(stream, ref pos);
+                        _ = ReadU16(stream, ref pos);
+                        EndPass();
+                        break;
+                    case CommandOpcode.DrawIndexedIndirect:
+                    {
+                        var vao = objects[ReadU16(stream, ref pos)] as GraphicsVertexArray;
+                        Topology topology = (Topology)ReadU8(stream, ref pos);
+                        var args = objects[ReadU16(stream, ref pos)] as GraphicsBuffer;
+                        uint offset = ReadU32(stream, ref pos);
+                        bool index32Bit = ReadU8(stream, ref pos) != 0;
+                        Draw(vao, topology, true, index32Bit, 0, 0, 0, 0, 0,
+                            indirectBuffer: RequireIndirectBuffer(args, offset, 5 * sizeof(uint)), indirectOffset: offset);
                         break;
                     }
                     case CommandOpcode.DrawArrays:
@@ -440,13 +504,13 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     case CommandOpcode.SetInstanceProperties:
                     {
                         var properties = objects[ReadU16(stream, ref pos)] as Rendering.PropertyState;
-                        ApplyObjectProperties(properties);
+                        ApplyObjectProperties(properties, out bool materialOverrides);
                         // Material-block keys in the instance state (per-draw _MainColor, clip
                         // uniforms...) must override the packed material cbuffer. Repack only when
                         // this draw carries such keys or the previous one did - the common 3D batch
                         // case (object-block-only states) keeps the packed buffer untouched.
                         Rendering.PropertyState? overrides =
-                            properties != null && Rendering.MaterialUniformPacking.HasMaterialBlockOverrides(properties)
+                            properties != null && materialOverrides
                                 ? properties
                                 : null;
                         if (overrides != null || _instanceMaterialOverrides != null)
@@ -459,7 +523,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     case CommandOpcode.ClearGlobalTexture:
                     {
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
-                        _textures.Remove(name);
+                        WritableTextures.Remove(name);
                         Rendering.PropertyState.s_globalTextures.TryRemove(name, out _);
                         Rendering.PropertyState.s_globalTextures3D.TryRemove(name, out _);
                         Rendering.PropertyState.s_globalTextures2DArray.TryRemove(name, out _);
@@ -479,14 +543,14 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     {
                         string cubeName = (string)objects[ReadU16(stream, ref pos)]!;
                         var cube = objects[ReadU16(stream, ref pos)] as Resources.Cubemap;
-                        if (cube != null)
+                        if (cube?.GetLiveHandle() is { } handle)
                         {
-                            _textures[cubeName] = cube.Handle;
+                            WritableTextures[cubeName] = handle;
                             Rendering.PropertyState.s_globalTexturesCube[cubeName] = cube;
                         }
                         else
                         {
-                            _textures.Remove(cubeName);
+                            WritableTextures.Remove(cubeName);
                             Rendering.PropertyState.s_globalTexturesCube.TryRemove(cubeName, out _);
                         }
                         break;
@@ -495,14 +559,14 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     {
                         string tex3DName = (string)objects[ReadU16(stream, ref pos)]!;
                         var tex3D = objects[ReadU16(stream, ref pos)] as Resources.Texture3D;
-                        if (tex3D != null && tex3D.IsValid())
+                        if (tex3D?.GetLiveHandle() is { } handle)
                         {
-                            _textures[tex3DName] = tex3D.Handle;
+                            WritableTextures[tex3DName] = handle;
                             Rendering.PropertyState.s_globalTextures3D[tex3DName] = tex3D;
                         }
                         else
                         {
-                            _textures.Remove(tex3DName);
+                            WritableTextures.Remove(tex3DName);
                             Rendering.PropertyState.s_globalTextures3D.TryRemove(tex3DName, out _);
                         }
                         break;
@@ -511,14 +575,14 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     {
                         string arrName = (string)objects[ReadU16(stream, ref pos)]!;
                         var arrTex = objects[ReadU16(stream, ref pos)] as Resources.Texture2DArray;
-                        if (arrTex != null && arrTex.IsValid())
+                        if (arrTex?.GetLiveHandle() is { } handle)
                         {
-                            _textures[arrName] = arrTex.Handle;
+                            WritableTextures[arrName] = handle;
                             Rendering.PropertyState.s_globalTextures2DArray[arrName] = arrTex;
                         }
                         else
                         {
-                            _textures.Remove(arrName);
+                            WritableTextures.Remove(arrName);
                             Rendering.PropertyState.s_globalTextures2DArray.TryRemove(arrName, out _);
                         }
                         break;
@@ -528,11 +592,14 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         _materialShader = null;
                         _instanceMaterialOverrides = null;
                         _materialUniformsDirty = true;
-                        ClearObjectTextureBindings();
+                        _objectTextureNames.Clear();
                         Rendering.MaterialUniformPacking.ClearTextureBindings(_textures);
                         Rendering.MaterialUniformPacking.ClearTextureBindings(_materialTextures);
+                        _materialSnapshotPending = false;
+                        _recordedTextures = null;
                         break;
                     case CommandOpcode.ClearInstanceProperties:
+                        ClearObjectTextureBindings();
                         _objectUniforms = Rendering.ObjectUniformsData.Identity;
                         _objectUniformsDirty = true;
                         if (_instanceMaterialOverrides != null)
@@ -543,7 +610,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         break;
                     case CommandOpcode.ClearAllGlobals:
                         Rendering.PropertyState.ClearGlobalsInternal();
-                        _textures.Clear();
+                        WritableTextures.Clear();
                         _standardLightingDirty = true;
                         _materialUniformsDirty = true;
                         break;
@@ -650,8 +717,9 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     }
                     case CommandOpcode.SetUniformVec3:
                     {
-                        _ = objects[ReadU16(stream, ref pos)];
-                        pos += sizeof(float) * 3;
+                        string name = (string)objects[ReadU16(stream, ref pos)]!;
+                        Float3 value = ReadStruct<Float3>(stream, ref pos);
+                        if (_computeShader != null) _computeProperties.SetVector(name, value);
                         break;
                     }
                     case CommandOpcode.SetUniformVec4:
@@ -683,6 +751,46 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         }
     }
 
+    private nint RequireIndirectBuffer(GraphicsBuffer? buffer, uint offset, uint size)
+    {
+        if (buffer is null || !_device.Buffers.TryGetValue(buffer.Handle, out WebGPUBufferResource? resource) ||
+            resource.Buffer == 0 || resource.Type is not (BufferType.IndirectBuffer or BufferType.StructuredBuffer))
+            throw new InvalidOperationException("WebGPU indirect commands require an indirect-capable buffer.");
+        if ((offset & 3) != 0 || offset + (ulong)size > resource.Size)
+            throw new ArgumentOutOfRangeException(nameof(offset), "WebGPU indirect arguments are unaligned or out of range.");
+        return resource.Buffer;
+    }
+
+    private void DispatchCompute(uint x, uint y, uint z, nint indirectBuffer = 0, uint offset = 0)
+    {
+        if (_computeShader == null)
+            throw new InvalidOperationException("WebGPU dispatch requires a bound compute shader.");
+        if (_pass == 0 && HasPendingLoadOps)
+            BeginPassIfNeeded();
+        EndPass();
+        WebGPUShaderLayoutResource layout = _device.GetOrCreateShaderLayout_NoLock(_computeShader);
+        nint pipeline = _device.GetOrCreateComputePipeline_NoLock(_computeShader, layout);
+        PackComputeUniforms(_computeShader, layout.Builtins);
+        nint pass = WebGPUNative.wgpuCommandEncoderBeginComputePass(GetEncoder(), null);
+        if (pass == 0)
+            throw new InvalidOperationException("wgpuCommandEncoderBeginComputePass returned null.");
+        try
+        {
+            WebGPUNative.wgpuComputePassEncoderSetPipeline(pass, pipeline);
+            if (!TryBindGroups(layout, pass))
+                return;
+            if (indirectBuffer == 0)
+                WebGPUNative.wgpuComputePassEncoderDispatchWorkgroups(pass, x, y, z);
+            else
+                WebGPUNative.wgpuComputePassEncoderDispatchWorkgroupsIndirect(pass, indirectBuffer, offset);
+        }
+        finally
+        {
+            WebGPUNative.wgpuComputePassEncoderEnd(pass);
+            WebGPUNative.wgpuComputePassEncoderRelease(pass);
+        }
+    }
+
     private void CreateBuffer(GraphicsBuffer buf, bool dynamic, ReadOnlySpan<byte> data)
     {
         ulong size = data.Length > 0 ? (ulong)data.Length : Math.Max(1u, buf.SizeInBytes);
@@ -697,7 +805,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             BufferType.ElementsBuffer => WGPUBufferUsage.Index,
             BufferType.UniformBuffer => WGPUBufferUsage.Uniform,
             BufferType.StructuredBuffer => WGPUBufferUsage.Storage | WGPUBufferUsage.Indirect,
-            BufferType.IndirectBuffer => WGPUBufferUsage.Indirect | WGPUBufferUsage.Storage,
+            BufferType.IndirectBuffer => WGPUBufferUsage.Indirect | WGPUBufferUsage.Storage | WGPUBufferUsage.Index,
             _ => WGPUBufferUsage.Vertex,
         };
 
@@ -743,7 +851,18 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             return;
         }
 
-        WriteBuffer(res.Buffer, dstOffset, blob);
+        // Queue writes precede ALL work on a pending encoder. Preserve per-view cull
+        // parameters and counter resets when a buffer is reused within a submission.
+        if (_encoder != 0 && res.Type is BufferType.StructuredBuffer or BufferType.IndirectBuffer
+            or BufferType.ElementsBuffer or BufferType.VertexBuffer)
+        {
+            EndPass();
+            nint staging = AllocateTransientUniform(blob);
+            WebGPUNative.wgpuCommandEncoderCopyBufferToBuffer(
+                _encoder, staging, 0, res.Buffer, dstOffset, WebGPUFormats.Align((ulong)blob.Length, 4));
+        }
+        else
+            WriteBuffer(res.Buffer, dstOffset, blob);
     }
 
     private void ReplaceBufferStorage(GraphicsBuffer buffer, WebGPUBufferResource previous, ReadOnlySpan<byte> data)
@@ -761,7 +880,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             BufferType.ElementsBuffer => WGPUBufferUsage.Index,
             BufferType.UniformBuffer => WGPUBufferUsage.Uniform,
             BufferType.StructuredBuffer => WGPUBufferUsage.Storage | WGPUBufferUsage.Indirect,
-            BufferType.IndirectBuffer => WGPUBufferUsage.Indirect | WGPUBufferUsage.Storage,
+            BufferType.IndirectBuffer => WGPUBufferUsage.Indirect | WGPUBufferUsage.Storage | WGPUBufferUsage.Index,
             _ => WGPUBufferUsage.Vertex,
         };
 
@@ -786,22 +905,74 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     {
         if (tex.Handle == 0 || !_device.Textures.TryGetValue(tex.Handle, out WebGPUTextureResource? res))
             return;
-        if (mip != 0)
-            return;
         if (tex.Type != TextureType.Texture2D)
             throw new NotSupportedException("WebGPU AllocateTexture2D requires Texture2D.");
 
-        res.ReleaseTexture();
-        res.Format = WebGPUFormats.ToWgpuFormat(tex.ImageFormat);
-        res.EngineFormat = tex.ImageFormat;
-        res.Type = tex.Type;
-        res.Width = width;
-        res.Height = height;
-        res.MipLevels = 1;
-        res.Texture = _device.CreateGpuTexture(width, height, 1, tex.ImageFormat, res.Format, enableRandomWrite: tex.EnableRandomWrite);
+        if (mip == 0)
+        {
+            uint levels = Math.Max(1u, tex.MipLevelsHint);
+            var format = WebGPUFormats.ToWgpuFormat(tex.ImageFormat);
+            WebGPUFormats.CheckStorage(tex.ImageFormat, width, height, levels,
+                _device.Capabilities.SupportsEtc2, _device.Capabilities.SupportsAstc);
+            nint storage = _device.CreateGpuTexture(width, height, levels, tex.ImageFormat, format,
+                enableRandomWrite: tex.EnableRandomWrite);
+            res.ReleaseTexture();
+            res.Format = format;
+            res.EngineFormat = tex.ImageFormat;
+            res.Type = tex.Type;
+            res.Width = width;
+            res.Height = height;
+            res.Depth = 1;
+            res.MipLevels = levels;
+            res.Texture = storage;
+        }
+        else
+        {
+            EnsureMipLevel(res, tex, mip, width, height);
+        }
 
-        if (data.Length > 0 && !WebGPUFormats.IsDepth(tex.ImageFormat))
-            WriteTexture(res, 0, 0, 0, width, height, data);
+        if (!data.IsEmpty && !WebGPUFormats.IsDepth(tex.ImageFormat))
+            WriteTexture(res, (uint)mip, 0, 0, width, height, data);
+    }
+
+    private void TransferVolume(GraphicsTexture tex, int mip, int x, int y, int z, uint width,
+        uint height, uint depth, ReadOnlySpan<byte> data, bool allocate)
+    {
+        if (tex.Handle == 0 || !_device.Textures.TryGetValue(tex.Handle, out WebGPUTextureResource? res))
+            return;
+        if (tex.Type != TextureType.Texture3D || WebGPUFormats.IsDepth(res.EngineFormat)
+            || WebGPUFormats.IsCompressed(res.EngineFormat))
+            throw new NotSupportedException("WebGPU 3D uploads require an uncompressed color volume.");
+        if (mip != 0)
+            throw new NotSupportedException("Only base-level 3D uploads are supported on WebGPU.");
+        if (width == 0 || height == 0 || depth == 0)
+            throw new ArgumentException("A volume must have nonempty dimensions.");
+
+        if (allocate)
+        {
+            nint storage = _device.CreateGpuTexture(width, height, 1, res.EngineFormat, res.Format,
+                arrayLayers: depth, enableRandomWrite: tex.EnableRandomWrite, volume: true);
+            res.ReleaseTexture();
+            res.Texture = storage;
+            res.Width = width;
+            res.Height = height;
+            res.Depth = depth;
+            res.MipLevels = 1;
+            if (data.IsEmpty)
+                return;
+        }
+        else
+        {
+            if (res.Texture == 0)
+                throw new InvalidOperationException("A volume update requires allocated WebGPU storage.");
+            if (x < 0 || y < 0 || z < 0 || x + (long)width > res.Width
+                || y + (long)height > res.Height || z + (long)depth > res.Depth)
+                throw new ArgumentException("Volume update is outside the allocated image.");
+            // A queue write must follow earlier draws that sampled the old contents.
+            if (_encoder != 0)
+                FlushEncoder(wait: false);
+        }
+        WriteTexture(res, 0, (uint)x, (uint)y, width, height, data, (uint)z, depth);
     }
 
     private void AllocateTextureCubeFace(GraphicsTexture tex, int face, int mip, uint size, ReadOnlySpan<byte> data)
@@ -833,8 +1004,8 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             res.Texture = _device.CreateGpuTexture(size, size, 1, tex.ImageFormat, res.Format, arrayLayers: 6);
         }
 
-        if ((uint)mip >= res.MipLevels)
-            GrowCubemapMipChain(res, tex.ImageFormat, (uint)mip + 1);
+        if (mip != 0)
+            EnsureMipLevel(res, tex, mip, size, size);
 
         if (WebGPUFormats.IsDepth(res.EngineFormat))
             return;
@@ -845,32 +1016,43 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             return;
         }
 
-        int bpp = WebGPUFormats.BytesPerPixel(res.EngineFormat);
-        byte[] zeros = new byte[checked((int)(size * size * (uint)bpp))];
+        byte[] zeros = new byte[WebGPUFormats.GetCopyLayout(res.EngineFormat, size, size).Size()];
         WriteTexture(res, (uint)mip, 0, 0, size, size, zeros, (uint)face);
     }
 
-    // Prefiltered cubemaps (E1.2 GGX importer / ReflectionProbe) upload mips after mip 0. WebGPU
-    // textures have a fixed mip count, so grow to the full chain once and copy the mips already
-    // written (queue writes precede the encoder copy at submission, so mip 0 data is preserved).
-    private unsafe void GrowCubemapMipChain(WebGPUTextureResource res, TextureImageFormat engineFormat, uint requiredLevels)
+    // Unhinted explicit 2D mip uploads and prefiltered cubemaps may arrive after
+    // the base allocation. Grow once, preserving every level and array layer.
+    private unsafe void EnsureMipLevel(WebGPUTextureResource res, GraphicsTexture tex,
+        int mip, uint width, uint height)
     {
-        uint fullChain = 1;
-        for (uint s = res.Width; s > 1; s >>= 1) fullChain++;
-        uint levels = Math.Max(requiredLevels, fullChain);
-        nint replacement = _device.CreateGpuTexture(res.Width, res.Height, levels, engineFormat, res.Format, arrayLayers: 6);
+        if (res.Texture == 0 || tex.ImageFormat != res.EngineFormat)
+            throw new InvalidOperationException("Allocate mip 0 in the same format before uploading higher mips.");
+        uint levels = 1u + (uint)System.Numerics.BitOperations.Log2(Math.Max(res.Width, res.Height));
+        if ((uint)mip >= levels)
+            throw new ArgumentOutOfRangeException(nameof(mip));
+        if (width != Math.Max(1u, res.Width >> mip) || height != Math.Max(1u, res.Height >> mip))
+            throw new ArgumentException("Texture mip size does not match the base dimensions.");
+        if ((uint)mip < res.MipLevels)
+            return;
+
+        EndPass();
         nint encoder = GetEncoder();
+        nint replacement = _device.CreateGpuTexture(res.Width, res.Height, levels, res.EngineFormat, res.Format,
+            arrayLayers: res.Depth, enableRandomWrite: tex.EnableRandomWrite);
         for (uint m = 0; m < res.MipLevels; m++)
         {
-            uint mipSize = Math.Max(1u, res.Width >> (int)m);
+            var copy = WebGPUFormats.GetCopyLayout(res.EngineFormat,
+                Math.Max(1u, res.Width >> (int)m), Math.Max(1u, res.Height >> (int)m));
             WGPUTexelCopyTextureInfo src = new() { texture = res.Texture, mipLevel = m, aspect = WGPUTextureAspect.All };
             WGPUTexelCopyTextureInfo dst = new() { texture = replacement, mipLevel = m, aspect = WGPUTextureAspect.All };
-            WGPUExtent3D extent = new() { width = mipSize, height = mipSize, depthOrArrayLayers = 6 };
+            WGPUExtent3D extent = new() { width = copy.Width, height = copy.Height, depthOrArrayLayers = res.Depth };
             WebGPUNative.wgpuCommandEncoderCopyTextureToTexture(encoder, &src, &dst, &extent);
         }
         _retiredTextures.Add(res.Texture);
         res.Texture = replacement;
         res.MipLevels = levels;
+        // A later queue.writeTexture to an existing face must follow this copy.
+        FlushEncoder(wait: false);
     }
 
     private void UpdateTexture2D(GraphicsTexture tex, int mip, int x, int y, uint width, uint height, ReadOnlySpan<byte> data)
@@ -897,7 +1079,13 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             return;
         if (texture.Type != TextureType.Texture2D)
             return;
-                        _device.MipGenerator.Generate(GetEncoder(), res, _retiredTextures);
+        if (WebGPUFormats.IsCompressed(res.EngineFormat))
+        {
+            if (res.MipLevels == 1 && (res.Width > 1 || res.Height > 1))
+                throw new NotSupportedException("Supply precomputed mip levels for compressed WebGPU textures.");
+            return;
+        }
+        _device.MipGenerator.Generate(GetEncoder(), res, _retiredTextures);
     }
 
     private void SetTextureWrap(GraphicsTexture texture, byte axis, TextureWrap wrap)
@@ -912,7 +1100,6 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             default: throw new ArgumentOutOfRangeException(nameof(axis), axis, "WebGPU texture wrap axis must be 0, 1, or 2.");
         }
         resource.SamplerDirty = true;
-        EnsureSampler(resource);
     }
 
     private void SetTextureFilters(GraphicsTexture texture, TextureMin min, TextureMag mag)
@@ -922,12 +1109,12 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         resource.MinFilter = min;
         resource.MagFilter = mag;
         resource.SamplerDirty = true;
-        EnsureSampler(resource);
     }
 
     private void EnsureSampler(WebGPUTextureResource resource)
     {
-        if (!resource.SamplerDirty && resource.Sampler != 0)
+        var mode = QualitySettings.AnisotropicFiltering;
+        if (!resource.SamplerDirty && resource.Sampler != 0 && resource.SamplerAnisoMode == mode)
             return;
 
         resource.ReleaseSampler();
@@ -941,11 +1128,12 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             mipmapFilter = WebGPUFormats.ToMipFilter(resource.MinFilter),
             lodMinClamp = 0f,
             lodMaxClamp = 32f,
-            maxAnisotropy = 1,
+            maxAnisotropy = resource.EffectiveAnisotropy(mode),
         };
         resource.Sampler = WebGPUNative.wgpuDeviceCreateSampler(_device.NativeDevice, &desc);
         if (resource.Sampler == 0)
             throw new InvalidOperationException("wgpuDeviceCreateSampler returned null.");
+        resource.SamplerAnisoMode = mode;
         resource.SamplerDirty = false;
     }
 
@@ -954,7 +1142,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         if (tex.Handle == 0 || !_device.Textures.TryGetValue(tex.Handle, out WebGPUTextureResource? res) || res.Texture == 0)
             return;
         FlushEncoder(wait: true);
-        byte[] pixels = _device.ReadTexture2D_NoLock(res, mip);
+        byte[] pixels = _device.ReadTexture_NoLock(res, mip);
         int copy = Math.Min(destination.Length, pixels.Length);
         Array.Copy(pixels, destination, copy);
     }
@@ -964,38 +1152,28 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         if (destination == 0 || tex.Handle == 0 || !_device.Textures.TryGetValue(tex.Handle, out WebGPUTextureResource? res) || res.Texture == 0)
             return;
         FlushEncoder(wait: true);
-        byte[] pixels = _device.ReadTexture2D_NoLock(res, mip);
+        byte[] pixels = _device.ReadTexture_NoLock(res, mip);
         Marshal.Copy(pixels, 0, destination, pixels.Length);
     }
 
     private nint CreateGpuBuffer(ulong size, WGPUBufferUsage usage, bool mappedAtCreation)
-    {
-        WGPUBufferDescriptor desc = new()
-        {
-            usage = usage,
-            size = size,
-            mappedAtCreation = mappedAtCreation ? 1u : 0u,
-        };
-        nint buffer = WebGPUNative.wgpuDeviceCreateBuffer(_device.NativeDevice, &desc);
-        if (buffer == 0)
-            throw new InvalidOperationException("wgpuDeviceCreateBuffer returned null.");
-        return buffer;
-    }
+        => _device.CreateGpuBuffer(size, usage, mappedAtCreation);
 
-    private void WriteBuffer(nint buffer, uint dstOffset, ReadOnlySpan<byte> data)
+    private void WriteBuffer(nint buffer, uint dstOffset, ReadOnlySpan<byte> data, bool fresh = false)
     {
+        nint queue = fresh ? _device.NativeQueue : _device.QueueForWrite();
         int padded = (int)WebGPUFormats.Align((uint)data.Length, 4);
         if (padded == data.Length)
         {
             fixed (byte* source = data)
-                WebGPUNative.wgpuQueueWriteBuffer(_device.NativeQueue, buffer, dstOffset, source, (nuint)data.Length);
+                WebGPUNative.wgpuQueueWriteBuffer(queue, buffer, dstOffset, source, (nuint)data.Length);
             return;
         }
 
         byte[] paddedBytes = new byte[padded];
         data.CopyTo(paddedBytes);
         fixed (byte* source = paddedBytes)
-            WebGPUNative.wgpuQueueWriteBuffer(_device.NativeQueue, buffer, dstOffset, source, (nuint)padded);
+            WebGPUNative.wgpuQueueWriteBuffer(queue, buffer, dstOffset, source, (nuint)padded);
     }
 
     private void WriteTexture(
@@ -1006,24 +1184,23 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         uint width,
         uint height,
         ReadOnlySpan<byte> data,
-        uint originZ = 0)
+        uint originZ = 0,
+        uint depth = 1)
     {
-        int bpp = WebGPUFormats.BytesPerPixel(resource.EngineFormat);
-        uint unpaddedRow = width * (uint)bpp;
-        uint bytesPerRow = WebGPUFormats.Align(unpaddedRow, WebGPUNative.BytesPerRowAlignment);
-        nuint dataSize = (nuint)data.Length;
-        byte[]? padded = null;
-        if (bytesPerRow != unpaddedRow)
-        {
-            padded = new byte[checked((int)(bytesPerRow * height))];
-            for (uint row = 0; row < height; row++)
-            {
-                int src = (int)(row * unpaddedRow);
-                int dst = (int)(row * bytesPerRow);
-                data.Slice(src, (int)unpaddedRow).CopyTo(padded.AsSpan(dst, (int)unpaddedRow));
-            }
-            dataSize = (nuint)padded.Length;
-        }
+        // GPUQueue.writeTexture takes packed rows, including for 3D uploads.
+        // The 256-byte row alignment applies to encoder buffer copies (readback).
+        uint mipWidth = Math.Max(1u, resource.Width >> (int)mip);
+        uint mipHeight = Math.Max(1u, resource.Height >> (int)mip);
+        if ((ulong)x + width > mipWidth || (ulong)y + height > mipHeight ||
+            (ulong)originZ + depth > resource.Depth || depth == 0)
+            throw new ArgumentException("Texture update exceeds the allocated WebGPU mip.");
+        var copy = WebGPUFormats.GetCopyLayout(resource.EngineFormat, width, height, x, y);
+        if ((width != copy.Width && x + width != mipWidth) ||
+            (height != copy.Height && y + height != mipHeight))
+            throw new ArgumentException("Partial blocks are only valid at the edge of a texture mip.");
+        int bytes = copy.Size(depth);
+        if (data.Length < bytes)
+            throw new ArgumentException("Insufficient WebGPU texture upload data.", nameof(data));
 
         WGPUTexelCopyTextureInfo dest = new()
         {
@@ -1034,25 +1211,21 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         };
         WGPUTexelCopyBufferLayout layout = new()
         {
-            bytesPerRow = bytesPerRow,
-            rowsPerImage = height,
+            bytesPerRow = copy.RowBytes,
+            rowsPerImage = copy.Rows,
         };
         WGPUExtent3D extent = new()
         {
-            width = width,
-            height = height,
-            depthOrArrayLayers = 1,
+            width = copy.Width,
+            height = copy.Height,
+            depthOrArrayLayers = depth,
         };
-        if (padded != null)
-        {
-            fixed (byte* source = padded)
-                WebGPUNative.wgpuQueueWriteTexture(_device.NativeQueue, &dest, source, dataSize, &layout, &extent);
-        }
-        else
-        {
-            fixed (byte* source = data)
-                WebGPUNative.wgpuQueueWriteTexture(_device.NativeQueue, &dest, source, dataSize, &layout, &extent);
-        }
+        // A write executes on the queue, outside the encoder. Submit earlier
+        // passes first, including a clear with no draws yet recorded.
+        if (_encoder != 0 || HasPendingLoadOps)
+            FlushEncoder(wait: false);
+        fixed (byte* source = data)
+            WebGPUNative.wgpuQueueWriteTexture(_device.QueueForWrite(), &dest, source, (nuint)bytes, &layout, &extent);
     }
 
     private nint GetEncoder()
@@ -1073,9 +1246,8 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         EndPass();
         if (_encoder == 0)
             return;
-        nint encoder = _encoder;
-        _encoder = 0;
-        _device.SubmitEncoder(encoder, wait);
+        FlushUniformPage();
+        _device.SubmitEncoder(ref _encoder, wait);
         ReleaseRetiredTextures();
         ReleaseTransients();
     }
@@ -1301,6 +1473,10 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                 _ = ReadBlob<byte>(stream, ref pos, store);
                 break;
             case CommandOpcode.SetTextureWrap:
+                _ = ReadU16(stream, ref pos);
+                _ = ReadU8(stream, ref pos);
+                _ = ReadU8(stream, ref pos);
+                break;
             case CommandOpcode.SetTextureSamplerParametersOp:
             {
                 _ = ReadU16(stream, ref pos);

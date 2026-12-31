@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Text.Json;
 
 using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Scripting;
@@ -55,23 +56,66 @@ internal static class WebManagedDependencyCollector
                 "user-assembly"));
         }
 
+        var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         List<PluginInfo> plugins = PluginScanner.ScanAll(project);
         for (int i = 0; i < plugins.Count; i++)
         {
             PluginInfo plugin = plugins[i];
-            if (!plugin.IsManaged || !plugin.AppliesToBuild(BuildPlatforms.Web))
+            if (!plugin.IsManaged)
                 continue;
 
             string name = GetAssemblyName(plugin.AbsolutePath);
+            if (!plugin.AppliesToBuild(BuildPlatforms.Web))
+            {
+                excluded.Add(name);
+                continue;
+            }
             AddIfAllowed(selected, new WebManagedAssemblyInput(
                 name,
                 plugin.AbsolutePath,
                 "managed-plugin"));
         }
 
+        foreach (ScriptCompiler.BuildAssembly assembly in userAssemblies)
+            CollectScriptDependencies(assembly.DllPath, selected, excluded);
+
         var result = new List<WebManagedAssemblyInput>(selected.Values);
         result.Sort(static (left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));
         return result;
+    }
+
+    // ProjectReference and PackageReference entries introduced by Directory.Build.props
+    // must survive ILLink and be available to the Mono AOT compiler. The shared script
+    // folder also contains the editor and desktop engine, so use each game's .deps.json.
+    private static void CollectScriptDependencies(
+        string source,
+        Dictionary<string, WebManagedAssemblyInput> selected,
+        HashSet<string> excluded)
+    {
+        string manifest = Path.ChangeExtension(source, ".deps.json");
+        if (!File.Exists(manifest))
+            return;
+        using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(manifest));
+        JsonElement root = document.RootElement;
+        JsonElement libraries = root.GetProperty("libraries");
+        string target = root.GetProperty("runtimeTarget").GetProperty("name").GetString()!;
+        string directory = Path.GetDirectoryName(source)!;
+        foreach (JsonProperty library in root.GetProperty("targets").GetProperty(target).EnumerateObject())
+        {
+            if (!libraries.TryGetProperty(library.Name, out JsonElement definition) ||
+                definition.GetProperty("type").GetString() is not ("project" or "package") ||
+                !library.Value.TryGetProperty("runtime", out JsonElement runtime))
+                continue;
+            foreach (JsonProperty asset in runtime.EnumerateObject())
+            {
+                string file = Path.GetFileName(asset.Name);
+                string name = Path.GetFileNameWithoutExtension(file);
+                if (!file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+                    selected.ContainsKey(name) || excluded.Contains(name))
+                    continue;
+                AddIfAllowed(selected, new(name, Path.Combine(directory, file), "script-dependency"));
+            }
+        }
     }
 
     internal static bool IsForbidden(string assemblyName)

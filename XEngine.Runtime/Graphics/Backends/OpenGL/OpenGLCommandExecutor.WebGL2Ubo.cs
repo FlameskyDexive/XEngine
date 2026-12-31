@@ -23,6 +23,7 @@ internal sealed partial class OpenGLCommandExecutor
     private enum WebGL2MaterialBlockKind : byte
     {
         None = 0,
+        Reflected,
         DefaultUI,
         DefaultText,
         StandardSurface,
@@ -92,6 +93,9 @@ internal sealed partial class OpenGLCommandExecutor
     private uint _webGL2BlitUbo;
     private uint _webGL2AuxMatUbo;
     private uint _webGL2FallbackMatUbo;
+    private uint _webGL2ReflectedUbo;
+    // All WebGL2 implementations guarantee 16 KiB for a uniform block.
+    private readonly byte[] _webGL2ReflectedBytes = new byte[16384];
     private ObjectUniformsData _webGL2ObjectData = ObjectUniformsData.Identity;
     private bool _webGL2ObjectDirty = true;
     private readonly byte[] _webGL2ObjectBytes = new byte[352];
@@ -202,6 +206,8 @@ internal sealed partial class OpenGLCommandExecutor
             matKind = WebGL2MaterialBlockKind.BloomComposite;
         else if (BindBlockOnce(p, "SpriteRefract2DParams", 2u))
             matKind = WebGL2MaterialBlockKind.SpriteRefract2D;
+        else if (p.WebGL2MaterialBlock is { } block && BindBlockOnce(p, block.Name, 2u))
+            matKind = WebGL2MaterialBlockKind.Reflected;
 
         var layout = new WebGL2ProgramUboLayout(
             hasGlobal,
@@ -280,6 +286,17 @@ internal sealed partial class OpenGLCommandExecutor
 
         switch (layout.MaterialBlock)
         {
+            case WebGL2MaterialBlockKind.Reflected:
+                if (_boundProgram?.WebGL2MaterialBlock is { } block)
+                {
+                    EnsureUbo(ref _webGL2ReflectedUbo, _webGL2ReflectedBytes.Length);
+                    GenericMaterialUniformPacking.Pack(block.Plan, _boundProperties, _boundShader,
+                        _webGL2ReflectedBytes.AsSpan(0, block.Size));
+                    UploadUbo(_webGL2ReflectedUbo, _webGL2ReflectedBytes, block.Size);
+                    BindWebGL2UboSlot(2u, _webGL2ReflectedUbo);
+                }
+                break;
+
             case WebGL2MaterialBlockKind.DefaultUI:
                 EnsureUbo(ref _webGL2DefaultUiUbo, _webGL2DefaultUiBytes.Length);
                 PackWebGL2DefaultUiBytes(_boundProperties, _boundInstanceProperties, _boundShader);
@@ -948,6 +965,7 @@ internal sealed partial class OpenGLCommandExecutor
         if (_webGL2BlitUbo != 0) { _gl.DeleteBuffer(_webGL2BlitUbo); _webGL2BlitUbo = 0; }
         if (_webGL2AuxMatUbo != 0) { _gl.DeleteBuffer(_webGL2AuxMatUbo); _webGL2AuxMatUbo = 0; }
         if (_webGL2FallbackMatUbo != 0) { _gl.DeleteBuffer(_webGL2FallbackMatUbo); _webGL2FallbackMatUbo = 0; }
+        if (_webGL2ReflectedUbo != 0) { _gl.DeleteBuffer(_webGL2ReflectedUbo); _webGL2ReflectedUbo = 0; }
         _webGL2ProgramLayouts.Clear();
         Array.Clear(_webGL2BoundUboSlots);
         _webGL2LightingGlobalsVersion = -1;

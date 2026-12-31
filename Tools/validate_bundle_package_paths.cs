@@ -15,6 +15,7 @@ using XEngine.Editor.Projects.Packages;
 using XEngine.Editor.Projects.Settings;
 using XEngine.Runtime;
 using XEngine.Runtime.AssetBundles;
+using XEngine.Runtime.AssetStreaming;
 using XEngine.Runtime.Resources;
 
 XTaskLoopHelper.Initialize(Environment.CurrentManagedThreadId);
@@ -26,11 +27,16 @@ try
     const string packageRoot = "Packages/com.test.data";
     const string folder = packageRoot + "/Bundles#Tag=Config";
     const string textPath = folder + "/Levels.bytes";
+    const string worldPath = folder + "/Terrain.bytes";
     const string materialPath = folder + "/Floor#A.physicmaterial";
     Directory.CreateDirectory(Path.Combine(project.RootPath, folder));
     File.WriteAllText(Path.Combine(project.RootPath, packageRoot, "package.json"),
         """{"name":"com.test.data","version":"1.0.0"}""");
     File.WriteAllText(Path.Combine(project.RootPath, textPath), "level-01");
+    byte[] detail = new byte[131072];
+    new Random(847).NextBytes(detail);
+    byte[] portable = WorldPageArchive.Create("terrain"u8, [detail]);
+    File.WriteAllBytes(Path.Combine(project.RootPath, worldPath), portable);
     PackageManager.RefreshMounts(project);
     project.SetActive(addToRecent: false);
     db = new EditorAssetBackend(project);
@@ -41,6 +47,16 @@ try
     if (db.Get(text.Guid) is not TextAsset { Text: "level-01" })
         throw new Exception("Could not load the package asset by GUID.");
 
+    var world = db.GetEntry(worldPath) ?? throw new Exception("Missing collected terrain.");
+    void CheckPages()
+    {
+        if (AssetDatabase.Get(world.Guid) is not TextAsset table || table.ByteLength >= portable.Length)
+            throw new Exception("Detail bytes were not split out of the startup bundle.");
+        var archive = new WorldPageArchive(table.Bytes);
+        if (!archive.External || archive.Count != 1 || !archive.Metadata.Span.SequenceEqual("terrain"u8) ||
+            !archive.ReadAsync(0).GetAwaiter().GetResult().AsSpan().SequenceEqual(detail))
+            throw new Exception("Bundle did not resolve detail through its mounted content provider.");
+    }
     var material = new PhysicsMaterial();
     db.CreateAsset(material, materialPath);
     material.Friction = 0.25f;
@@ -85,15 +101,27 @@ try
         throw new Exception("Manifest lost the full logical path or GUID address.");
     if (!new HashSet<string>(entry.Tags).SetEquals(["config", "data"]))
         throw new Exception($"Expected tags from the first explicit collector, got {string.Join(',', entry.Tags)}.");
+    using (var store = new DirectoryAssetStreamProvider(root.FullName))
+    using (var player = BundleAssetBackend.CreateFromProvider(store, ["output/" + package.PackageName],
+        scene.Guid, manifest.BuildTarget) ?? throw new Exception("Missing bundle backend."))
+    {
+        AssetDatabase.Current = player;
+        try { CheckPages(); }
+        finally { AssetDatabase.Current = db; }
+    }
+
     setting.Packages.Clear();
     using (var simulation = EditorBundleSimulation.Prepare(scene.Guid))
     {
         simulation.Activate();
+        CheckPages();
         if (preparations != 3 || AssetDatabase.Get(text.Guid) is not TextAsset { Text: "level-01" })
             throw new Exception("EditorSimulate failed to load the bundled asset by GUID.");
         if (AssetDatabase.Get(material.AssetID) is not PhysicsMaterial { Friction: 0.25f })
             throw new Exception("Main asset with '#' in the file path was not saved.");
     }
+    if (AssetDatabase.Get(world.Guid) is not TextAsset source || !source.AsSpan().SequenceEqual(portable))
+        throw new Exception("Simulation modified the source asset.");
     setting.BeforeCollect += () => throw new InvalidDataException("Conflicting collectors.");
     try
     {
@@ -101,7 +129,7 @@ try
         throw new Exception("A collection error did not abort player preflight.");
     }
     catch (InvalidDataException ex) when (ex.Message == "Conflicting collectors.") { }
-    Console.WriteLine("Package asset path, save, tag, manifest and simulation checks passed.");
+    Console.WriteLine("Package path, save, tags, manifest and external pages in player and simulation passed.");
 }
 finally
 {

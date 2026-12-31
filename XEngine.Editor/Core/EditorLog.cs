@@ -48,6 +48,9 @@ public static class EditorLog
     private static string? _previousLogPath;
     private static StreamWriter? _writer;
     private static bool _initialized;
+    // The editor log subscriber survives script reloads. No game assembly
+    // callbacks are retained by the optional one-shot capture observer.
+    internal static volatile PanelCaptureGate? PanelCapture;
 
     /// <summary>The active log file path, or null before Initialize / after Shutdown.</summary>
     public static string? LogPath => _logPath;
@@ -190,6 +193,7 @@ public static class EditorLog
     {
         if (!_initialized) return;
         _initialized = false;
+        PanelCapture = null;
         Debug.OnLog -= OnLog;
         lock (_fileLock)
         {
@@ -238,6 +242,7 @@ public static class EditorLog
     private static void OnLog(string message, DebugStackTrace? stackTrace, LogSeverity severity)
     {
         DateTimeOffset timestamp = DateTimeOffset.UtcNow;
+        PanelCapture?.Observe(message, severity, System.Diagnostics.Stopwatch.GetTimestamp());
         string line = $"{timestamp.ToLocalTime():HH:mm:ss.fff} [{LevelName(severity)}] {message}";
         string frame0 = stackTrace?.StackFrames is { Length: > 0 } frames
             ? (frames[0].Method ?? "?") + " (" + frames[0].FileName + ":" + frames[0].Line + ")"

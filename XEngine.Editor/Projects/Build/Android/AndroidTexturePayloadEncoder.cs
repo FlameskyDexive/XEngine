@@ -150,11 +150,12 @@ internal static class AndroidTexturePayloadEncoder
             string encoderIdentity = selected.EffectiveFormat switch
             {
                 TextureVariantFormat.ASTC when plan.AstcEncoder != null => $"{plan.AstcEncoder.Id}:{plan.AstcEncoder.Version}:{plan.AstcEncoder.Sha256}",
-                TextureVariantFormat.ETC2_RGB or TextureVariantFormat.ETC2_RGBA when plan.Etc2Encoder != null => $"{plan.Etc2Encoder.Id}:{plan.Etc2Encoder.Version}:{plan.Etc2Encoder.Sha256}",
+                TextureVariantFormat.ETC2_RGB or TextureVariantFormat.ETC2_RGBA when plan.Etc2Encoder != null => $"{plan.Etc2Encoder.Id}:{plan.Etc2Encoder.Version}:{plan.Etc2Encoder.Sha256}:png-v2",
                 _ => "android-passthrough:v1",
             };
             PlatformVariantKey variantKey = default;
             bool cacheHit = false;
+            bool needsEncoding = selected.EffectiveFormat is TextureVariantFormat.ASTC or TextureVariantFormat.ETC2_RGB or TextureVariantFormat.ETC2_RGBA;
             if (cacheStore != null && cacheSpec != null)
             {
                 string sourceSha = PlatformVariantKey.ComputeBytesSha256(source);
@@ -168,9 +169,15 @@ internal static class AndroidTexturePayloadEncoder
                     encoderIdentity);
                 if (cacheStore.TryGetPayload(cacheSpec.TargetKey, guid, variantKey, out byte[]? cached, out bool passThrough))
                 {
-                    cacheHit = true;
-                    if (!passThrough && cached != null)
+                    // An unsuccessful encode must never turn into a mislabeled cache hit.
+                    cacheHit = passThrough && !needsEncoding;
+                    if (!passThrough && cached != null && needsEncoding)
                     {
+                        var echo = ReadEcho(cached, guid);
+                        width = checked((int)echo["Width"].UIntValue);
+                        height = checked((int)echo["Height"].UIntValue);
+                        mipCount = echo["MipCount"].IntValue;
+                        cacheHit = true;
                         packaged = cached;
                         encoded = true;
                         reason += ":cache-hit";
@@ -241,7 +248,7 @@ internal static class AndroidTexturePayloadEncoder
                 }
             }
 
-            if (!cacheHit && cacheStore != null && cacheSpec != null && variantKey.IsValid)
+            if (!cacheHit && (encoded || !needsEncoding) && cacheStore != null && cacheSpec != null && variantKey.IsValid)
             {
                 if (encoded)
                     cacheStore.PutBlob(cacheSpec.TargetKey, guid, PlatformAssetKind.Texture, variantKey, packaged);
@@ -415,9 +422,11 @@ internal static class AndroidTexturePayloadEncoder
             SupportsEtc2: false);
     }
 
-    internal static AndroidTextureEncoderDescriptor? DiscoverEtc2Encoder()
+    internal static AndroidTextureEncoderDescriptor? DiscoverEtc2Encoder() =>
+        DiscoverEtc2Encoder(Environment.GetEnvironmentVariable("XENGINE_ANDROID_ETC2COMP"));
+
+    internal static AndroidTextureEncoderDescriptor? DiscoverEtc2Encoder(string? configured)
     {
-        string? configured = Environment.GetEnvironmentVariable("XENGINE_ANDROID_ETC2COMP");
         if (string.IsNullOrWhiteSpace(configured) || !File.Exists(configured))
             return null;
 
@@ -600,8 +609,7 @@ internal static class AndroidTexturePayloadEncoder
             ? (sRgb ? "SRGB8" : "RGB8")
             : (sRgb ? "SRGBA8" : "RGBA8");
         string errorMetric = import.NormalMap ? "normalxyz" : "rec709";
-        string work = Path.Combine(Path.GetTempPath(), "XEngine", "AndroidTexture", guid.ToString("N") + "-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(work);
+        string work = Directory.CreateTempSubdirectory("xe-etc-").FullName;
         try
         {
             var settings = new PixelReadSettings(sourceWidth, sourceHeight, StorageType.Char, PixelMapping.RGBA);
@@ -619,15 +627,11 @@ internal static class AndroidTexturePayloadEncoder
 
                 string input = Path.Combine(work, $"{mip:D2}.png");
                 string ktx = Path.Combine(work, $"{mip:D2}.ktx");
-                level.Write(input, MagickFormat.Png32);
-                using var process = Start(encoder.ExecutablePath,
-                    [input, "-format", etcFormat, "-errormetric", errorMetric, "-effort", quality.ToString(System.Globalization.CultureInfo.InvariantCulture), "-jobs", "1", "-output", ktx]);
-                process.WaitForExit(120_000);
-                string error = process.StandardError.ReadToEnd();
-                string stdout = process.StandardOutput.ReadToEnd();
-                if (process.ExitCode != 0 || !File.Exists(ktx))
-                    throw new InvalidDataException($"etc2comp failed for mip {mip}: exit={process.ExitCode}, {SanitizeReason(error + stdout)}");
-                byte[] encoded = ReadKtxPayload(ktx, imageFormat, mipWidth, mipHeight);
+                using (var pixels = level.GetPixels())
+                    XEngine.Runtime.Capture.PngEncoder.Write(input, pixels.ToByteArray(PixelMapping.RGBA)
+                        ?? throw new InvalidDataException("Cannot read ETC2 mip pixels."), mipWidth, mipHeight);
+                byte[] encoded = EncodeEtcLevel(encoder, input, ktx, imageFormat, mipWidth, mipHeight,
+                    etcFormat, errorMetric, quality, jobs: 1);
                 output.Write(encoded, 0, encoded.Length);
             }
 
@@ -647,6 +651,36 @@ internal static class AndroidTexturePayloadEncoder
         {
             try { Directory.Delete(work, recursive: true); }
             catch { }
+        }
+    }
+
+    // World pages use the same pinned encoder and KTX validation. Use
+    // asynchronous drains to avoid waiting on a child with full output pipes.
+    internal static byte[] EncodeEtcLevel(AndroidTextureEncoderDescriptor encoder, string input, string ktx,
+        TextureImageFormat imageFormat, int width, int height, string etcFormat, string errorMetric,
+        int quality, int jobs)
+    {
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        for (int attempt = 0; ; attempt++)
+        {
+            File.Delete(ktx);
+            using var process = Start(encoder.ExecutablePath,
+                [input, "-format", etcFormat, "-errormetric", errorMetric, "-effort", quality.ToString(culture),
+                    "-jobs", (attempt == 0 ? jobs : 1).ToString(culture), "-output", ktx]);
+            var stderr = process.StandardError.ReadToEndAsync();
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            if (!process.WaitForExit(120_000))
+            {
+                process.Kill();
+                process.WaitForExit();
+                throw new TimeoutException($"etc2comp timed out on {width}x{height}.");
+            }
+            string diagnostics = stderr.GetAwaiter().GetResult() + stdout.GetAwaiter().GetResult();
+            if (process.ExitCode == 0 && File.Exists(ktx))
+                return ReadKtxPayload(ktx, imageFormat, width, height);
+            // A native crash gets one clean serial retry. Never accept stale or partial output.
+            if (attempt != 0 || process.ExitCode >= 0)
+                throw new InvalidDataException($"etc2comp failed on {width}x{height}: exit={process.ExitCode}, {SanitizeReason(diagnostics)}");
         }
     }
 

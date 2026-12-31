@@ -705,6 +705,7 @@
   "buildprofile.import_overrides": "Override importazione risorse",
   "buildprofile.import_enabled": "Abilita override",
   "buildprofile.import_max_texture": "Dimensione massima texture",
+  "buildprofile.binary_variant": "Cartella delle varianti binarie",
   "buildprofile.import_uncompressed": "Forza senza compressione",
   "buildprofile.create_title": "Aggiungi profilo di compilazione",
   "buildprofile.create": "Crea",

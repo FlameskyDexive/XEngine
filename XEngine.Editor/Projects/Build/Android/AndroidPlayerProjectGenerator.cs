@@ -135,6 +135,7 @@ internal sealed class AndroidPlayerProjectOptions
     public int TargetSdkVersion { get; init; } = 37;
     public AndroidScreenOrientation ScreenOrientation { get; init; } = AndroidScreenOrientation.Unspecified;
     public bool ResizableActivity { get; init; } = true;
+    public bool ImmersiveMode { get; init; }
     public IReadOnlyList<string> AdditionalPermissions { get; init; } = Array.Empty<string>();
     public AndroidOutputMode OutputMode { get; init; } = AndroidOutputMode.ExportProject;
     public AndroidManagedStrippingMode ManagedStripping { get; init; } = AndroidManagedStrippingMode.Disabled;
@@ -162,6 +163,25 @@ internal sealed class AndroidPlayerProjectOptions
     public AndroidManagedDependencyCollection? ManagedDependencies { get; init; }
     public AndroidManagedTypeRootCollection? ManagedTypeRoots { get; init; }
     public string? NativeLibraryRoot { get; init; }
+    public string? WebGpuLibraryRoot { get; init; }
+
+    internal string GraphicsStartup => WebGpuLibraryRoot == null ? "" :
+        "XEngine.Runtime.RHI.GraphicsBackendSelection.AutoCandidatesOverride = " +
+        "[XEngine.Runtime.RHI.GraphicsBackend.WebGPU, XEngine.Runtime.RHI.GraphicsBackend.Vulkan];";
+
+    internal void CopyWebGpuLibraries(string output, IReadOnlyList<string> abis)
+    {
+        if (WebGpuLibraryRoot == null) return;
+        for (int i = 0; i < abis.Count; i++)
+        {
+            string source = Path.Combine(WebGpuLibraryRoot, abis[i], "libwgpu_native.so");
+            if (!File.Exists(source))
+                throw new FileNotFoundException($"Missing {abis[i]} wgpu-native v29.0.1.1. Run Tools/Install-AndroidWebGpu.ps1 -Abi {abis[i]}.", source);
+            string target = Path.Combine(output, "NativeLibraries", abis[i]);
+            Directory.CreateDirectory(target);
+            File.Copy(source, Path.Combine(target, "libwgpu_native.so"), overwrite: true);
+        }
+    }
     public AndroidPackageSizeBudget PackageSizeBudget { get; init; } = AndroidPackageSizeBudget.Disabled;
 }
 
@@ -183,7 +203,11 @@ internal sealed record AndroidPlayerProjectLayout(
     string? AssetManifestPath,
     XEngine.Runtime.AssetPackagingMode AssetPackagingMode,
     AndroidPackageSizeBudget PackageSizeBudget,
-    string? ToolchainPropsPath = null);
+    string? ToolchainPropsPath = null)
+{
+    // Multi-ABI SDK builds emit a single package with per-ABI subdirectories in obj.
+    internal string OutputRid => RuntimeIdentifiers.Count == 1 ? RuntimeIdentifiers[0] : string.Empty;
+}
 
 internal static partial class AndroidPlayerProjectGenerator
 {
@@ -276,6 +300,7 @@ internal static partial class AndroidPlayerProjectGenerator
         if (options.ManagedDependencies != null)
             await CopyManagedDependenciesAsync(options.ManagedDependencies, root, cancellationToken).ConfigureAwait(false);
         CopyNativeAudioLibraries(options.NativeLibraryRoot, root, nativeAudioAbis);
+        options.CopyWebGpuLibraries(root, abis);
 
         if (options.ShaderVariants != null)
         {
@@ -519,17 +544,20 @@ internal static partial class AndroidPlayerProjectGenerator
               </PropertyGroup>
               <ItemGroup>
                 <AndroidManifest Include="Properties/AndroidManifest.xml" />
-                <AndroidResource Include="Resources/mipmap/ic_launcher.png" />
-                <AndroidResource Include="Resources/values/**" />
+                <!-- The Android SDK may have already included these files in AutoImport.props.
+                     Preserve SDK metadata and still work with EnableDefaultAndroidItems=false. -->
+                <AndroidResource Include="Resources/mipmap/ic_launcher.png" Exclude="@(AndroidResource)" />
+                <AndroidResource Include="Resources/values/**" Exclude="@(AndroidResource)" />
                 {(string.IsNullOrWhiteSpace(options.ShaderPackageDirectory)
                     ? string.Empty
-                    : "<AndroidResource Include=\"Resources/raw/android_vulkan.xshaderpack\" />")}
+                    : "<AndroidResource Include=\"Resources/raw/android_vulkan.xshaderpack\" Exclude=\"@(AndroidResource)\" />")}
                 {(string.IsNullOrWhiteSpace(options.AssetPayloadDirectory)
                     ? string.Empty
-                    : "<AndroidAsset Include=\"Assets/xengine/**\" />")}
+                    : "<AndroidAsset Include=\"Assets/xengine/**\" Exclude=\"@(AndroidAsset)\" />")}
                 {trimDescriptor}
                 <ProguardConfiguration Include="r8/xengine-r8.rules" />
                 {CreateNativeAudioItems(nativeAudioAbis)}
+                {(options.WebGpuLibraryRoot == null ? "" : "<AndroidNativeLibrary Include=\"NativeLibraries/*/libwgpu_native.so\" Exclude=\"@(AndroidNativeLibrary)\" />")}
               </ItemGroup>
               {CreateManagedReferences(options.ManagedDependencies)}
               <Import Project="{ToolchainPropsRelativePath}" Condition="Exists('{ToolchainPropsRelativePath}')" />
@@ -678,6 +706,7 @@ internal static partial class AndroidPlayerProjectGenerator
                 InputManager.IInputDeviceListener
             {
                 private static readonly string[] s_declaredPermissions = {{declaredPermissions}};
+                private static readonly bool s_immersive = {{(options.ImmersiveMode ? "true" : "false")}};
                 private AndroidPlatformHost? _host;
                 private XEngineAndroidGame? _game;
                 private XEngineSurfaceView? _surfaceView;
@@ -714,6 +743,7 @@ internal static partial class AndroidPlayerProjectGenerator
                 protected override void OnCreate(Bundle? savedInstanceState)
                 {
                     base.OnCreate(savedInstanceState);
+                    {{options.GraphicsStartup}}
                     XEngine.Runtime.Application.IsPlayerBuild = true;
                     XEnginePlayerRoots.Preserve();
                     LogDeploymentBuildId(Intent);
@@ -850,6 +880,8 @@ internal static partial class AndroidPlayerProjectGenerator
                 public override void OnWindowFocusChanged(bool hasFocus)
                 {
                     base.OnWindowFocusChanged(hasFocus);
+                    if (hasFocus && s_immersive)
+                        HideSystemBars();
                     _host?.FocusChanged(hasFocus);
                 }
 
@@ -931,8 +963,11 @@ internal static partial class AndroidPlayerProjectGenerator
                     _framePosted = false;
                     if (!_resumed || _nativeWindow == nint.Zero)
                         return;
-                    _host?.Tick(frameTimeNanos);
+                    // Request the next vsync while the current callback is still on time.
+                    // Rendering and surface presentation can outlast this display interval.
+                    // Pause and SurfaceDestroyed cancel the pending callback via StopFrames.
                     ScheduleFrame();
+                    _host?.Tick(frameTimeNanos);
                 }
 
                 private void ScheduleFrame()
@@ -1049,6 +1084,25 @@ internal static partial class AndroidPlayerProjectGenerator
                     else if (_surfaceView.WindowToken != null)
                     {
                         manager?.HideSoftInputFromWindow(_surfaceView.WindowToken, HideSoftInputFlags.None);
+                    }
+                }
+
+                // Reassert only when the activity regains focus. A swipe must be
+                // able to reveal the navigation buttons while a game is running.
+                private void HideSystemBars()
+                {
+                    if (OperatingSystem.IsAndroidVersionAtLeast(30))
+                    {
+                        var controller = Window?.InsetsController;
+                        if (controller == null) return;
+                        controller.SystemBarsBehavior = (int)WindowInsetsControllerBehavior.ShowTransientBarsBySwipe;
+                        controller.Hide(global::Android.Views.WindowInsets.Type.SystemBars());
+                    }
+                    else if (Window?.DecorView is View decorView)
+                    {
+                        decorView.SystemUiVisibility = (StatusBarVisibility)(SystemUiFlags.LayoutStable |
+                            SystemUiFlags.LayoutFullscreen | SystemUiFlags.LayoutHideNavigation |
+                            SystemUiFlags.Fullscreen | SystemUiFlags.HideNavigation | SystemUiFlags.ImmersiveSticky);
                     }
                 }
 
@@ -2132,7 +2186,7 @@ internal static partial class AndroidPlayerProjectGenerator
                     PlayerSettingsLoader.ApplyAssetConfig(_assetProvider);
                     {{backendInitialization}}
                     DeferBundleTextureVariantVerification(
-                        source, packagedAssets, {{(mode == "AssetBundle" ? "bundlePackageRoots" : "Array.Empty<string>()")}},
+                        {{(mode == "XEnginePak" ? "_assetProvider" : "source")}}, packagedAssets, {{(mode == "AssetBundle" ? "bundlePackageRoots" : "Array.Empty<string>()")}},
                         textureContract, noBackupPath);
                     global::Android.Util.Log.Info(
                         "XEngine",
@@ -2144,7 +2198,7 @@ internal static partial class AndroidPlayerProjectGenerator
                 }
 
                 // Hashes the directly readable texture payloads against the packaged-payload hashes of
-                // the texture variants contract. Bundle-backed payloads are returned pending.
+                // the texture variants contract. Container-backed payloads are returned pending.
                 private static TextureVariantContract VerifyTextureVariantContract(
                     IAssetStreamProvider source,
                     IReadOnlyDictionary<string, long> packagedAssets,
@@ -2185,12 +2239,16 @@ internal static partial class AndroidPlayerProjectGenerator
                         string contentPath = "Content/" + payloadPath;
                         if (!packagedAssets.ContainsKey(contentPath))
                         {
-                            // AssetBundle payloads are addressed through their package manifest rather
-                            // than a top-level {guid}.asset file.
-                            if (bundlePackageRoots.Count > 0 &&
+                            string? container = texture.TryGetProperty("container", out JsonElement location)
+                                && location.ValueKind == JsonValueKind.String ? location.GetString() : null;
+                            bool inPak = container?.EndsWith(".xenginepak", StringComparison.OrdinalIgnoreCase) == true;
+                            if (inPak && !packagedAssets.ContainsKey(container!))
+                                throw new InvalidDataException("Android texture archive missing: " + container);
+                            if ((inPak || bundlePackageRoots.Count > 0) &&
                                 Guid.TryParse(texture.GetProperty("guid").GetString(), out Guid textureGuid))
                             {
-                                contract.Pending.Add(new TextureVariantContractEntry(textureGuid, payloadPath, expectedHash));
+                                if (inPak) contract.Paks.Add(container!);
+                                contract.Pending.Add(new TextureVariantContractEntry(textureGuid, payloadPath, expectedHash, container));
                             }
                             else
                             {
@@ -2242,7 +2300,7 @@ internal static partial class AndroidPlayerProjectGenerator
                     TextureVariantContract contract,
                     string noBackupPath)
                 {
-                    if (contract.Pending.Count == 0 || bundlePackageRoots.Count == 0)
+                    if (contract.Pending.Count == 0 || (bundlePackageRoots.Count == 0 && contract.Paks.Count == 0))
                         return;
                     bool requested = Intent?.GetBooleanExtra(VerifyTextureVariantsIntentExtra, false) ?? false;
                     string markerPath = global::System.IO.Path.Combine(noBackupPath, TextureVariantsVerifiedMarkerFile);
@@ -2261,7 +2319,7 @@ internal static partial class AndroidPlayerProjectGenerator
                         global::Android.Util.Log.Info(
                             "XEngine",
                             "texture variants contract deferred=" + contract.Pending.Count +
-                            " skipped=" + contract.Skipped + " (bundle verification is off; start with --ez " +
+                            " skipped=" + contract.Skipped + " (container verification is off; start with --ez " +
                             VerifyTextureVariantsIntentExtra + " true to verify)");
                         return;
                     }
@@ -2286,6 +2344,40 @@ internal static partial class AndroidPlayerProjectGenerator
                     try
                     {
                         using SHA256 sha = SHA256.Create();
+                        if (contract.Paks.Count != 0)
+                        {
+                            // The player has materialized seekable package files already.
+                            // Avoid buffering the entire APK archive again during verification.
+                            var pending = new Dictionary<Guid, TextureVariantContractEntry>();
+                            foreach (var check in contract.Pending) pending.Add(check.Guid, check);
+                            foreach (string path in contract.Paks)
+                            {
+                                cancellationToken.ThrowIfCancellationRequested();
+                                using var stream = source.OpenRead(path)
+                                    ?? throw new InvalidDataException("Cannot read texture archive " + path);
+                                if (!stream.CanSeek)
+                                    throw new InvalidDataException("Texture archive is not seekable: " + path);
+                                using var pak = new global::System.IO.Compression.ZipArchive(
+                                    stream, global::System.IO.Compression.ZipArchiveMode.Read);
+                                foreach (var item in pak.Entries)
+                                {
+                                    cancellationToken.ThrowIfCancellationRequested();
+                                    if (!Guid.TryParse(global::System.IO.Path.GetFileNameWithoutExtension(item.FullName), out Guid guid) ||
+                                        !pending.Remove(guid, out var check))
+                                        continue;
+                                    if (!string.Equals(check.Container, path, StringComparison.Ordinal))
+                                        throw new InvalidDataException("Unexpected archive for texture " + check.PayloadPath);
+                                    using var payload = item.Open();
+                                    string actualHash = Convert.ToHexString(sha.ComputeHash(payload));
+                                    if (!string.Equals(actualHash, check.ExpectedHash, StringComparison.OrdinalIgnoreCase))
+                                        throw new InvalidDataException("Android texture payload hash mismatch for " + check.PayloadPath);
+                                    contract.Verified++;
+                                }
+                            }
+                            if (pending.Count != 0)
+                                throw new InvalidDataException("Missing textures in Android archives: " + pending.Count);
+                            contract.Pending.Clear();
+                        }
                         for (int rootIndex = 0; rootIndex < bundlePackageRoots.Count && contract.Pending.Count > 0; rootIndex++)
                         {
                             IReadOnlyList<string> files = source.GetFiles(bundlePackageRoots[rootIndex], ".bundle");
@@ -2315,12 +2407,14 @@ internal static partial class AndroidPlayerProjectGenerator
                             }
                         }
 
-                        TryWriteVerifiedStamp(markerPath, stamp);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (contract.Pending.Count == 0)
+                            TryWriteVerifiedStamp(markerPath, stamp);
                         global::Android.Util.Log.Info(
                             "XEngine",
                             "texture variants contract verified=" + contract.Verified +
                             " skipped=" + (contract.Skipped + contract.Pending.Count) +
-                            " bundles=" + bundles + " ms=" + stopwatch.ElapsedMilliseconds);
+                            " bundles=" + bundles + " paks=" + contract.Paks.Count + " ms=" + stopwatch.ElapsedMilliseconds);
                     }
                     catch (Exception exception) when (exception is global::System.OperationCanceledException or global::System.ObjectDisposedException)
                     {
@@ -2397,9 +2491,10 @@ internal static partial class AndroidPlayerProjectGenerator
                     internal int Verified;
                     internal int Skipped;
                     internal readonly List<TextureVariantContractEntry> Pending = new();
+                    internal readonly HashSet<string> Paks = new(StringComparer.Ordinal);
                 }
 
-                private readonly record struct TextureVariantContractEntry(Guid Guid, string PayloadPath, string ExpectedHash);
+                private readonly record struct TextureVariantContractEntry(Guid Guid, string PayloadPath, string ExpectedHash, string? Container);
 
                 private void DisposeAssetHost()
                 {
@@ -2585,7 +2680,7 @@ internal static partial class AndroidPlayerProjectGenerator
         for (int i = 0; i < nativeAudioAbis.Count; i++)
         {
             string path = $"NativeLibraries/{nativeAudioAbis[i]}/libminiaudioex.so";
-            builder.Append("<AndroidNativeLibrary Include=\"").Append(path).AppendLine("\" />");
+            builder.Append("<AndroidNativeLibrary Include=\"").Append(path).AppendLine("\" Exclude=\"@(AndroidNativeLibrary)\" />");
         }
         return builder.ToString().TrimEnd();
     }

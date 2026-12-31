@@ -705,6 +705,7 @@
   "buildprofile.import_overrides": "Nadpisania importu zasobów",
   "buildprofile.import_enabled": "Włącz nadpisania",
   "buildprofile.import_max_texture": "Maksymalny rozmiar tekstury",
+  "buildprofile.binary_variant": "Folder wariantu binarnego",
   "buildprofile.import_uncompressed": "Wymuś brak kompresji",
   "buildprofile.create_title": "Dodaj profil kompilacji",
   "buildprofile.create": "Utwórz",

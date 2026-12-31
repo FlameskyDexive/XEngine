@@ -705,6 +705,7 @@
   "buildprofile.import_overrides": "アセットインポートの上書き",
   "buildprofile.import_enabled": "上書きを有効化",
   "buildprofile.import_max_texture": "最大テクスチャサイズ",
+  "buildprofile.binary_variant": "バイナリバリアントのフォルダー",
   "buildprofile.import_uncompressed": "非圧縮を強制",
   "buildprofile.create_title": "ビルドプロファイルを追加",
   "buildprofile.create": "作成",

@@ -20,10 +20,11 @@ internal static class WebManagedPlayerSource
         string packagingMode = options.PackagingMode.ToString();
         MiniGamePlatformDescriptor descriptor = MiniGamePlatformRegistry.Get(options.SubTarget);
         string audioKind = options.SubTarget == WebSubTarget.Browser ? "webaudio" : "inner";
-        string preferredBackend = descriptor.AllowWebGpu
+        bool includeWebGpu = descriptor.AllowWebGpu && (options.Features?.EnableWebGpu ?? true);
+        string preferredBackend = includeWebGpu
             ? "GraphicsBackend.Auto"
             : "GraphicsBackend.WebGL2";
-        string allowWebGpu = descriptor.AllowWebGpu ? "true" : "false";
+        string allowWebGpu = includeWebGpu ? "true" : "false";
         string platformKind = options.SubTarget switch
         {
             WebSubTarget.WeChat => "MiniGamePlatformKind.WeChat",
@@ -45,6 +46,12 @@ internal static class WebManagedPlayerSource
             ? $"MiniGamePlatformService.Shared.ConfigurePlatformKind({platformKind});\n                    "
             : $"MiniGamePlatformService.Shared.ConfigurePlatformKind({platformKind});\n                    MiniGamePlayerPrefsStore.Install();\n                    BrowserAssetHost.InstallPackage();\n                    ";
         bool miniGame = options.SubTarget != WebSubTarget.Browser;
+        string mountBrowserPackage = miniGame ? string.Empty : $$"""
+                    if (BrowserAssetHost.Package != null)
+                        BrowserAssetHost.BindPlayerIfConfigured(
+                            AssetPackagingMode.{{packagingMode}},
+                            new Guid("{{defaultSceneGuid}}"));
+            """;
         string jsHostUsings = miniGame
             ? """
             using System.Reflection;
@@ -93,7 +100,8 @@ internal static class WebManagedPlayerSource
                     {
                         Console.WriteLine("[XEngine] MiniGame C# host attach");
                         s_host!.BindMiniGameHostBridge();
-                        s_host.AttachDefaultCanvas(preferWebGpu: false, loadGame: true);
+                        s_host.AttachDefaultCanvas(preferWebGpu: {{allowWebGpu}} &&
+                            Environment.GetEnvironmentVariable("XENGINE_WEBGPU_READY") == "1", loadGame: true);
                         var attach = s_host.LastCanvasAttach;
                         Console.WriteLine("[XEngine] MiniGame C# canvas " + attach.Width + "x" + attach.Height + " via " + attach.Source);
                         s_host.Resume();
@@ -157,7 +165,9 @@ internal static class WebManagedPlayerSource
                 public static void AttachCanvas(int width, int height, int preferWebGpu)
                 {
                     EnsureStarted();
-                    s_host!.AttachCanvas({{selector}}, width, height, preferWebGpu != 0 && {{allowWebGpu}});
+                    if (s_host!.Stats.IsSurfaceAttached) return;
+                    {{mountBrowserPackage}}
+                    s_host.AttachCanvas({{selector}}, width, height, preferWebGpu != 0 && {{allowWebGpu}});
                     s_host.Resume();
                 }
 
@@ -167,6 +177,11 @@ internal static class WebManagedPlayerSource
                     EnsureStarted();
                     if (string.IsNullOrEmpty(href) || href == "package:")
                         BrowserAssetHost.InstallPackage();
+                    else if (href.StartsWith("package:", StringComparison.Ordinal))
+                        BrowserAssetHost.InstallPackage(new System.Net.Http.HttpClient
+                        {
+                            BaseAddress = new System.Uri(href.Substring("package:".Length), System.UriKind.Absolute)
+                        }, "Content/", ownsCdnClient: true);
                     else
                         BrowserAssetHost.Install(href);
                 }
@@ -175,7 +190,35 @@ internal static class WebManagedPlayerSource
                 public static void InstallPackageFile(string path, byte[] data)
                 {
                     EnsureStarted();
-                    BrowserAssetHost.AddPackageFile(path, data);
+                    // JSExport creates a fresh managed array. There is no other
+                    // managed owner, so the package can retain this array.
+                    BrowserAssetHost.AddPackageFile(path, data, takeOwnership: true);
+                }
+
+                // A JSExport byte[] argument crosses the marshaller through
+                // an equally large temporary block. For large browser paks
+                // expose the final array as a short-lived JS memory view.
+                private static byte[]? s_packageUpload;
+
+                [JSExport]
+                [return: JSMarshalAs<JSType.MemoryView>]
+                public static ArraySegment<byte> BeginPackageFile(int size)
+                {
+                    EnsureStarted();
+                    if (s_packageUpload != null)
+                        throw new InvalidOperationException("Another package upload is in progress.");
+                    s_packageUpload = new byte[size];
+                    return new ArraySegment<byte>(s_packageUpload);
+                }
+
+                [JSExport]
+                public static void EndPackageFile(string path)
+                {
+                    byte[] bytes = s_packageUpload ??
+                        throw new InvalidOperationException("No package upload in progress.");
+                    s_packageUpload = null;
+                    if (!string.IsNullOrEmpty(path))
+                        BrowserAssetHost.AddPackageFile(path, bytes, takeOwnership: true);
                 }
 
                 [JSExport]

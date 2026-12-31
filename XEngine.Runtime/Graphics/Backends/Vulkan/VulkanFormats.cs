@@ -13,7 +13,7 @@ internal static class VulkanFormats
     public static int BytesPerPixel(TextureImageFormat format) => format switch
     {
         TextureImageFormat.Color4b or TextureImageFormat.Color4bSrgb => 4,
-        TextureImageFormat.Byte => 1,
+        TextureImageFormat.Byte or TextureImageFormat.R8Unorm => 1,
         TextureImageFormat.Short => 2,
         TextureImageFormat.Short2 => 4,
         TextureImageFormat.Short3 => 6,
@@ -54,6 +54,7 @@ internal static class VulkanFormats
         TextureImageFormat.Color4b => Format.R8G8B8A8Unorm,
         TextureImageFormat.Color4bSrgb => Format.R8G8B8A8Srgb,
         TextureImageFormat.Byte => Format.R8Uint,
+        TextureImageFormat.R8Unorm => Format.R8Unorm,
         TextureImageFormat.Float => Format.R32Sfloat,
         TextureImageFormat.Float2 => Format.R32G32Sfloat,
         TextureImageFormat.Float3 => Format.R32G32B32Sfloat,

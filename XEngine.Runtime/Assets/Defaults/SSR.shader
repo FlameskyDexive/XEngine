@@ -691,7 +691,8 @@ Pass "Combine"
     {
         #include "XEngineCG"
         struct PSInput { float4 position : SV_Position; float2 TexCoords : TEXCOORD0; };
-        cbuffer SSRCombinePS : register(b2) { int _UseFresnel; float3 _SSRCombinePadding; };
+        // A float3 would start at offset 16 under WGSL alignment and double this block.
+        cbuffer SSRCombinePS : register(b2) { int _UseFresnel; float _SSRCombinePad0; float2 _SSRCombinePad1; };
         Texture2D _MainTex : register(t0); SamplerState _MainTexSampler : register(s0);
         Texture2D _ReflectionBuffer : register(t1); SamplerState _ReflectionBufferSampler : register(s1);
         Texture2D _CameraDepthTexture : register(t2); SamplerState _CameraDepthSampler : register(s2);

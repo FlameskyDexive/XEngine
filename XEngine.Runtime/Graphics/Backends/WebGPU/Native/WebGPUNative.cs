@@ -19,6 +19,8 @@ internal static unsafe class WebGPUNative
     internal const string HeaderRevision = "wgpu-native v29.0.1.1 / unified webgpu.h";
 #if XENGINE_WEB
     internal const string NativeLibraryName = "xengine_webgpu";
+#elif XENGINE_ANDROID
+    internal const string NativeLibraryName = "libwgpu_native.so";
 #else
     internal const string NativeLibraryName = "wgpu_native";
 #endif
@@ -47,6 +49,14 @@ internal static unsafe class WebGPUNative
 
     [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
     internal static extern WGPUStatus wgpuAdapterGetLimits(nint adapter, WGPULimits* limits);
+
+#if !XENGINE_WEB
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern uint wgpuAdapterHasFeature(nint adapter, WGPUFeatureName feature);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern uint wgpuDeviceHasFeature(nint device, WGPUFeatureName feature);
+#endif
 
     [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void wgpuAdapterInfoFreeMembers(WGPUAdapterInfo info);
@@ -132,6 +142,37 @@ internal static unsafe class WebGPUNative
 
     [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
     internal static extern nint wgpuDeviceCreateRenderPipeline(nint device, WGPURenderPipelineDescriptor* descriptor);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern nint wgpuDeviceCreateComputePipeline(nint device, WGPUComputePipelineDescriptor* descriptor);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void wgpuComputePipelineRelease(nint pipeline);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern nint wgpuCommandEncoderBeginComputePass(nint encoder, void* descriptor);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void wgpuComputePassEncoderSetPipeline(nint pass, nint pipeline);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void wgpuComputePassEncoderSetBindGroup(
+        nint pass, uint groupIndex, nint group, nuint dynamicOffsetCount, uint* dynamicOffsets);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void wgpuComputePassEncoderDispatchWorkgroups(nint pass, uint x, uint y, uint z);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void wgpuComputePassEncoderDispatchWorkgroupsIndirect(nint pass, nint args, ulong offset);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void wgpuComputePassEncoderEnd(nint pass);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void wgpuComputePassEncoderRelease(nint pass);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void wgpuRenderPassEncoderDrawIndexedIndirect(nint pass, nint args, ulong offset);
 
     [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
     internal static extern nint wgpuDeviceCreateBindGroup(nint device, WGPUBindGroupDescriptor* descriptor);
@@ -299,6 +340,12 @@ internal static unsafe class WebGPUNative
     internal static extern void wgpuShaderModuleRelease(nint shaderModule);
 
 #if XENGINE_WEB
+    [DllImport("xengine_webgpu", EntryPoint = "xengine_webgpu_import_adapter", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern nint ImportAdapter(nint instance);
+
+    [DllImport("xengine_webgpu", EntryPoint = "xengine_webgpu_import_device", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern nint ImportDevice(nint adapter);
+
     [DllImport("xengine_webgpu", EntryPoint = "xengine_webgpu_create_canvas_surface", CallingConvention = CallingConvention.Cdecl)]
     internal static extern nint CreateCanvasSurface(nint instance, byte* selector);
 #endif

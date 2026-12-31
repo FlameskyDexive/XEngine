@@ -131,7 +131,8 @@ public sealed class Cubemap : Texture, ISerializable
         switch (ImageFormat)
         {
             case TextureImageFormat.Color4b: return 4;
-            case TextureImageFormat.Byte: return 1;
+            case TextureImageFormat.Byte:
+            case TextureImageFormat.R8Unorm: return 1;
             case TextureImageFormat.Float: return 4;
             case TextureImageFormat.Float2: return 8;
             case TextureImageFormat.Float3: return 12;

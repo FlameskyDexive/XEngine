@@ -614,6 +614,7 @@ internal static class AndroidNativeAotManagedPlayerSource
             #if !XENGINE_ANDROID
                             XEngine.Runtime.Debug.OnLog += ForwardLog;
             #endif
+                            {{options.GraphicsStartup}}
                             Application.IsPlayerBuild = true;
                             Application.ConfigureRuntimePlatform(ApplicationRuntimePlatform.Android);
                             Application.ConfigurePlatformPaths(

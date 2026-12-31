@@ -31,6 +31,22 @@ public sealed class SceneLightSystem : IDisposable
     /// single frame. Bump <see cref="ShaderConfig.MaxShadowCasters"/> (C# + ShaderLibrary) together.</summary>
     public const int MaxShadowCasters = ShaderConfig.MaxShadowCasters;
 
+    // The shader layout fixes these names. Reuse them for every camera and light.
+    private static readonly string[] s_CascadeShadowMatrixNames = ShadowNames("_CascadeShadowMatrix", 4, indexed: false);
+    private static readonly string[] s_CascadeAtlasParamsNames = ShadowNames("_CascadeAtlasParams", 4, indexed: false);
+    private static readonly string[] s_PointShadowMatricesNames = ShadowNames("_PointShadowMatrices", MaxShadowCasters * 6);
+    private static readonly string[] s_PointShadowFaceParamsNames = ShadowNames("_PointShadowFaceParams", MaxShadowCasters * 6);
+    private static readonly string[] s_SpotShadowMatricesNames = ShadowNames("_SpotShadowMatrices", MaxShadowCasters);
+    private static readonly string[] s_SpotShadowAtlasParamsNames = ShadowNames("_SpotShadowAtlasParams", MaxShadowCasters);
+
+    private static string[] ShadowNames(string prefix, int count, bool indexed = true)
+    {
+        var names = new string[count];
+        for (int i = 0; i < count; i++)
+            names[i] = indexed ? $"{prefix}[{i}]" : $"{prefix}{i}";
+        return names;
+    }
+
     /// <summary>
     /// Master switch for the clustered light-list path (P3.2). When false (or when a camera's
     /// cluster build is skipped) the shaders fall back to the per-fragment BVH walk via the
@@ -65,6 +81,7 @@ public sealed class SceneLightSystem : IDisposable
     // Per-frame results.
     private IRenderableLight _directional;
     private IRenderableLight _secondaryDirectional;
+    private bool _allowShadowMaps = true;
     private readonly List<IRenderableLight> _shadowCasters = new();
     private readonly List<(IRenderableLight light, float distSq)> _localCandidates = new();
     private readonly List<IRenderableLight> _toRemove = new();
@@ -98,7 +115,7 @@ public sealed class SceneLightSystem : IDisposable
     {
         get
         {
-            if (!QualitySettings.ShadowsEnabled)
+            if (!_allowShadowMaps || !QualitySettings.ShadowsEnabled)
                 return false;
             if (_shadowCasters.Count > 0)
                 return true;
@@ -121,6 +138,12 @@ public sealed class SceneLightSystem : IDisposable
     /// </para>
     /// </summary>
     public void Reconcile(IReadOnlyList<IRenderableLight> lights, Float3 cameraPos, LayerMask cullingMask)
+        => ReconcileView(lights, cameraPos, cullingMask, true, null);
+
+    // The input is the full shadow pass list, including offscreen casters.
+    // Null denotes a caller which owns the caster list or a preserved atlas.
+    internal void ReconcileView(IReadOnlyList<IRenderableLight> lights, Float3 cameraPos, LayerMask cullingMask,
+        bool allowShadowMaps, List<IRenderable>? renderables)
     {
         _ = cullingMask; // see remark above
         _seenThisFrame.Clear();
@@ -204,6 +227,11 @@ public sealed class SceneLightSystem : IDisposable
                 float dSq = (float)Float3.DistanceSquared(cameraPos, light.GetLightPosition());
                 _localCandidates.Add((light, dSq));
             }
+            else
+            {
+                // A light can disable casting without leaving its BVH.
+                (isStatic ? _staticBVH : _dynamicBVH).SetShadowSlot(light, -1);
+            }
         }
 
         _directional = bestDirectional;
@@ -226,9 +254,21 @@ public sealed class SceneLightSystem : IDisposable
         // Pick closest-N shadow casters. Reset every registered light's slot to -1 first so
         // anything that lost its slot this frame samples as unshadowed. We only need to touch
         // slots whose current value disagrees with the new assignment.
-        _localCandidates.Sort(s_nearestFirst);
+        _allowShadowMaps = allowShadowMaps && QualitySettings.ShadowsEnabled;
+        if (_allowShadowMaps && renderables != null &&
+            (_localCandidates.Count != 0 || _directional?.DoCastShadows() == true))
+        {
+            _allowShadowMaps = false;
+            for (int i = 0; i < renderables.Count; i++)
+            {
+                if (renderables[i].ShadowCastingMode == ShadowCastingMode.Off) continue;
+                _allowShadowMaps = true;
+                break;
+            }
+        }
+        if (_allowShadowMaps) _localCandidates.Sort(s_nearestFirst);
 
-        int casterCount = Math.Min(MaxShadowCasters, _localCandidates.Count);
+        int casterCount = _allowShadowMaps ? Math.Min(MaxShadowCasters, _localCandidates.Count) : 0;
         for (int i = 0; i < casterCount; i++)
         {
             var l = _localCandidates[i].light;
@@ -421,6 +461,9 @@ public sealed class SceneLightSystem : IDisposable
         }
 
         var data = _directional.GetForwardLightData();
+        // Never expose stale cascade transforms from a previous camera. The
+        // light itself remains unchanged for offscreen GI visibility rays.
+        if (!_allowShadowMaps) data.ShadowEnabled = false;
         // Direct lighting wants the raw direction; intensity applies the same * 8 scaling the
         // legacy ForwardLightManager did so existing scenes look identical at low light counts.
         cmd.SetGlobalInt("_DirectionalLightEnabled", 1);
@@ -446,9 +489,9 @@ public sealed class SceneLightSystem : IDisposable
         {
             for (int c = 0; c < 4; c++)
             {
-                cmd.SetGlobalMatrix($"_CascadeShadowMatrix{c}",
+                cmd.SetGlobalMatrix(s_CascadeShadowMatrixNames[c],
                     c < data.CascadeCount ? data.CascadeShadowMatrices[c] : Float4x4.Identity);
-                cmd.SetGlobalVector($"_CascadeAtlasParams{c}",
+                cmd.SetGlobalVector(s_CascadeAtlasParamsNames[c],
                     c < data.CascadeCount ? data.CascadeAtlasParams[c] : Float4.Zero);
             }
         }
@@ -482,14 +525,14 @@ public sealed class SceneLightSystem : IDisposable
                 for (int f = 0; f < 6; f++)
                 {
                     int idx = i * 6 + f;
-                    cmd.SetGlobalMatrix($"_PointShadowMatrices[{idx}]", Float4x4.Identity);
-                    cmd.SetGlobalVector($"_PointShadowFaceParams[{idx}]", Float4.Zero);
+                    cmd.SetGlobalMatrix(s_PointShadowMatricesNames[idx], Float4x4.Identity);
+                    cmd.SetGlobalVector(s_PointShadowFaceParamsNames[idx], Float4.Zero);
                 }
             }
             else if (_slotKind[i] == 2)
             {
-                cmd.SetGlobalMatrix($"_SpotShadowMatrices[{i}]", Float4x4.Identity);
-                cmd.SetGlobalVector($"_SpotShadowAtlasParams[{i}]", Float4.Zero);
+                cmd.SetGlobalMatrix(s_SpotShadowMatricesNames[i], Float4x4.Identity);
+                cmd.SetGlobalVector(s_SpotShadowAtlasParamsNames[i], Float4.Zero);
             }
             _slotKind[i] = 0;
         }
@@ -507,16 +550,16 @@ public sealed class SceneLightSystem : IDisposable
                     for (int f = 0; f < 6; f++)
                     {
                         int idx = slot * 6 + f;
-                        cmd.SetGlobalMatrix($"_PointShadowMatrices[{idx}]", data.PointShadowMatrices[f]);
-                        cmd.SetGlobalVector($"_PointShadowFaceParams[{idx}]", data.PointShadowFaceParams[f]);
+                        cmd.SetGlobalMatrix(s_PointShadowMatricesNames[idx], data.PointShadowMatrices[f]);
+                        cmd.SetGlobalVector(s_PointShadowFaceParamsNames[idx], data.PointShadowFaceParams[f]);
                     }
                     _slotKind[slot] = 1;
                 }
             }
             else if (data.Type == LightType.Spot)
             {
-                cmd.SetGlobalMatrix($"_SpotShadowMatrices[{slot}]", data.SpotShadowMatrix);
-                cmd.SetGlobalVector($"_SpotShadowAtlasParams[{slot}]", data.SpotShadowAtlasParams);
+                cmd.SetGlobalMatrix(s_SpotShadowMatricesNames[slot], data.SpotShadowMatrix);
+                cmd.SetGlobalVector(s_SpotShadowAtlasParamsNames[slot], data.SpotShadowAtlasParams);
                 _slotKind[slot] = 2;
             }
         }

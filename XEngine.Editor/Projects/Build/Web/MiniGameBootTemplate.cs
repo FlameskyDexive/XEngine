@@ -33,7 +33,7 @@ internal static class MiniGameBootTemplate
     }
 
     internal static string CreateSharedBootJs() =>
-        """
+        WebHostTemplates.PrepareWebGpu + "\n" + """
         // XEngine shared mini-game runtime boot core.
         // Platform-agnostic: communicates with the container exclusively via pal (pal/xengine-pal.js).
         // Runtime wasm MUST be instantiated from a code-package path; never fetch runtime wasm.
@@ -87,6 +87,7 @@ internal static class MiniGameBootTemplate
           globalThis.Module = globalThis.Module || {};
           Module.canvas = canvas;
           Module.onAbort = function (what) {
+            globalThis.__xengineWasmError = String(what);
             console.error('[XEngine] ' + label + ' wasm abort', what);
           };
           Module.printErr = function (text) {
@@ -252,11 +253,13 @@ internal static class MiniGameBootTemplate
             return new Uint8Array(out);
           }
 
+          const startupBundles = Object.create(null);
           function packageFileExists(rel) {
+            if (startupBundles[rel]) return true;
             return P.fileExists(rel);
           }
           function readPackageFile(rel) {
-            return P.readFileSync(rel);
+            return P.readFileSync(startupBundles[rel] || rel);
           }
           function readUtf8PackageFile(rel) {
             const raw = P.readFileSync(rel, 'utf8');
@@ -917,7 +920,26 @@ internal static class MiniGameBootTemplate
           }
 
           function loadCdnSubpackage() {
-            return loadBootAssetSubpackages();
+            return loadBootAssetSubpackages().then(function () {
+              if (!P.cdnBaseUrl || !packageFileExists('cdn/package-index.json'))
+                return;
+              const index = JSON.parse(readUtf8PackageFile('cdn/package-index.json'));
+              if (index.deliveryMode !== 'HybridFirstSceneAndCdn')
+                return;
+              // Startup bundles include procedural Resources.Load dependencies that are
+              // not serialized in the initial scene. Make them available to synchronous
+              // player reads before entering Main. Other groups remain demand-loaded.
+              const root = P.cdnBaseUrl.replace(/\/+$/, '') + '/';
+              const tasks = [];
+              for (const path of index.files || []) {
+                if (!/(?:_Startup_.*\.bundle|\.xenginepak)$/i.test(path)) continue;
+                const url = root + path.split('/').map(encodeURIComponent).join('/');
+                tasks.push(downloadCdn(url, null, 0).then(function (local) {
+                  startupBundles['cdn/' + path] = local;
+                }));
+              }
+              return Promise.all(tasks);
+            });
           }
 
           function exportKeySummary(value, depth) {
@@ -1042,6 +1064,9 @@ internal static class MiniGameBootTemplate
               .withConfig({
                 environmentVariables: {
                   DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1',
+                  XENGINE_WEBGPU_READY: globalThis.__xengineHasWebGpu ? "1" : "0",
+                  XENGINE_WEBGPU_ETC2: xengineEnabledTexture('texture-compression-etc2'),
+                  XENGINE_WEBGPU_ASTC: xengineEnabledTexture('texture-compression-astc'),
                   XENGINE_CANVAS_WIDTH: String(canvas.width),
                   XENGINE_CANVAS_HEIGHT: String(canvas.height),
                   XENGINE_MINIGAME_PLATFORM: label,
@@ -1076,7 +1101,8 @@ internal static class MiniGameBootTemplate
                   return loadPlayerExports(api);
                 }).then(function (player) {
                   if (player) {
-                    player.SetAssetBase('package:');
+                    // Main installed the package provider before creating the renderer.
+                    // Replacing it here disposes the live shader and bundle providers.
                     bindPlayerHooks(player);
                   }
                   globalThis.__xengineMonoReady = true;
@@ -1114,7 +1140,10 @@ internal static class MiniGameBootTemplate
 
           function bootNativeWasm() {
             console.warn('[XEngine] ' + label + ' boot start');
-            return loadCodeSubpackages().then(function () {
+            const gpu = P.allowWebGpu && globalThis.__xengineHasWebGpu && globalThis.navigator ? globalThis.navigator.gpu : null;
+            if (P.allowWebGpu && !gpu)
+              console.warn('[XEngine] ' + label + ' WebGPU not exposed, using WebGL2');
+            return Promise.all([loadCodeSubpackages(), loadCdnSubpackage(), xenginePrepareWebGpu(gpu)]).then(function () {
               return bootMonoRuntime();
             }).catch(function (err) {
               console.warn('[XEngine] ' + label + ' bootNativeWasm failed:', err);
@@ -1140,7 +1169,9 @@ internal static class MiniGameBootTemplate
               const gpuArg = (P.allowWebGpu && globalThis.__xengineHasWebGpu) ? 1 : 0;
               player.AttachCanvas(canvas.width, canvas.height, gpuArg);
             } catch (e) {
-              console.warn('[XEngine] ' + label + ' player attach skipped:', e);
+              globalThis.__xengineWasmError = String(e);
+              console.error('[XEngine] ' + label + ' player attach failed:', e);
+              throw e;
             }
           }
 
@@ -1310,7 +1341,6 @@ internal static class MiniGameBootTemplate
             forwardImeInput(res && res.value, true);
           });
 
-          loadCdnSubpackage();
           bootNativeWasm();
           startLoop();
 

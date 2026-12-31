@@ -841,6 +841,9 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
                     v => { profile.AssetImportOverrides.MaxTextureSize = Math.Max(0, v); SaveActiveProfile(); })
                     .Min(0).Show(), separator: false);
 
+            EditorGUI.SettingsRow(paper, "bp_prof_imp_bytes", Loc.Get("buildprofile.binary_variant"), () =>
+                Origami.TextField(paper, "bp_prof_imp_bytes_v", profile.AssetImportOverrides.BinaryVariant,
+                    v => { profile.AssetImportOverrides.BinaryVariant = v; SaveActiveProfile(); }).Show(), separator: false);
             EditorGUI.SettingsToggle(paper, "bp_prof_imp_unc", Loc.Get("buildprofile.import_uncompressed"),
                 profile.AssetImportOverrides.ForceUncompressed,
                 v => { profile.AssetImportOverrides.ForceUncompressed = v; SaveActiveProfile(); }, separator: false);

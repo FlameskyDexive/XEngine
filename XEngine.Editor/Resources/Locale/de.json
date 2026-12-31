@@ -705,6 +705,7 @@
   "buildprofile.import_overrides": "Asset-Import überschreiben",
   "buildprofile.import_enabled": "Überschreibungen aktivieren",
   "buildprofile.import_max_texture": "Maximale Texturgröße",
+  "buildprofile.binary_variant": "Ordner für Binärvarianten",
   "buildprofile.import_uncompressed": "Unkomprimiert erzwingen",
   "buildprofile.create_title": "Build-Profil hinzufügen",
   "buildprofile.create": "Erstellen",

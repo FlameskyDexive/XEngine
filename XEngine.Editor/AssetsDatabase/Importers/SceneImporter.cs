@@ -19,7 +19,8 @@ public class SceneImporter : AssetImporter
 
     // 3: regenerate scenes cached by the pre-fix GameObject deserializer (which could drop every
     //    object to null). 4: record the media files of inline VideoClips as dependencies.
-    public override int Version => 4;
+    // 5: regenerate payloads written while a script type was unavailable.
+    public override int Version => 5;
 
     public override bool Import(ImportContext ctx)
     {

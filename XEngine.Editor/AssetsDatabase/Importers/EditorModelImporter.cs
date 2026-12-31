@@ -9,6 +9,8 @@ using XEngine.Runtime.AssetImporting;
 using XEngine.Animation.Humanoid;
 using XEngine.Runtime.MeshFeatures;
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.VirtualGeometry;
+using XEngine.Runtime.VirtualGeometry.Generation;
 using XEngine.Vector;
 
 using AnimationCurve = XEngine.Runtime.AnimationCurve;
@@ -60,7 +62,8 @@ public partial class EditorModelImporter : AssetImporter
     // v49: persisted per-Mesh Jitter triangle cook data and convex point-cloud input.
     // v50: persist Unity Mesh.lodCount metadata on imported model Mesh sub-assets.
     // v51: bake FBX geometric transform into normals, tangents, blend shapes, and negative-scale winding.
-    private const int BaseVersion = 51;
+    // v52: bind static model renderers directly to their baked virtual geometry sub-assets.
+    private const int BaseVersion = 52;
     public override int Version => BaseVersion + MeshFeatureRegistry.AggregateVersion;
 
     public override bool Import(ImportContext ctx)
@@ -302,8 +305,7 @@ public partial class EditorModelImporter : AssetImporter
             // running during importer.Import() above.
 
             // 2b. Generate mesh features (SDF, BVH, Prism, ...) per mesh, registered as sub-assets.
-            for (int i = 0; i < data.Meshes.Count; i++)
-                MeshFeatureImporter.GenerateAll(data.Meshes[i], ctx.Settings, ctx);
+            GenerateFeatures(ctx, usedModelSubAssetIds, data);
 
             // Keep imported CPU streams available to the importer and feature generators above.
             // The Read/Write setting restricts script-facing Mesh access; the streams remain as
@@ -336,6 +338,55 @@ public partial class EditorModelImporter : AssetImporter
         {
             return ctx.Fail(ex.Message);
         }
+    }
+
+    private static void GenerateFeatures(ImportContext ctx, HashSet<string> usedIds, ModelImportResult data)
+    {
+        GameObject? root = data.RootGO;
+        if (root == null || ctx.Settings == null ||
+            !ctx.Settings.TryGet(VirtualGeometryFeatureSpec.KeyRoot, out var settings) ||
+            !settings.TryGet(VirtualGeometryFeatureSpec.Key_Enabled, out var enabled) || !enabled.BoolValue)
+        {
+            foreach (Mesh mesh in data.Meshes)
+                MeshFeatureImporter.Generate(mesh, ctx.Settings, ctx, usedIds, allowVirtualGeometry: false);
+            return;
+        }
+
+        // Finish material remapping and collect the old components before changing the hierarchy.
+        // Meshes referenced only by a skinned or morph renderer retain their deformation path.
+        var renderers = new List<MeshRenderer>(root.GetComponentsInChildren<MeshRenderer>(includeSelf: true, includeInactive: true));
+        var staticMeshes = new HashSet<Guid>();
+        foreach (MeshRenderer renderer in renderers)
+            staticMeshes.Add(renderer.Mesh.AssetID);
+
+        var features = new Dictionary<Guid, VirtualGeometryData>();
+        foreach (Mesh mesh in data.Meshes)
+        {
+            var geometry = MeshFeatureImporter.Generate(mesh, ctx.Settings, ctx, usedIds, staticMeshes.Contains(mesh.AssetID));
+            if (geometry is { Clusters.Length: > 0, Levels.Length: > 0 })
+                features.Add(mesh.AssetID, geometry);
+        }
+
+        var replaced = new HashSet<string>(StringComparer.Ordinal);
+        foreach (MeshRenderer renderer in renderers)
+        {
+            if (!features.TryGetValue(renderer.Mesh.AssetID, out var geometry)) continue;
+            GameObject owner = renderer.GameObject;
+            var vg = owner.AddComponent<VirtualGeometryRenderer>();
+            vg.Enabled = renderer.Enabled;
+            vg.Geometry = new AssetRef<VirtualGeometryData>(geometry);
+            vg.Materials.AddRange(renderer.Materials);
+            vg.RenderingLayers = renderer.RenderingLayers;
+            owner.RemoveComponent(renderer);
+            if (data.Animations.Count > 0)
+                replaced.Add(Transform.GetRelativePath(owner.Transform, root.Transform));
+        }
+
+        foreach (AnimationClip clip in data.Animations)
+            foreach (var curve in clip.GenericCurves)
+                if (curve.TypeName == typeof(MeshRenderer).FullName && curve.Property == nameof(MonoBehaviour.Enabled)
+                    && replaced.Contains(curve.Path))
+                    curve.TypeName = typeof(VirtualGeometryRenderer).FullName!;
     }
 
     private static void AddModelSubAsset(

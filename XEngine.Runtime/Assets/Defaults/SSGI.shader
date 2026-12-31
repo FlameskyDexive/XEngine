@@ -448,11 +448,11 @@ Pass "Composite"
             float4 sceneColor = _MainTex.Sample(_MainTexSampler, input.TexCoords);
             float depth = _CameraDepthTexture.Sample(_CameraDepthSampler, input.TexCoords).r;
             float4 gi = _GiTex.Sample(_GiTexSampler, input.TexCoords);
-            float4 albedo = _GiAlbedoTexture.Sample(_GiAlbedoSampler, input.TexCoords);
+            float4 albedo = _GiAlbedoTexture.SampleLevel(_GiAlbedoSampler, input.TexCoords, 0);
             if (_GiDebugView == 1) return float4(gi.rgb, 1.0);
             if (_GiDebugView == 2) return float4(albedo.rgb, 1.0);
             if (_GiDebugView == 3) return float4(albedo.a, gi.a, 0.0, 1.0);
-            float metallic = _CameraMotionVectorsTexture.Sample(_CameraMotionVectorsSampler, input.TexCoords).a;
+            float metallic = _CameraMotionVectorsTexture.SampleLevel(_CameraMotionVectorsSampler, input.TexCoords, 0).a;
             float3 bounce = (depth < 1.0 && albedo.a > 0.0) ? gi.rgb * albedo.rgb * albedo.a * (1.0 - metallic) * _Intensity : 0.0;
             return float4(sceneColor.rgb + bounce, sceneColor.a);
         }
@@ -657,7 +657,7 @@ Pass "ProbeUpdate"
             [loop] for (int i = 0; i < 16; i++)
             {
                 if (cur.x < 0.0 || cur.x > 1.0 || cur.y < 0.0 || cur.y > 1.0) break;
-                float sceneDepth = _CameraDepthTexture.Sample(_CameraDepthSampler, cur.xy).r;
+                float sceneDepth = _CameraDepthTexture.SampleLevel(_CameraDepthSampler, cur.xy, 0).r;
                 if (sceneDepth < 1.0 && cur.z > sceneDepth + 0.001) { crossed = true; break; }
                 cur += stepSz;
             }
@@ -667,9 +667,9 @@ Pass "ProbeUpdate"
                 [unroll] for (int j = 0; j < 4; j++)
                 {
                     float3 mid = (lo + hi) * 0.5;
-                    if (mid.z > _CameraDepthTexture.Sample(_CameraDepthSampler, mid.xy).r) hi = mid; else lo = mid;
+                    if (mid.z > _CameraDepthTexture.SampleLevel(_CameraDepthSampler, mid.xy, 0).r) hi = mid; else lo = mid;
                 }
-                return float4(min(_MainTex.Sample(_MainTexSampler, hi.xy).rgb, float3(8.0, 8.0, 8.0)), _GiUpdateRate);
+                return float4(min(_MainTex.SampleLevel(_MainTexSampler, hi.xy, 0).rgb, float3(8.0, 8.0, 8.0)), _GiUpdateRate);
             }
             return float4(_GiMissColor.rgb, _GiUpdateRate);
         }
@@ -862,56 +862,16 @@ Pass "SurfaceCacheComposite"
         Texture2D _SurfaceCacheGridTex : register(t5); SamplerState _SurfaceCacheGridTexSampler : register(s5);
         StructuredBuffer<SurfaceCachePatchGpu> _SurfaceCachePatchBuf : register(t6);
 
-        float3 GetViewPos(float2 uv, float depth)
-        {
-            float4 view = mul(xengine_MatIP, float4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0));
-            return view.xyz / view.w;
-        }
-
-        void AccumulatePatch(int idx, float3 worldPos, float3 worldNormal, float invRadiusSq,
-            inout float3 irrSum, inout float weightSum, inout float3 fallbackSum, inout float fallbackWeight)
-        {
-            if (idx < 0 || idx >= _SurfaceCachePatchCount) return;
-            float4 pPos;
-            float4 pNrm;
-            float4 pIrr;
-            if (_SurfaceCacheUseGpuBuffer != 0)
-            {
-                SurfaceCachePatchGpu gp = _SurfaceCachePatchBuf[idx];
-                pPos = gp.position;
-                pNrm = float4(gp.normal.xyz, gp.irradianceConfidence.w);
-                pIrr = float4(gp.irradianceConfidence.xyz, 1.0);
-            }
-            else
-            {
-                pPos = _SurfaceCachePatchTex.Load(int3(idx * 3 + 0, 0, 0));
-                pNrm = _SurfaceCachePatchTex.Load(int3(idx * 3 + 1, 0, 0));
-                pIrr = _SurfaceCachePatchTex.Load(int3(idx * 3 + 2, 0, 0));
-            }
-
-            float3 delta = worldPos - pPos.xyz;
-            float distSq = dot(delta, delta);
-            float nMatch = max(dot(worldNormal, normalize(pNrm.xyz + float3(0.0, 1e-6, 0.0))), 0.0);
-            float conf = max(pNrm.w, 0.05);
-
-            float spatial = exp(-distSq * invRadiusSq);
-            float w = spatial * (0.15 + 0.85 * nMatch * nMatch) * conf;
-            irrSum += pIrr.rgb * w;
-            weightSum += w;
-
-            float fw = (0.2 + 0.8 * nMatch) * conf / (1.0 + distSq * 0.05);
-            fallbackSum += pIrr.rgb * fw;
-            fallbackWeight += fw;
-        }
+        #include "ShaderLibrary/SurfaceCacheGather"
 
         float4 main(PSInput input) : SV_Target
         {
             uint texW, texH;
             _MainTex.GetDimensions(texW, texH);
             float2 sampleUV = input.position.xy / max(float2(texW, texH), float2(1.0, 1.0));
-            float4 sceneColor = _MainTex.Sample(_MainTexSampler, sampleUV);
-            float depth = _CameraDepthTexture.Sample(_CameraDepthSampler, sampleUV).r;
-            float4 albedo = _GiAlbedoTexture.Sample(_GiAlbedoSampler, sampleUV);
+            float4 sceneColor = _MainTex.SampleLevel(_MainTexSampler, sampleUV, 0);
+            float depth = _CameraDepthTexture.SampleLevel(_CameraDepthSampler, sampleUV, 0).r;
+            float4 albedo = _GiAlbedoTexture.SampleLevel(_GiAlbedoSampler, sampleUV, 0);
 
             if (depth >= 1.0 || _SurfaceCachePatchCount <= 0)
             {
@@ -920,51 +880,14 @@ Pass "SurfaceCacheComposite"
                 return sceneColor;
             }
 
-            float3 viewNormal = normalize(_CameraNormalsTexture.Sample(_CameraNormalsSampler, sampleUV).xyz * 2.0 - 1.0);
+            float3 viewNormal = normalize(_CameraNormalsTexture.SampleLevel(_CameraNormalsSampler, sampleUV, 0).xyz * 2.0 - 1.0);
             float2 ndcUV = float2(sampleUV.x, 1.0 - sampleUV.y);
             float3 viewPos = GetViewPos(ndcUV, depth);
             float3 worldPos = mul(_SurfaceCacheInvView, float4(viewPos, 1.0)).xyz;
             float3 worldNormal = normalize(mul((float3x3)_SurfaceCacheInvView, viewNormal));
 
-            float invRadiusSq = 1.0 / max(_SurfaceCacheRadius * _SurfaceCacheRadius, 0.25);
-            float3 irrSum = 0.0.xxx;
-            float weightSum = 0.0;
-            float3 fallbackSum = 0.0.xxx;
-            float fallbackWeight = 0.0;
-
-            if (_SurfaceCacheGridEnabled != 0)
-            {
-                int dim = max((int)(_SurfaceCacheGridInvCellSize.w + 0.5), 1);
-                int3 cell = clamp((int3)floor((worldPos - _SurfaceCacheGridMin.xyz) * _SurfaceCacheGridInvCellSize.xyz),
-                    int3(0, 0, 0), int3(dim - 1, dim - 1, dim - 1));
-                float4 indices = _SurfaceCacheGridTex.Load(int3(cell.x + cell.z * dim, cell.y, 0));
-                AccumulatePatch((int)floor(indices.x + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-                AccumulatePatch((int)floor(indices.y + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-                AccumulatePatch((int)floor(indices.z + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-                AccumulatePatch((int)floor(indices.w + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-            }
-            else
-            {
-                int count = min(_SurfaceCachePatchCount, 16);
-                [loop]
-                for (int i = 0; i < count; i++)
-                    AccumulatePatch(i, worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-            }
-
-            float3 irradiance;
-            if (_SurfaceCacheGridEnabled != 0)
-            {
-                float3 localIrr = weightSum > 1e-4 ? (irrSum / weightSum) : _SurfaceCacheFallbackIrr.rgb;
-                float localBlend = weightSum / (weightSum + 0.15);
-                irradiance = lerp(_SurfaceCacheFallbackIrr.rgb, localIrr, localBlend);
-            }
-            else
-            {
-                irradiance = weightSum > 1e-4
-                    ? (irrSum / weightSum)
-                    : (fallbackWeight > 1e-4 ? (fallbackSum / fallbackWeight) : _SurfaceCacheFallbackIrr.rgb);
-            }
-            float coverage = saturate(weightSum);
+            float coverage;
+            float3 irradiance = GatherSurfaceCache(worldPos, worldNormal, coverage);
 
             if (_GiDebugView == 1) return float4(irradiance, 1.0);
             if (_GiDebugView == 2) return float4(albedo.rgb, 1.0);
@@ -1169,47 +1092,7 @@ Pass "SurfaceCacheIrradiance"
         Texture2D _SurfaceCacheGridTex : register(t3); SamplerState _SurfaceCacheGridTexSampler : register(s3);
         StructuredBuffer<SurfaceCachePatchGpu> _SurfaceCachePatchBuf : register(t4);
 
-        float3 GetViewPos(float2 uv, float depth)
-        {
-            float4 view = mul(xengine_MatIP, float4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0));
-            return view.xyz / view.w;
-        }
-
-        void AccumulatePatch(int idx, float3 worldPos, float3 worldNormal, float invRadiusSq,
-            inout float3 irrSum, inout float weightSum, inout float3 fallbackSum, inout float fallbackWeight)
-        {
-            if (idx < 0 || idx >= _SurfaceCachePatchCount) return;
-            float4 pPos;
-            float4 pNrm;
-            float4 pIrr;
-            if (_SurfaceCacheUseGpuBuffer != 0)
-            {
-                SurfaceCachePatchGpu gp = _SurfaceCachePatchBuf[idx];
-                pPos = gp.position;
-                pNrm = float4(gp.normal.xyz, gp.irradianceConfidence.w);
-                pIrr = float4(gp.irradianceConfidence.xyz, 1.0);
-            }
-            else
-            {
-                pPos = _SurfaceCachePatchTex.Load(int3(idx * 3 + 0, 0, 0));
-                pNrm = _SurfaceCachePatchTex.Load(int3(idx * 3 + 1, 0, 0));
-                pIrr = _SurfaceCachePatchTex.Load(int3(idx * 3 + 2, 0, 0));
-            }
-
-            float3 delta = worldPos - pPos.xyz;
-            float distSq = dot(delta, delta);
-            float nMatch = max(dot(worldNormal, normalize(pNrm.xyz + float3(0.0, 1e-6, 0.0))), 0.0);
-            float conf = max(pNrm.w, 0.05);
-
-            float spatial = exp(-distSq * invRadiusSq);
-            float w = spatial * (0.15 + 0.85 * nMatch * nMatch) * conf;
-            irrSum += pIrr.rgb * w;
-            weightSum += w;
-
-            float fw = (0.2 + 0.8 * nMatch) * conf / (1.0 + distSq * 0.05);
-            fallbackSum += pIrr.rgb * fw;
-            fallbackWeight += fw;
-        }
+        #include "ShaderLibrary/SurfaceCacheGather"
 
         float4 main(PSInput input) : SV_Target
         {
@@ -1217,7 +1100,7 @@ Pass "SurfaceCacheIrradiance"
                 return 0.0.xxxx;
 
             float2 sampleUV = input.position.xy / max(_SurfaceCacheTargetSize.xy, float2(1.0, 1.0));
-            float depth = _CameraDepthTexture.Sample(_CameraDepthSampler, sampleUV).r;
+            float depth = _CameraDepthTexture.SampleLevel(_CameraDepthSampler, sampleUV, 0).r;
             if (depth >= 1.0)
             {
                 float2 stepUV = _SurfaceCacheTargetSize.zw * 1.5;
@@ -1225,65 +1108,266 @@ Pass "SurfaceCacheIrradiance"
                 float2 o1 = saturate(sampleUV + float2( stepUV.x, -stepUV.y));
                 float2 o2 = saturate(sampleUV + float2(-stepUV.x,  stepUV.y));
                 float2 o3 = saturate(sampleUV + float2( stepUV.x,  stepUV.y));
-                float d0 = _CameraDepthTexture.Sample(_CameraDepthSampler, o0).r;
+                float d0 = _CameraDepthTexture.SampleLevel(_CameraDepthSampler, o0, 0).r;
                 if (d0 < depth) { depth = d0; sampleUV = o0; }
-                float d1 = _CameraDepthTexture.Sample(_CameraDepthSampler, o1).r;
+                float d1 = _CameraDepthTexture.SampleLevel(_CameraDepthSampler, o1, 0).r;
                 if (d1 < depth) { depth = d1; sampleUV = o1; }
-                float d2 = _CameraDepthTexture.Sample(_CameraDepthSampler, o2).r;
+                float d2 = _CameraDepthTexture.SampleLevel(_CameraDepthSampler, o2, 0).r;
                 if (d2 < depth) { depth = d2; sampleUV = o2; }
-                float d3 = _CameraDepthTexture.Sample(_CameraDepthSampler, o3).r;
+                float d3 = _CameraDepthTexture.SampleLevel(_CameraDepthSampler, o3, 0).r;
                 if (d3 < depth) { depth = d3; sampleUV = o3; }
                 if (depth >= 1.0)
                     return 0.0.xxxx;
             }
 
-            float3 viewNormal = normalize(_CameraNormalsTexture.Sample(_CameraNormalsSampler, sampleUV).xyz * 2.0 - 1.0);
+            float3 viewNormal = normalize(_CameraNormalsTexture.SampleLevel(_CameraNormalsSampler, sampleUV, 0).xyz * 2.0 - 1.0);
             float2 ndcUV = float2(sampleUV.x, 1.0 - sampleUV.y);
             float3 viewPos = GetViewPos(ndcUV, depth);
             float3 worldPos = mul(_SurfaceCacheInvView, float4(viewPos, 1.0)).xyz;
             float3 worldNormal = normalize(mul((float3x3)_SurfaceCacheInvView, viewNormal));
 
-            float invRadiusSq = 1.0 / max(_SurfaceCacheRadius * _SurfaceCacheRadius, 0.25);
-            float3 irrSum = 0.0.xxx;
-            float weightSum = 0.0;
-            float3 fallbackSum = 0.0.xxx;
-            float fallbackWeight = 0.0;
-
-            if (_SurfaceCacheGridEnabled != 0)
-            {
-                int dim = max((int)(_SurfaceCacheGridInvCellSize.w + 0.5), 1);
-                int3 cell = clamp((int3)floor((worldPos - _SurfaceCacheGridMin.xyz) * _SurfaceCacheGridInvCellSize.xyz),
-                    int3(0, 0, 0), int3(dim - 1, dim - 1, dim - 1));
-                float4 indices = _SurfaceCacheGridTex.Load(int3(cell.x + cell.z * dim, cell.y, 0));
-                AccumulatePatch((int)floor(indices.x + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-                AccumulatePatch((int)floor(indices.y + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-                AccumulatePatch((int)floor(indices.z + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-                AccumulatePatch((int)floor(indices.w + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-            }
-            else
-            {
-                int count = min(_SurfaceCachePatchCount, 16);
-                [loop]
-                for (int i = 0; i < count; i++)
-                    AccumulatePatch(i, worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
-            }
-
-            float3 irradiance;
-            if (_SurfaceCacheGridEnabled != 0)
-            {
-                float3 localIrr = weightSum > 1e-4 ? (irrSum / weightSum) : _SurfaceCacheFallbackIrr.rgb;
-                float localBlend = weightSum / (weightSum + 0.15);
-                irradiance = lerp(_SurfaceCacheFallbackIrr.rgb, localIrr, localBlend);
-            }
-            else
-            {
-                irradiance = weightSum > 1e-4
-                    ? (irrSum / weightSum)
-                    : (fallbackWeight > 1e-4 ? (fallbackSum / fallbackWeight) : _SurfaceCacheFallbackIrr.rgb);
-            }
+            float coverage;
+            float3 irradiance = GatherSurfaceCache(worldPos, worldNormal, coverage);
 
             return float4(irradiance * (_Intensity * 0.35), 1.0);
         }
+    }
+    ENDSLANG
+}
+
+Pass "SurfaceDetailGather"
+{
+    Tags { "RenderOrder" = "Opaque" }
+    Blend Off
+    ZTest Off ZWrite Off Cull Off
+
+    GLSLPROGRAM
+    Vertex
+    {
+        layout (location = 0) in vec3 vertexPosition;
+        layout (location = 1) in vec2 vertexTexCoord;
+        out vec2 TexCoords;
+        void main() { gl_Position = vec4(vertexPosition, 1.0); TexCoords = vertexTexCoord; }
+    }
+    Fragment
+    {
+        uniform sampler2D _MainTex;
+        uniform sampler2D _CameraDepthTexture;
+        uniform sampler2D _CameraNormalsTexture;
+        uniform mat4 _DetailInvProjection;
+        uniform vec4 _DetailSize;
+        uniform vec4 _DetailParams;
+        in vec2 TexCoords;
+        layout (location = 0) out vec4 fragColor;
+
+        float ReadDepth(vec2 uv) { return textureLod(_CameraDepthTexture, uv, 0.0).r; }
+        vec3 ViewPosition(vec2 uv, float depth)
+        {
+            vec4 p = _DetailInvProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+            return p.xyz / p.w;
+        }
+        vec3 ReadNormal(vec2 uv)
+        {
+            return normalize(textureLod(_CameraNormalsTexture, uv, 0.0).xyz * 2.0 - 1.0);
+        }
+        vec4 Gather(vec2 uv)
+        {
+            float depth = ReadDepth(uv);
+            if (depth >= 1.0) return vec4(0.0);
+            vec3 position = ViewPosition(uv, depth);
+            vec3 normal = ReadNormal(uv);
+            float invRadiusSq = 1.0 / max(_DetailParams.y * _DetailParams.y, 0.0001);
+            vec3 indirect = vec3(0.0);
+            float occlusion = 0.0;
+            // Two interleaved rings. Deterministic taps avoid requiring temporal history.
+            for (int i = 0; i < 8; ++i)
+            {
+                float angle = float(i) * 0.785398163;
+                vec2 q = uv + vec2(cos(angle), sin(angle)) * _DetailSize.xy * (i % 2 == 0 ? 1.0 : 2.5);
+                if (q.x < 0.0 || q.y < 0.0 || q.x >= 1.0 || q.y >= 1.0) continue;
+                float z = ReadDepth(q);
+                if (z >= 1.0) continue;
+                vec3 delta = ViewPosition(q, z) - position;
+                float d2 = dot(delta, delta);
+                if (d2 < 0.000001 || d2 * invRadiusSq >= 1.0) continue;
+                vec3 dir = delta / sqrt(d2);
+                float weight = max(dot(normal, dir) - 0.04, 0.0) * (1.0 - d2 * invRadiusSq);
+                occlusion += weight;
+                float facing = max(dot(ReadNormal(q), -dir), 0.0);
+                indirect += min(textureLod(_MainTex, q, 0.0).rgb, vec3(4.0)) * (weight * facing);
+            }
+            vec3 tint = clamp(textureLod(_MainTex, uv, 0.0).rgb * 1.5 + 0.1, 0.1, 1.0);
+            return vec4(indirect * tint * 0.7, occlusion * 0.45) * (_DetailParams.x / 8.0);
+        }
+        void main() { fragColor = Gather(TexCoords); }
+    }
+    ENDGLSL
+
+    SLANGPROGRAM
+    Vertex
+    {
+        struct VSInput { float3 vertexPosition : POSITION; float2 vertexTexCoord : TEXCOORD0; };
+        struct VSOutput { float4 position : SV_Position; float2 TexCoords : TEXCOORD0; };
+        VSOutput main(VSInput input)
+        {
+            VSOutput output;
+            output.position = float4(input.vertexPosition, 1.0);
+            output.TexCoords = input.vertexTexCoord;
+            return output;
+        }
+    }
+    Fragment
+    {
+        struct PSInput { float4 position : SV_Position; float2 TexCoords : TEXCOORD0; };
+        cbuffer DetailPS : register(b2)
+        {
+            float4x4 _DetailInvProjection;
+            float4 _DetailSize;
+            float4 _DetailParams;
+        };
+        Texture2D _MainTex : register(t0); SamplerState _MainTexSampler : register(s0);
+        Texture2D _CameraDepthTexture : register(t1); SamplerState _CameraDepthSampler : register(s1);
+        Texture2D _CameraNormalsTexture : register(t2); SamplerState _CameraNormalsSampler : register(s2);
+
+        float ReadDepth(float2 uv) { return _CameraDepthTexture.SampleLevel(_CameraDepthSampler, uv, 0.0).r; }
+        float3 ViewPosition(float2 uv, float depth)
+        {
+            uv.y = 1.0 - uv.y;
+#if defined(XENGINE_WEBGL2)
+            depth = depth * 2.0 - 1.0;
+#endif
+            float4 p = mul(_DetailInvProjection, float4(uv * 2.0 - 1.0, depth, 1.0));
+            return p.xyz / p.w;
+        }
+        float3 ReadNormal(float2 uv)
+        {
+            return normalize(_CameraNormalsTexture.SampleLevel(_CameraNormalsSampler, uv, 0.0).xyz * 2.0 - 1.0);
+        }
+        float4 Gather(float2 uv)
+        {
+            float depth = ReadDepth(uv);
+            if (depth >= 1.0) return float4(0.0);
+            float3 position = ViewPosition(uv, depth);
+            float3 normal = ReadNormal(uv);
+            float invRadiusSq = 1.0 / max(_DetailParams.y * _DetailParams.y, 0.0001);
+            float3 indirect = float3(0.0);
+            float occlusion = 0.0;
+            // Two interleaved rings. Deterministic taps avoid requiring temporal history.
+            for (int i = 0; i < 8; ++i)
+            {
+                float angle = float(i) * 0.785398163;
+                float2 q = uv + float2(cos(angle), sin(angle)) * _DetailSize.xy * (i % 2 == 0 ? 1.0 : 2.5);
+                if (q.x < 0.0 || q.y < 0.0 || q.x >= 1.0 || q.y >= 1.0) continue;
+                float z = ReadDepth(q);
+                if (z >= 1.0) continue;
+                float3 delta = ViewPosition(q, z) - position;
+                float d2 = dot(delta, delta);
+                if (d2 < 0.000001 || d2 * invRadiusSq >= 1.0) continue;
+                float3 dir = delta / sqrt(d2);
+                float weight = max(dot(normal, dir) - 0.04, 0.0) * (1.0 - d2 * invRadiusSq);
+                occlusion += weight;
+                float facing = max(dot(ReadNormal(q), -dir), 0.0);
+                indirect += min(_MainTex.SampleLevel(_MainTexSampler, q, 0.0).rgb, float3(4.0)) * (weight * facing);
+            }
+            float3 tint = clamp(_MainTex.SampleLevel(_MainTexSampler, uv, 0.0).rgb * 1.5 + 0.1, 0.1, 1.0);
+            return float4(indirect * tint * 0.7, occlusion * 0.45) * (_DetailParams.x / 8.0);
+        }
+        float4 main(PSInput input) : SV_Target { return Gather(input.position.xy * _DetailSize.xy); }
+    }
+    ENDSLANG
+}
+
+Pass "SurfaceDetailComposite"
+{
+    Tags { "RenderOrder" = "Opaque" }
+    Blend One OneMinusSrcAlpha, Zero One
+    ColorMask RGB
+    ZTest Off ZWrite Off Cull Off
+
+    GLSLPROGRAM
+    Vertex
+    {
+        layout (location = 0) in vec3 vertexPosition;
+        layout (location = 1) in vec2 vertexTexCoord;
+        out vec2 TexCoords;
+        void main() { gl_Position = vec4(vertexPosition, 1.0); TexCoords = vertexTexCoord; }
+    }
+    Fragment
+    {
+        uniform sampler2D _MainTex;
+        uniform sampler2D _CameraDepthTexture;
+        uniform mat4 _DetailInvProjection;
+        uniform vec4 _DetailSize;
+        uniform vec4 _DetailParams;
+        in vec2 TexCoords;
+        layout (location = 0) out vec4 fragColor;
+
+        float ReadDepth(vec2 uv) { return textureLod(_CameraDepthTexture, uv, 0.0).r; }
+        vec3 ViewPosition(vec2 uv, float depth)
+        {
+            vec4 p = _DetailInvProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+            return p.xyz / p.w;
+        }
+        vec4 Composite(vec2 uv)
+        {
+            float z = ReadDepth(uv);
+            vec2 center = (floor(uv * _DetailParams.zw) + 0.5) * _DetailSize.xy;
+            float z0 = ReadDepth(center);
+            if (z >= 1.0 || z0 >= 1.0) return vec4(0.0);
+            float dz = abs(ViewPosition(uv, z).z - ViewPosition(center, z0).z);
+            float coverage = clamp(1.0 - dz * 2.0 / max(_DetailParams.y, 0.001), 0.0, 1.0);
+            return textureLod(_MainTex, uv, 0.0) * coverage;
+        }
+        void main() { fragColor = Composite(TexCoords); }
+    }
+    ENDGLSL
+
+    SLANGPROGRAM
+    Vertex
+    {
+        struct VSInput { float3 vertexPosition : POSITION; float2 vertexTexCoord : TEXCOORD0; };
+        struct VSOutput { float4 position : SV_Position; float2 TexCoords : TEXCOORD0; };
+        VSOutput main(VSInput input)
+        {
+            VSOutput output;
+            output.position = float4(input.vertexPosition, 1.0);
+            output.TexCoords = input.vertexTexCoord;
+            return output;
+        }
+    }
+    Fragment
+    {
+        struct PSInput { float4 position : SV_Position; float2 TexCoords : TEXCOORD0; };
+        cbuffer DetailPS : register(b2)
+        {
+            float4x4 _DetailInvProjection;
+            float4 _DetailSize;
+            float4 _DetailParams;
+        };
+        Texture2D _MainTex : register(t0); SamplerState _MainTexSampler : register(s0);
+        Texture2D _CameraDepthTexture : register(t1); SamplerState _CameraDepthSampler : register(s1);
+
+        float ReadDepth(float2 uv) { return _CameraDepthTexture.SampleLevel(_CameraDepthSampler, uv, 0.0).r; }
+        float3 ViewPosition(float2 uv, float depth)
+        {
+            uv.y = 1.0 - uv.y;
+#if defined(XENGINE_WEBGL2)
+            depth = depth * 2.0 - 1.0;
+#endif
+            float4 p = mul(_DetailInvProjection, float4(uv * 2.0 - 1.0, depth, 1.0));
+            return p.xyz / p.w;
+        }
+        float4 Composite(float2 uv)
+        {
+            float z = ReadDepth(uv);
+            float2 center = (floor(uv * _DetailParams.zw) + 0.5) * _DetailSize.xy;
+            float z0 = ReadDepth(center);
+            if (z >= 1.0 || z0 >= 1.0) return float4(0.0);
+            float dz = abs(ViewPosition(uv, z).z - ViewPosition(center, z0).z);
+            float coverage = clamp(1.0 - dz * 2.0 / max(_DetailParams.y, 0.001), 0.0, 1.0);
+            return _MainTex.SampleLevel(_MainTexSampler, uv, 0.0) * coverage;
+        }
+        float4 main(PSInput input) : SV_Target { return Composite(input.position.xy * _DetailSize.zw); }
     }
     ENDSLANG
 }

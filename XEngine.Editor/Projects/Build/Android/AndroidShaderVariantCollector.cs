@@ -95,7 +95,8 @@ internal static class AndroidShaderVariantCollector
         AndroidShaderVariantTraceCollection? approvedTrace = null,
         bool includeBuiltInShaders = true,
         IEnumerable<IAndroidShaderVariantContributor>? contributors = null,
-        ShaderVariantStripper? stripper = null)
+        ShaderVariantStripper? stripper = null,
+        bool usePrimitiveFallbacks = false)
     {
         ArgumentNullException.ThrowIfNull(collectedAssets);
         List<Guid> assets = collectedAssets is IReadOnlyCollection<Guid> readOnly
@@ -114,7 +115,8 @@ internal static class AndroidShaderVariantCollector
             vulkanContributors,
             traceReplay,
             includeBuiltInShaders,
-            stripper));
+            stripper,
+            usePrimitiveFallbacks: usePrimitiveFallbacks));
     }
 
     internal static IReadOnlyList<IAndroidShaderVariantContributor> DiscoverContributors()

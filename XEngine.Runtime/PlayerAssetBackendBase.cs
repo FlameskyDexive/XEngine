@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Generic;
 
+using XEngine.Runtime.AssetStreaming;
+
 using Scene = XEngine.Runtime.Resources.Scene;
 
 namespace XEngine.Runtime;
@@ -20,6 +22,11 @@ public abstract class PlayerAssetBackendBase : AssetBackendBase, IDisposable
     public abstract Guid DefaultSceneGuid { get; protected set; }
 
     public abstract Scene? LoadScene(Guid sceneGuid);
+
+    // World detail is stored alongside startup packages. Capture the source
+    // at load time so pending reads never resolve against another project.
+    internal virtual (IAssetStreamProvider? Provider, string[] Roots) WorldPageSource()
+        => (null, []);
 
     /// <summary>Start the player without blocking its frame loop. The platform
     /// callback runs after activation or failure, e.g. to dismiss a splash screen.</summary>

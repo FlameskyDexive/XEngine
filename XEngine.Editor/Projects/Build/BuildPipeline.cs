@@ -10,9 +10,11 @@ using System.Threading.Tasks;
 
 using XEngine.Echo;
 using XEngine.Editor.Build.Profiles;
+using XEngine.Editor.Build.PlatformCache;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Scripting;
 using XEngine.Editor.Projects.Settings;
+using XEngine.Runtime.AssetStreaming;
 
 namespace XEngine.Editor.Build;
 
@@ -227,12 +229,17 @@ public abstract class BuildPipeline
         string outputAssetsDir,
         BuildProgress? progress,
         IReadOnlyDictionary<Guid, byte[]>? payloadOverrides = null,
-        bool? compressMeshesOverride = null)
+        bool? compressMeshesOverride = null,
+        bool separateWorldPages = true,
+        bool? handheld = null,
+        Action<WorldPageInfo>? pageWritten = null)
     {
         var project = Project.Current!;
         Directory.CreateDirectory(outputAssetsDir);
         int count = 0;
 
+        var maps = BuildWorldPages.CollectTextureMaps(assets);
+        var artifacts = WorldPageArtifacts.Store(project);
         bool compressMeshes = compressMeshesOverride ?? BuildMeshVertexCompression.Enabled;
         foreach (var guid in assets)
         {
@@ -245,6 +252,9 @@ public abstract class BuildPipeline
                     ? overridden : File.ReadAllBytes(cachePath);
                 if (compressMeshes)
                     payload = BuildMeshVertexCompression.Transform(payload);
+                if (separateWorldPages)
+                    payload = BuildWorldPages.Transform(payload, outputAssetsDir,
+                        handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline), maps.Contains(guid), guid, artifacts, pageWritten);
                 payload = BuildTexturePayloadCompressor.Transform(payload);
                 File.WriteAllBytes(destPath, payload);
                 count++;
@@ -264,7 +274,9 @@ public abstract class BuildPipeline
         int maxSizeMB,
         BuildProgress? progress,
         IReadOnlyDictionary<Guid, byte[]>? payloadOverrides = null,
-        bool? compressMeshesOverride = null)
+        bool? compressMeshesOverride = null,
+        bool? handheld = null,
+        Action<WorldPageInfo>? pageWritten = null)
     {
         var project = Project.Current!;
         Directory.CreateDirectory(outputAssetsDir);
@@ -279,6 +291,8 @@ public abstract class BuildPipeline
         int count = 0;
 
         ZipArchive? currentPak = null;
+        var maps = BuildWorldPages.CollectTextureMaps(assets);
+        var artifacts = WorldPageArtifacts.Store(project);
         bool compressMeshes = compressMeshesOverride ?? BuildMeshVertexCompression.Enabled;
 
         try
@@ -295,7 +309,9 @@ public abstract class BuildPipeline
                 byte[] rawPayload = replacement ?? File.ReadAllBytes(cachePath);
                 if (compressMeshes)
                     rawPayload = BuildMeshVertexCompression.Transform(rawPayload);
-                byte[] transformedPayload = BuildTexturePayloadCompressor.Transform(rawPayload);
+                byte[] transformedPayload = BuildTexturePayloadCompressor.Transform(
+                    BuildWorldPages.Transform(rawPayload, outputAssetsDir,
+                        handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline), maps.Contains(guid), guid, artifacts, pageWritten));
                 if (!ReferenceEquals(transformedPayload, rawPayload) || replacement != null || compressMeshes)
                     replacement = transformedPayload;
                 long payloadLength = replacement?.LongLength ?? new FileInfo(cachePath).Length;
@@ -350,7 +366,9 @@ public abstract class BuildPipeline
         BuildProgress? progress,
         IReadOnlyDictionary<Guid, byte[]>? payloadOverrides = null,
         ISet<Guid>? packedAssetGuids = null,
-        bool? compressMeshesOverride = null)
+        bool? compressMeshesOverride = null,
+        bool? handheld = null,
+        Action<WorldPageInfo>? pageWritten = null)
     {
         var collector = EditorRegistries.GetSettings<XEngine.Editor.AssetBundles.Collector.AssetBundleCollectorSetting>();
         if (_precollectedAssetBundles == null)
@@ -363,6 +381,9 @@ public abstract class BuildPipeline
 
         var abPlatform = XEngine.Editor.AssetBundles.PlatformVariants.PlatformVariantMapping.ToAssetBundlePlatform(target);
         bool compressMeshes = compressMeshesOverride ?? BuildMeshVertexCompression.Enabled;
+        var transform = BuildWorldPages.BundleTransform(outputAssetsDir, WorldPageArtifacts.Store(Project.Current!),
+            _precollectedAssetBundles?.Values, handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline),
+            compressMeshes, payloadOverrides, pageWritten: pageWritten);
         int total = 0;
         foreach (var package in collector.Packages)
         {
@@ -379,12 +400,7 @@ public abstract class BuildPipeline
                 Platform = abPlatform,
                 Compression = XEngine.Runtime.AssetBundles.BundleCompressionMode.Lz4Block,
                 OutputRoot = outputAssetsDir,
-                PayloadTransform = (guid, payload) =>
-                {
-                    if (payloadOverrides != null && payloadOverrides.TryGetValue(guid, out byte[]? replacement)) payload = replacement;
-                    if (compressMeshes) payload = BuildMeshVertexCompression.Transform(payload);
-                    return BuildTexturePayloadCompressor.Transform(payload);
-                },
+                PayloadTransform = transform,
                 PrecollectedCollection = precollected,
             });
             total += result.AssetCount;

@@ -219,8 +219,11 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
 
     // Both native Metal and MoltenVK attach a layer to the Cocoa view. AppKit needs this
     // on the window thread for both the main window and detached editor panels.
-    private bool CreateSurfaceOnWindowThread => OperatingSystem.IsMacOS()
-        && Backend is GraphicsBackend.Vulkan or GraphicsBackend.Metal;
+    // Resolve the native window and configure the initial WebGPU surface on
+    // its owner thread before starting any queued rendering to that window.
+    private bool CreateSurfaceOnWindowThread =>
+        (OperatingSystem.IsMacOS() && Backend is GraphicsBackend.Vulkan or GraphicsBackend.Metal) ||
+        (OperatingSystem.IsWindows() && Backend == GraphicsBackend.WebGPU);
 
     public void Initialize(IWindowSurface? surface)
     {
@@ -326,14 +329,20 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
         RunSync(new Job(JobKind.Resize, x: width, y: height));
     }
 
-    public void Execute(CommandBuffer commandBuffer, bool wait)
+    public void Execute(CommandBuffer commandBuffer, bool wait) =>
+        ExecuteCore(commandBuffer, waitForWorker: wait, waitForGpu: wait);
+
+    internal void ExecuteResourceCommand(CommandBuffer commandBuffer) =>
+        ExecuteCore(commandBuffer, waitForWorker: true, waitForGpu: false);
+
+    private void ExecuteCore(CommandBuffer commandBuffer, bool waitForWorker, bool waitForGpu)
     {
         ArgumentNullException.ThrowIfNull(commandBuffer);
         if (commandBuffer._inPool)
             throw new InvalidOperationException("CommandBuffer has already been submitted (it's in the pool).");
         if (IsOnRenderThread)
         {
-            _inner.Execute(commandBuffer, wait);
+            _inner.Execute(commandBuffer, waitForGpu);
             return;
         }
 
@@ -345,11 +354,11 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
 
         if (_shutdown || _threadExited)
         {
-            _inner.Execute(commandBuffer, wait);
+            _inner.Execute(commandBuffer, waitForGpu);
             return;
         }
 
-        if (!wait)
+        if (!waitForWorker)
         {
             if (!TryEnqueue(new Job(JobKind.Execute, cmd: commandBuffer)))
                 _inner.Execute(commandBuffer, wait: false);
@@ -359,9 +368,9 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
         JobCompletion completion = RentCompletion();
         try
         {
-            if (!TryEnqueue(new Job(JobKind.Execute, cmd: commandBuffer, completion: completion, x: 1)))
+            if (!TryEnqueue(new Job(JobKind.Execute, cmd: commandBuffer, completion: completion, x: waitForGpu ? 1 : 0)))
             {
-                _inner.Execute(commandBuffer, wait: true);
+                _inner.Execute(commandBuffer, waitForGpu);
                 return;
             }
             completion.Done.Wait();
@@ -371,6 +380,14 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
         {
             ReturnCompletion(completion);
         }
+    }
+
+    // CPU-only FIFO barrier. No queue idle or new frame fence is required
+    // before retiring managed objects referenced by previously encoded draws.
+    internal void DrainSubmittedCommands()
+    {
+        if (!IsOnRenderThread && !_threadExited && !_shutdown)
+            RunSync(new Job(JobKind.Barrier));
     }
 
     public void WaitIdle()

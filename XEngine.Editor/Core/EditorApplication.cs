@@ -122,6 +122,7 @@ public partial class EditorApplication : Game
     private string _activeLayoutName = "Default";
     private float _autoPanelScreenshotReadyAt = -1f;
     private bool _autoPanelScreenshotDone;
+    private bool _panelCaptureArmed;
     private bool _playOnLoadTriggered;
     private bool _startupSelectionApplied;
     private bool _startupVisibilityApplied;
@@ -1920,9 +1921,17 @@ public partial class EditorApplication : Game
                 // menus, inspectors, and redirects are visible on first launch rather than only
                 // after the first script recompilation.
                 ReinitializeRegistries();
-                // Asset metadata is now loaded; re-apply GraphicsSettings so DefaultPipeline and
-                // PipelineGlobalSettings resolve in Edit Mode without waiting for Play Mode.
-                try { EditorRegistries.GetSettings<GraphicsSettings>().Apply(); } catch { }
+                // Both project defaults and tier overrides can reference imported assets.
+                // Step 1 applied scalar settings before the backend had any metadata.
+                try
+                {
+                    EditorRegistries.GetSettings<GraphicsSettings>().Apply();
+                    EditorRegistries.GetSettings<QualitySettingsPanel>().ApplyPipelineOverrides();
+                }
+                catch (Exception ex)
+                {
+                    Runtime.Debug.LogError($"Failed to bind project rendering settings: {ex}");
+                }
                 return true;
             case 3:
                 ApplyPendingDockLayout();
@@ -3711,6 +3720,17 @@ public partial class EditorApplication : Game
         if (!_startupVisibilityApplied)
             return;
 
+        // Arm before EnterPlayMode and before opening the panel. Either can
+        // emit the signal synchronously. Ignore stale records from import.
+        if (!_panelCaptureArmed && !string.IsNullOrWhiteSpace(Program.PanelScreenshotReadyPrefix))
+        {
+            _panelCaptureArmed = true;
+            int limit = int.TryParse(Environment.GetEnvironmentVariable("XENGINE_SCREENSHOT_TIMEOUT"), out int seconds)
+                && seconds > 0 ? seconds : 120;
+            EditorLog.PanelCapture = new PanelCaptureGate(Program.PanelScreenshotReadyPrefix,
+                TimeSpan.FromSeconds(limit), System.Diagnostics.Stopwatch.GetTimestamp());
+        }
+
         // --play-on-load: enter play mode before the capture window so the shot shows the
         // ANIMATED state (skinning/animation acceptance), then quit as usual.
         if (Program.PlayOnLoad && !_playOnLoadTriggered && !Application.IsPlaying)
@@ -3729,6 +3749,27 @@ public partial class EditorApplication : Game
             EditorRuntimeTools.EnsurePanelOpenForCapture(Program.PanelScreenshotType);
             InvalidateSurface(EditorSurfaceDirtyReason.ExplicitRepaint);
             return;
+        }
+        if (EditorLog.PanelCapture is { } gate)
+        {
+            var status = gate.Poll(System.Diagnostics.Stopwatch.GetTimestamp());
+            if (status == PanelCaptureGate.Status.Waiting)
+            {
+                InvalidateSurface(EditorSurfaceDirtyReason.ExplicitRepaint);
+                return;
+            }
+            EditorLog.PanelCapture = null;
+            if (status == PanelCaptureGate.Status.TimedOut)
+            {
+                _autoPanelScreenshotDone = true;
+                Runtime.Debug.LogError($"Panel screenshot timed out waiting for log prefix '{gate.Prefix}'.");
+                Environment.ExitCode = 1;
+                Game.Quit();
+                return;
+            }
+            // Let post-processing history settle after the signal, even
+            // when importing the level took longer than the usual delay.
+            _autoPanelScreenshotReadyAt = Time.UnscaledTotalTime;
         }
         float settleSeconds = 4f;
         if (float.TryParse(Environment.GetEnvironmentVariable("XENGINE_SCREENSHOT_DELAY"), out float parsed))
@@ -3751,6 +3792,13 @@ public partial class EditorApplication : Game
         {
             captureW = 1200;
             captureH = 720;
+        }
+        else if (Program.PanelScreenshotType.Contains("GameViewPanel", StringComparison.Ordinal))
+        {
+            // Match the default 16:9 game area and include the toolbar. The
+            // inspector's narrow fallback leaves most of a game capture empty.
+            captureW = GameViewPanel.CaptureWidth;
+            captureH = GameViewPanel.CapturePanelHeight;
         }
         else if (Program.PanelScreenshotType.Contains("SceneViewPanel", StringComparison.Ordinal))
         {

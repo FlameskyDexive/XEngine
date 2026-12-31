@@ -232,10 +232,45 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     private PhysicsWorld? _physics;
     private PhysicsWorld2D? _physics2D;
 
-    public PhysicsWorld Physics { get { EnsureNotDisposed(); return _physics ??= new PhysicsWorld(); } }
+    [SerializeIgnore]
+    private ScenePhysicsSettings? _physicsSettings;
+
+    internal void ConfigurePhysics(ScenePhysicsSettings settings)
+    {
+        EnsureNotDisposed();
+        _physicsSettings = settings;
+        if (_physics != null) settings.Apply(_physics);
+        if (_physics2D != null) settings.Apply(_physics2D);
+    }
+
+    public PhysicsWorld Physics
+    {
+        get
+        {
+            EnsureNotDisposed();
+            if (_physics == null)
+            {
+                _physics = new PhysicsWorld();
+                _physicsSettings?.Apply(_physics);
+            }
+            return _physics;
+        }
+    }
 
     /// <summary>Per-scene Box2D world. Independent of <see cref="Physics"/> (Jitter3D).</summary>
-    public PhysicsWorld2D Physics2D { get { EnsureNotDisposed(); return _physics2D ??= new PhysicsWorld2D(); } }
+    public PhysicsWorld2D Physics2D
+    {
+        get
+        {
+            EnsureNotDisposed();
+            if (_physics2D == null)
+            {
+                _physics2D = new PhysicsWorld2D();
+                _physicsSettings?.Apply(_physics2D);
+            }
+            return _physics2D;
+        }
+    }
 
     [SerializeIgnore]
     private readonly SceneComponentRegistry _componentRegistry = new();
@@ -455,6 +490,10 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
         /// <summary>Allows a second bounce to read the previous cache generation.</summary>
         public bool MultiBounce;
+
+        /// <summary>Optional near-field, screen-space bounce correction for Surface Cache (0..1).
+        /// Zero skips both the quarter-resolution gather and the edge-aware resolve.</summary>
+        [Range(0f, 1f)] public float ScreenDetail;
 
         public float Intensity = 1f;
 
@@ -1044,6 +1083,7 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         // Clear the physics worlds
         _physics?.Clear();
         _physics2D?.Clear();
+        _physicsSettings = null;
 
         // Dispose all GameObjects which will also remove them from the scene. Dispose() (not the raw
         // OnDispose() body) sets IsDisposed and is idempotent, so the flat list's double-hits on
@@ -1383,6 +1423,42 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     /// <returns>True if any cameras were rendered, false otherwise</returns>
     public bool Render(RenderTexture? target = null)
     {
+        if (target is null && _captureTarget is { } capture)
+        {
+            if (!_captured)
+                _captured = RenderCameras(capture, publishTargetColorEncoding: true);
+            return _captured;
+        }
+        return RenderCameras(target, publishTargetColorEncoding: false);
+    }
+
+    [NonSerialized] private RenderTexture? _captureTarget;
+    [NonSerialized] private bool _captured;
+
+    // Route the player's ordinary camera draw to the capture target. A second
+    // render of the same simulation tick would advance TAA twice and replace
+    // the last frame's view-projection with the current one before readback.
+    internal bool RenderCapture(RenderTexture target, Action<Scene?> render)
+    {
+        if (_captureTarget is not null)
+            throw new InvalidOperationException("Nested camera capture is not supported.");
+        try
+        {
+            _captureTarget = target;
+            _captured = false;
+            render(this);
+            // Custom render hooks need not call Scene.Render themselves.
+            return _captured || Render();
+        }
+        finally
+        {
+            _captureTarget = null;
+            _captured = false;
+        }
+    }
+
+    internal bool RenderCameras(RenderTexture? target, bool publishTargetColorEncoding)
+    {
         EnsureNotDisposed();
 
         _collectedCameras.Clear();
@@ -1454,6 +1530,7 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
                     if (inheritedTarget != null)
                     {
+                        data.PublishTargetColorEncoding = publishTargetColorEncoding && ReferenceEquals(inheritedTarget, target);
                         try { cam.Target = inheritedTarget; pipeline.Render(cam, data); }
                         finally { cam.Target = null; }
                     }

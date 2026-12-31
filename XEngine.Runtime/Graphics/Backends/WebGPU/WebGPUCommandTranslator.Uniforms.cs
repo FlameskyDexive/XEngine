@@ -17,9 +17,14 @@ namespace XEngine.Runtime.Backends.WebGPU;
 
 internal sealed unsafe partial class WebGPUCommandTranslator
 {
-    private readonly Dictionary<string, nint> _transientUniformBuffers = new(StringComparer.Ordinal);
+    private readonly record struct PackedUniform(nint Buffer, ulong Offset, ulong Size, bool Retained = false);
+    private readonly Dictionary<string, PackedUniform> _transientUniformBuffers = new(StringComparer.Ordinal);
     private readonly List<nint> _transientUniformGpu = new();
     private readonly Dictionary<string, GraphicsTexture> _materialTextures = new(StringComparer.Ordinal);
+    private readonly MaterialUniformSnapshotCache _uniformTemplates = new();
+    private readonly WebGPUTextureSnapshotCache _textureSnapshots = new();
+    private Dictionary<string, GraphicsTexture>? _recordedTextures;
+    private bool _materialSnapshotPending;
     private readonly HashSet<string> _objectTextureNames = new(StringComparer.Ordinal);
     private PropertyState? _materialProperties;
     private Resources.Shader? _materialShader;
@@ -28,6 +33,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     // EffectiveMaterialProperties; the scratch below backs that merge without allocating.
     private PropertyState? _instanceMaterialOverrides;
     private readonly PropertyState _mergedMaterialProperties = new();
+    private readonly PropertyState _computeProperties = new();
     private ObjectUniformsData _objectUniforms = ObjectUniformsData.Identity;
     private bool _objectUniformsDirty = true;
     private GlobalUniformsData _globalUniformsSnapshot;
@@ -46,12 +52,14 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     // bindings to be valid; when a shader declares a sampler but no texture is provided
     // (e.g., material override missing and no shader default), bind a 1x1 white texture
     // instead of crashing the draw with "WebGPU bind group missing texture '<name>'".
-    // Per-device instance, created by InitializeMissingBindingFallbacks during device init.
+    // The shared default is loaded on demand. Its nested upload uses a separate translator.
     private Texture2D? _whiteTextureFallbackRef;
 
     private void ResetUniformState(CommandBuffer commandBuffer)
     {
         _transientUniformBuffers.Clear();
+        _lastGenericSize = 0;
+        if (_device.PendingCommands == 0) _pagesInUse = 0;
         _objectUniforms = ObjectUniformsData.Identity;
         _objectUniformsDirty = true;
         _uiVertexUniforms = default;
@@ -68,82 +76,75 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         _standardLightingDirty = true;
         _objectTextureNames.Clear();
         _materialTextures.Clear();
+        _materialSnapshotPending = false;
+        _recordedTextures = null;
         GraphicsBuffer? globalUniforms = GlobalUniforms.GetBuffer();
         if (globalUniforms is { Handle: not 0 })
             _uniformBuffers["GlobalUniforms"] = globalUniforms;
     }
 
-    private void EnsurePackedUniforms(ShaderVariant shader)
+    private void PackComputeUniforms(ShaderVariant shader, WebGPUBuiltins builtins)
     {
-        ShaderBindingLayout bindingLayout = shader.Bytecode?.BindingLayout ?? new ShaderBindingLayout();
-        EnsureGlobalUniformsBuffer(bindingLayout.Buffers);
-        EnsureObjectUniformsBuffer(bindingLayout.Buffers);
-        EnsureStandardLightingBuffer(bindingLayout.Buffers);
-        EnsureStandardShadowsBuffer(bindingLayout.Buffers);
-        EnsureStandardReflectionProbesBuffer(bindingLayout.Buffers);
-        EnsureStandardLightCookiesBuffer(bindingLayout.Buffers);
-        EnsureMaterialUniformsBuffer(bindingLayout.Buffers, shader);
-        EnsureUIVertexUniformsBuffer(bindingLayout.Buffers);
-        EnsureUIFragmentUniformsBuffer(bindingLayout.Buffers);
+        if (shader.Bytecode?.BindingLayout is not { } layout)
+            return;
+        EnsureGlobalUniformsBuffer(builtins);
+        foreach (ref readonly ShaderBindingSlot slot in layout.Buffers.AsSpan())
+        {
+            if (slot.Kind != ShaderBindingKind.Buffer || slot.Name is "XEnginePerFrame" or "GlobalUniforms")
+                continue;
+            // Compute constants are scoped to the command buffer, not the previous draw material.
+            _transientUniformBuffers.Remove(slot.Name);
+            PackGenericUniform(slot.Name, slot, _computeProperties, shader);
+            _materialUniformsDirty = true;
+        }
     }
 
-    private void EnsureGlobalUniformsBuffer(ShaderBindingSlot[] buffers)
+    private void EnsurePackedUniforms(ShaderVariant shader, WebGPUShaderLayoutResource layout)
     {
-        if (!_hasGlobalUniformsSnapshot || _globalUniformsExplicitlyBound)
-            return;
+        WebGPUBuiltins mask = layout.Builtins;
+        EnsureGlobalUniformsBuffer(mask);
+        if (_objectUniformsDirty && (mask & WebGPUBuiltins.Object) != 0)
+        {
+            StorePackedUniform("ObjectUniforms", _objectUniforms);
+            _objectUniformsDirty = false;
+        }
+        if (_standardLightingDirty && (mask & WebGPUBuiltins.Lighting) != 0)
+        {
+            StorePackedUniform("StandardLighting", MaterialUniformPacking.PackStandardLighting());
+            _standardLightingDirty = false;
+        }
+        if ((mask & WebGPUBuiltins.Shadows) != 0)
+            StorePackedUniform("StandardShadows", MaterialUniformPacking.PackStandardShadows());
+        if ((mask & WebGPUBuiltins.ReflectionProbes) != 0)
+            StorePackedUniform("StandardReflectionProbes", MaterialUniformPacking.PackStandardReflectionProbes());
+        if ((mask & WebGPUBuiltins.LightCookies) != 0)
+            StorePackedUniform("StandardLightCookies", MaterialUniformPacking.PackStandardLightCookies());
 
-        bool wantsGlobal = RequiresBuffer(buffers, "GlobalUniforms");
-        bool wantsPerFrame = RequiresBuffer(buffers, "XEnginePerFrame");
-        if (!wantsGlobal && !wantsPerFrame)
+        EnsureMaterialUniformsBuffer(layout.MaterialBuffers, shader);
+
+        if (_uiVertexUniformsDirty && (mask & WebGPUBuiltins.UIVertex) != 0)
+        {
+            StorePackedUniform("UIVS", _uiVertexUniforms);
+            _uiVertexUniformsDirty = false;
+        }
+        if (_uiFragmentUniformsDirty && (mask & WebGPUBuiltins.UIFragment) != 0)
+        {
+            StorePackedUniform("UIPS", _uiFragmentUniforms);
+            _uiFragmentUniformsDirty = false;
+        }
+    }
+
+    private void EnsureGlobalUniformsBuffer(WebGPUBuiltins mask)
+    {
+        if (!_hasGlobalUniformsSnapshot || _globalUniformsExplicitlyBound ||
+            (mask & (WebGPUBuiltins.Global | WebGPUBuiltins.PerFrame)) == 0)
             return;
 
         if (!_transientUniformBuffers.ContainsKey("GlobalUniforms"))
             StorePackedUniform("GlobalUniforms", _globalUniformsSnapshot);
 
-        if (wantsPerFrame && _transientUniformBuffers.TryGetValue("GlobalUniforms", out nint packed))
+        if ((mask & WebGPUBuiltins.PerFrame) != 0 && _transientUniformBuffers.TryGetValue("GlobalUniforms", out PackedUniform packed))
             _transientUniformBuffers["XEnginePerFrame"] = packed;
-    }
-
-    private void EnsureObjectUniformsBuffer(ShaderBindingSlot[] buffers)
-    {
-        if (!RequiresBuffer(buffers, "ObjectUniforms") || !_objectUniformsDirty)
-            return;
-
-        StorePackedUniform("ObjectUniforms", _objectUniforms);
-        _objectUniformsDirty = false;
-    }
-
-    private void EnsureStandardLightingBuffer(ShaderBindingSlot[] buffers)
-    {
-        if (!_standardLightingDirty || !RequiresBuffer(buffers, "StandardLighting"))
-            return;
-
-        StorePackedUniform("StandardLighting", MaterialUniformPacking.PackStandardLighting());
-        _standardLightingDirty = false;
-    }
-
-    private void EnsureStandardShadowsBuffer(ShaderBindingSlot[] buffers)
-    {
-        if (!RequiresBuffer(buffers, "StandardShadows"))
-            return;
-
-        StorePackedUniform("StandardShadows", MaterialUniformPacking.PackStandardShadows());
-    }
-
-    private void EnsureStandardReflectionProbesBuffer(ShaderBindingSlot[] buffers)
-    {
-        if (!RequiresBuffer(buffers, "StandardReflectionProbes"))
-            return;
-
-        StorePackedUniform("StandardReflectionProbes", MaterialUniformPacking.PackStandardReflectionProbes());
-    }
-
-    private void EnsureStandardLightCookiesBuffer(ShaderBindingSlot[] buffers)
-    {
-        if (!RequiresBuffer(buffers, "StandardLightCookies"))
-            return;
-
-        StorePackedUniform("StandardLightCookies", MaterialUniformPacking.PackStandardLightCookies());
     }
 
     /// <summary>
@@ -250,44 +251,27 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             return false;
 
         Span<byte> scratch = GetPooledScratch(byteSize).AsSpan(0, byteSize);
-        Rendering.GenericMaterialUniformPacking.Pack(plan, materialProperties, _materialShader, scratch);
-        _transientUniformBuffers[name] = AllocateTransientUniform(scratch);
-        return true;
-    }
-
-    private void EnsureUIVertexUniformsBuffer(ShaderBindingSlot[] buffers)
-    {
-        if (!_uiVertexUniformsDirty || !RequiresBuffer(buffers, "UIVS"))
-            return;
-
-        StorePackedUniform("UIVS", _uiVertexUniforms);
-        _uiVertexUniformsDirty = false;
-    }
-
-    private void EnsureUIFragmentUniformsBuffer(ShaderBindingSlot[] buffers)
-    {
-        if (!_uiFragmentUniformsDirty || !RequiresBuffer(buffers, "UIPS"))
-            return;
-
-        StorePackedUniform("UIPS", _uiFragmentUniforms);
-        _uiFragmentUniformsDirty = false;
-    }
-
-    private static bool RequiresBuffer(ShaderBindingSlot[] buffers, string name)
-    {
-        for (int i = 0; i < buffers.Length; i++)
+        var materialShader = ReferenceEquals(materialProperties, _computeProperties) ? null : _materialShader;
+        if (!_uniformTemplates.TryPack(plan, materialProperties, materialShader, scratch))
+            GenericMaterialUniformPacking.Pack(plan, materialProperties, materialShader, scratch);
+        // Consecutive draws can bind different textures but identical
+        // constants. Compare the final bytes (after global and per-instance
+        // overrides) inside the current, still writable upload page.
+        if (_uniformPage == 0 || _lastGenericSize != byteSize ||
+            _lastGeneric.Buffer != _uniformPage ||
+            !scratch.SequenceEqual(_uniformPageData.AsSpan((int)_lastGeneric.Offset, byteSize)))
         {
-            if (buffers[i].Name == name)
-                return true;
+            _lastGeneric = PackUniform(scratch);
+            _lastGenericSize = byteSize <= UniformPageSize ? byteSize : 0;
         }
-
-        return false;
+        _transientUniformBuffers[name] = _lastGeneric;
+        return true;
     }
 
     private bool StorePackedUniform<T>(string name, T data) where T : unmanaged
     {
         ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
-        _transientUniformBuffers[name] = AllocateTransientUniform(bytes);
+        _transientUniformBuffers[name] = PackUniform(bytes);
         return true;
     }
 
@@ -303,6 +287,85 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     {
         if (s_degradedDraws.TryAdd(what, 0))
             Debug.LogError($"[WebGPU] Draw degraded — missing {what}; bound zeros and continuing. (logged once per binding; fix the material/shader)");
+    }
+
+    // Batch transient uniforms per encoder. Every draw retains an immutable range
+    // until submission, including draws recorded before a page fills.
+    private const int UniformPageSize = 256 * 1024;
+    // Each pending command needs its own page. Recycle only after a queue
+    // submission has ordered all earlier draws before the next write. Nested
+    // translations have independent pages. Bound retained memory at 2 MiB.
+    private readonly nint[] _uniformPages = new nint[WebGPUGraphicsDevice.MaxPendingCommands];
+    private int _pagesInUse;
+
+    private bool _retainedPage;
+
+    private nint AcquireUniformPage()
+    {
+        _retainedPage = _pagesInUse < _uniformPages.Length;
+        if (_retainedPage)
+        {
+            ref nint page = ref _uniformPages[_pagesInUse++];
+            if (page == 0)
+                page = CreateGpuBuffer(UniformPageSize, WGPUBufferUsage.Uniform | WGPUBufferUsage.CopyDst, mappedAtCreation: false);
+            return page;
+        }
+
+        nint transient = CreateGpuBuffer(UniformPageSize, WGPUBufferUsage.Uniform | WGPUBufferUsage.CopyDst, mappedAtCreation: false);
+        _transientUniformGpu.Add(transient);
+        return transient;
+    }
+
+    private void ReleaseUniformPages()
+    {
+        for (int i = 0; i < _uniformPages.Length; i++)
+        {
+            if (_uniformPages[i] == 0) continue;
+            WebGPUNative.wgpuBufferRelease(_uniformPages[i]);
+            _uniformPages[i] = 0;
+        }
+        _pagesInUse = 0;
+    }
+
+    private byte[]? _uniformPageData;
+    private nint _uniformPage;
+    private int _uniformPageLength;
+    private PackedUniform _lastGeneric;
+    private int _lastGenericSize;
+
+    private void FlushUniformPage()
+    {
+        if (_uniformPageLength > 0)
+            WriteBuffer(_uniformPage, 0, _uniformPageData.AsSpan(0, _uniformPageLength), fresh: true);
+        _uniformPage = 0;
+        _uniformPageLength = 0;
+        _lastGenericSize = 0;
+    }
+
+    private PackedUniform PackUniform(ReadOnlySpan<byte> bytes)
+    {
+        int size = checked((int)WebGPUFormats.Align((ulong)Math.Max(bytes.Length, 16), 16));
+        if (size <= UniformPageSize)
+        {
+            // WebGPU's baseline alignment for uniform binding offsets is 256 bytes.
+            int offset = (_uniformPageLength + 255) & ~255;
+            if (offset + size > UniformPageSize)
+            {
+                FlushUniformPage();
+                offset = 0;
+            }
+            if (_uniformPage == 0)
+            {
+                _uniformPageData ??= new byte[UniformPageSize];
+                _uniformPage = AcquireUniformPage();
+            }
+            var slice = _uniformPageData.AsSpan(offset, size);
+            bytes.CopyTo(slice);
+            slice[bytes.Length..].Clear();
+            _uniformPageLength = offset + size;
+            return new PackedUniform(_uniformPage, (ulong)offset, (ulong)size, _retainedPage);
+        }
+        return new PackedUniform(AllocateTransientUniform(bytes), 0, WebGPUNative.WholeSize);
     }
 
     private nint AllocateTransientUniform(ReadOnlySpan<byte> bytes)
@@ -333,48 +396,21 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         return _genericUniformScratch;
     }
 
-    private void ApplyObjectProperties(PropertyState? properties)
+    private ObjectUniformSnapshotCache _instanceSnapshots;
+
+    private void ApplyObjectProperties(PropertyState? properties, out bool materialOverrides)
     {
-        _objectUniforms = ObjectUniformsData.Identity;
+        _instanceSnapshots.Resolve(properties, out _objectUniforms, out materialOverrides);
         ClearObjectTextureBindings();
-        if (properties != null)
+        if (properties != null && properties._textures.Count != 0)
         {
-            if (properties._matrices.TryGetValue("xengine_ObjectToWorld", out Float4x4 objectToWorld))
-                _objectUniforms.xengine_ObjectToWorld = objectToWorld;
-            if (properties._matrices.TryGetValue("xengine_WorldToObject", out Float4x4 worldToObject))
-                _objectUniforms.xengine_WorldToObject = worldToObject;
-            if (properties._matrices.TryGetValue("xengine_PrevObjectToWorld", out Float4x4 previousObjectToWorld))
-                _objectUniforms.xengine_PrevObjectToWorld = previousObjectToWorld;
-            if (properties._ints.TryGetValue("_ObjectID", out int objectId))
-                _objectUniforms._ObjectID = objectId;
-            if (properties._ints.TryGetValue("_GIMode", out int giMode))
-                _objectUniforms._GIMode = giMode;
-            if (properties._ints.TryGetValue("_LightmapUV", out int lightmapUV))
-                _objectUniforms._LightmapUV = lightmapUV;
-            if (properties._ints.TryGetValue("_RenderingLayerMask", out int renderingLayerMask))
-                _objectUniforms._RenderingLayerMask = renderingLayerMask;
-            if (properties._floats.TryGetValue("_ReceiveShadows", out float receiveShadows))
-                _objectUniforms._ReceiveShadows = receiveShadows;
-            if (properties._ints.TryGetValue("_BakedLightingFlags", out int bakedLightingFlags))
-                _objectUniforms._BakedLightingFlags = bakedLightingFlags;
-            if (properties._floats.TryGetValue("_LodFade", out float lodFade))
-                _objectUniforms._LodFade = lodFade;
-            if (properties._vectors4.TryGetValue("_LightmapScaleOffset", out Float4 lightmapScaleOffset))
-                _objectUniforms._LightmapScaleOffset = lightmapScaleOffset;
-            if (properties._vectors4.TryGetValue("xengine_SHAr", out Float4 shAr)) _objectUniforms.xengine_SHAr = shAr;
-            if (properties._vectors4.TryGetValue("xengine_SHAg", out Float4 shAg)) _objectUniforms.xengine_SHAg = shAg;
-            if (properties._vectors4.TryGetValue("xengine_SHAb", out Float4 shAb)) _objectUniforms.xengine_SHAb = shAb;
-            if (properties._vectors4.TryGetValue("xengine_SHBr", out Float4 shBr)) _objectUniforms.xengine_SHBr = shBr;
-            if (properties._vectors4.TryGetValue("xengine_SHBg", out Float4 shBg)) _objectUniforms.xengine_SHBg = shBg;
-            if (properties._vectors4.TryGetValue("xengine_SHBb", out Float4 shBb)) _objectUniforms.xengine_SHBb = shBb;
-            if (properties._vectors4.TryGetValue("xengine_SHC", out Float4 shC)) _objectUniforms.xengine_SHC = shC;
             foreach (KeyValuePair<string, AssetRef<Resources.Texture2D>> entry in properties._textures)
             {
                 Resources.Texture2D? texture = entry.Value.Res;
-                if (!texture.IsValid())
+                if (texture?.GetLiveHandle() is not { } handle)
                     continue;
 
-                _textures[entry.Key] = texture.Handle;
+                WritableTextures[entry.Key] = handle;
                 _objectTextureNames.Add(entry.Key);
             }
         }
@@ -384,20 +420,57 @@ internal sealed unsafe partial class WebGPUCommandTranslator
 
     private void ApplyMaterialTextureBindings()
     {
-        ClearObjectTextureBindings();
+        _objectTextureNames.Clear();
+        _materialTextures.Clear();
         ShaderBindingSlot[]? textureSlots = _currentShader?.Bytecode?.BindingLayout?.Textures;
-        MaterialUniformPacking.ApplyTextureBindings(_materialTextures, _materialProperties, _materialShader, textureSlots);
-        MaterialUniformPacking.ApplyTextureBindings(_textures, _materialProperties, _materialShader, textureSlots);
+        _recordedTextures = _textureSnapshots.Resolve(_materialProperties, textureSlots);
+        if (_recordedTextures != null)
+        {
+            _materialSnapshotPending = false;
+            _textures.Clear();
+            return;
+        }
+        MaterialUniformPacking.ApplyReflectedTextureBindings(_textures, _materialProperties, _materialShader, textureSlots);
+        _materialSnapshotPending = _textures.Count != 0;
+    }
+
+    // Most draws replace the material without any per-object texture overrides.
+    // Keep the resolved bindings in the draw dictionary. Save a baseline only
+    // on the first mutation, including global changes before an object override.
+    private Dictionary<string, GraphicsTexture> WritableTextures
+    {
+        get
+        {
+            if (_recordedTextures != null)
+            {
+                foreach (var entry in _recordedTextures)
+                {
+                    _textures[entry.Key] = entry.Value;
+                    _materialTextures[entry.Key] = entry.Value;
+                }
+                _recordedTextures = null;
+            }
+            else if (_materialSnapshotPending)
+            {
+                foreach (var entry in _textures)
+                    _materialTextures[entry.Key] = entry.Value;
+                _materialSnapshotPending = false;
+            }
+            return _textures;
+        }
     }
 
     private void ClearObjectTextureBindings()
     {
+        if (_objectTextureNames.Count == 0)
+            return;
         foreach (string name in _objectTextureNames)
         {
             if (_materialTextures.TryGetValue(name, out GraphicsTexture materialTexture))
                 _textures[name] = materialTexture;
-            else if (PropertyState.s_globalTextures.TryGetValue(name, out Resources.Texture2D globalTexture) && globalTexture.IsValid())
-                _textures[name] = globalTexture.Handle;
+            else if (PropertyState.s_globalTextures.TryGetValue(name, out Resources.Texture2D globalTexture)
+                && globalTexture.GetLiveHandle() is { } handle)
+                _textures[name] = handle;
             else
                 _textures.Remove(name);
         }
@@ -423,19 +496,21 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         if (name == null)
             return;
         if (texture != null)
-            _textures[name] = texture;
+            WritableTextures[name] = texture;
         else
-            _textures.Remove(name);
+            WritableTextures.Remove(name);
     }
 
     private void ApplySetUniformFloat(string name, float value)
     {
+        if (_computeShader != null) { _computeProperties.SetFloat(name, value); return; }
         if (UIUniformPacking.TrySetFloat(ref _uiFragmentUniforms, name, value))
             _uiFragmentUniformsDirty = true;
     }
 
     private void ApplySetUniformInt(string name, int value)
     {
+        if (_computeShader != null) { _computeProperties.SetInt(name, value); return; }
         if (name == "_ObjectID")
         {
             _objectUniforms._ObjectID = value;
@@ -449,18 +524,21 @@ internal sealed unsafe partial class WebGPUCommandTranslator
 
     private void ApplySetUniformVec2(string name, Float2 value)
     {
+        if (_computeShader != null) { _computeProperties.SetVector(name, value); return; }
         if (UIUniformPacking.TrySetVector2(ref _uiFragmentUniforms, name, value))
             _uiFragmentUniformsDirty = true;
     }
 
     private void ApplySetUniformVec4(string name, Float4 value)
     {
+        if (_computeShader != null) { _computeProperties.SetVector(name, value); return; }
         if (UIUniformPacking.TrySetVector4(ref _uiFragmentUniforms, name, value))
             _uiFragmentUniformsDirty = true;
     }
 
     private void ApplySetUniformMatrix(string name, Float4x4 value)
     {
+        if (_computeShader != null) { _computeProperties.SetMatrix(name, value); return; }
         if (name == "projection")
         {
             _uiVertexUniforms.projection = value;
@@ -487,73 +565,63 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         }
     }
 
-    private bool TryGetBoundTexture(string name, out GraphicsTexture texture)
+    private bool TryGetBoundTexture(string name, out GraphicsTexture texture, bool allowFallback = true)
     {
-        if (_textures.TryGetValue(name, out texture) && texture.Handle != 0)
+        var textures = _recordedTextures ?? _textures;
+        if (textures.TryGetValue(name, out texture) && texture.Handle != 0)
             return true;
-        if (name == "_Lightmap" && _textures.TryGetValue("_MainTex", out texture) && texture.Handle != 0)
+        if (name == "_Lightmap" && textures.TryGetValue("_MainTex", out texture) && texture.Handle != 0)
             return true;
         if (PropertyState.s_globalTextures.TryGetValue(name, out Texture2D globalTexture)
-            && globalTexture.IsValid() && globalTexture.Handle.Handle != 0)
+            && globalTexture.GetLiveHandle() is { Handle: not 0 } globalTextureHandle)
         {
-            texture = globalTexture.Handle;
+            texture = globalTextureHandle;
             return true;
         }
 
         if (PropertyState.s_globalTexturesCube.TryGetValue(name, out Cubemap globalCube)
-            && globalCube.IsValid() && globalCube.Handle.Handle != 0)
+            && globalCube.GetLiveHandle() is { Handle: not 0 } globalCubeHandle)
         {
-            texture = globalCube.Handle;
+            texture = globalCubeHandle;
             return true;
         }
 
         if (PropertyState.s_globalTextures3D.TryGetValue(name, out Texture3D globalTex3D)
-            && globalTex3D.IsValid() && globalTex3D.Handle.Handle != 0)
+            && globalTex3D.GetLiveHandle() is { Handle: not 0 } globalTex3DHandle)
         {
-            texture = globalTex3D.Handle;
+            texture = globalTex3DHandle;
             return true;
         }
 
         if (PropertyState.s_globalTextures2DArray.TryGetValue(name, out Texture2DArray globalTexArr)
-            && globalTexArr.IsValid() && globalTexArr.Handle.Handle != 0)
+            && globalTexArr.GetLiveHandle() is { Handle: not 0 } globalTexArrHandle)
         {
-            texture = globalTexArr.Handle;
+            texture = globalTexArrHandle;
             return true;
         }
 
         // Final fallback: bind a 1x1 white texture instead of leaving the bind group entry empty.
         // Missing texture bindings used to crash the draw; now the sampler reads white.
-        // WebGPU-specific note: unlike Vulkan/D3D12 (which pre-create the fallback during device
-        // Initialize), executing a command buffer from inside WebGPU Initialize disturbs later
-        // frame state (broke the FXAA comparison in the pipeline contract tests), while the lazy
-        // LoadDefault below is empirically safe here — WebGPU's CreateTexture assigns its handle
-        // synchronously and its nested inline Execute is well-tolerated.
+        // Sampler lookups may have other names to try first.
+        if (!allowFallback) return false;
         texture = GetOrCreateWhiteTextureFallback();
         return true;
     }
 
     private GraphicsTexture GetOrCreateWhiteTextureFallback()
     {
-        if (_whiteTextureFallbackRef != null && !_whiteTextureFallbackRef.IsDisposed)
-            return _whiteTextureFallbackRef.Handle;
+        if (_whiteTextureFallbackRef?.GetLiveHandle() is { } live)
+            return live;
 
         _whiteTextureFallbackRef = Texture2D.LoadDefault(DefaultTexture.White);
-        return _whiteTextureFallbackRef.Handle;
-    }
-
-    private static string? FindTextureNameForSampler(ShaderBindingSlot[] textures, int samplerSlot)
-    {
-        for (int i = 0; i < textures.Length; i++)
-        {
-            if (textures[i].Slot == samplerSlot)
-                return textures[i].Name;
-        }
-
-        return null;
+        return _whiteTextureFallbackRef.GetLiveHandle()
+            ?? throw new InvalidOperationException("The default white texture is unavailable.");
     }
 
     private void ReleaseTransientUniforms()
     {
+        _uniformPage = 0;
+        _uniformPageLength = 0;
         for (int i = 0; i < _transientUniformGpu.Count; i++)
         {
             if (_transientUniformGpu[i] != 0)

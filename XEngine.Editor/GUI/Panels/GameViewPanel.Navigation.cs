@@ -215,8 +215,10 @@ public partial class GameViewPanel
         GameViewViewportNavigation.ScaleRange range = GameViewViewportNavigation.GetScaleRange(
             targetPixels, viewport, backingScale, LowResolutionForCurrentScaleMinimum(backingScale),
             PreferNativePreviewScale);
-        bool followsDefault = _zoom <= 0f || (_scaleRangeInitialized
-            && (_scaleFollowsDefault || MathF.Abs(_zoom - _defaultScale) < 0.0001f));
+        // A restored auto-fit scale belongs to the previous viewport. Recompute
+        // it on the first layout too, while preserving explicit manual zoom.
+        bool followsDefault = _zoom <= 0f || _scaleFollowsDefault
+            || (_scaleRangeInitialized && MathF.Abs(_zoom - _defaultScale) < 0.0001f);
 
         if (_legacyZoomMultiplier is float legacyZoom)
         {

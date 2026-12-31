@@ -1,4 +1,4 @@
-﻿// This file is part of the XEngine Game Engine
+// This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
@@ -189,13 +189,13 @@ public static class Window
     public static void RenderOnce(float delta)
     {
         if (InternalWindow == null || InternalWindow.IsClosing) return;
-        if (InPumpRender) return; // a deeper pump is already rendering this batch
+        if (InPumpRender || Graphics.ReportDeviceLoss()) return;
         InPumpRender = true;
         try
         {
             Graphics.BeginFrame();
-            Render?.Invoke(delta);
-            PostRender?.Invoke(delta);
+            if (!Graphics.DeviceLossReported) Render?.Invoke(delta);
+            if (!Graphics.DeviceLossReported) PostRender?.Invoke(delta);
             Graphics.EndFrameAndWait();
         }
         finally
@@ -483,7 +483,7 @@ public static class Window
     public static void Start()
     {
         PresentCount = 0;
-        // D3D12, Vulkan and macOS Metal can translate and submit on a render thread so the main
+        // D3D11/12, Vulkan, macOS Metal and Windows WebGPU can submit on a render thread so the main
         // thread only encodes byte-stream command buffers. Must be decided before the window's
         // Load event runs Graphics.Initialize (which creates the device). --render-thread=off
         // restores the historical synchronous path for A/B measurement and bisecting.
@@ -497,9 +497,9 @@ public static class Window
         // Load runs as a warmup frame so SubmitAndWait (shader compiles, FBO checks)
         // has a live render thread to drain its CBs; otherwise it would deadlock.
         Graphics.BeginFrame();
-        Load?.Invoke();
+        if (!Graphics.DeviceLossReported) Load?.Invoke();
         Graphics.EndFrameAndWait();
-        PostPresent?.Invoke(0f);
+        if (!Graphics.DeviceLossReported) PostPresent?.Invoke(0f);
 
         try { MainLoop(); }
         finally
@@ -523,7 +523,15 @@ public static class Window
             TimeSpan gcStart = slowThreshold > 0 ? GC.GetTotalPauseDuration() : default;
             long allocatedStart = slowThreshold > 0 ? GC.GetAllocatedBytesForCurrentThread() : 0;
             InternalWindow.DoEvents();
+            if (Graphics.DeviceLossReported)
+            {
+                // A lost editor still needs a responsive OS close button.
+                // No update, command recording, resize or present callbacks.
+                PumpIdleWait(33);
+                continue;
+            }
             Update?.Invoke(delta);
+            if (Graphics.DeviceLossReported) continue;
             WindowInputHandler?.LateUpdate();
 
             if (ShouldRenderCurrentFrame())
@@ -533,9 +541,9 @@ public static class Window
                 bool rendered = false;
                 try
                 {
-                    Render?.Invoke(delta);
-                    PostRender?.Invoke(delta);
-                    rendered = true;
+                    if (!Graphics.DeviceLossReported) Render?.Invoke(delta);
+                    if (!Graphics.DeviceLossReported) PostRender?.Invoke(delta);
+                    rendered = !Graphics.DeviceLossReported;
                 }
                 finally
                 {
@@ -544,7 +552,7 @@ public static class Window
                     long encodeDoneTick = System.Diagnostics.Stopwatch.GetTimestamp();
                     try { Graphics.EndFrameAndWait(); }
                     catch when (!rendered) { /* preserve the original render exception */ }
-                    if (rendered)
+                    if (rendered && !Graphics.DeviceLossReported)
                     {
                         PresentCount++;
                         double stopFreq = System.Diagnostics.Stopwatch.Frequency;
@@ -574,6 +582,7 @@ public static class Window
                 IdleStatsTick();
             }
 
+            if (Graphics.DeviceLossReported) continue;
             PostPresent?.Invoke(delta);
             int playerWaitMs = CalculatePlayerFrameWaitMilliseconds(Application.IsEditor,
                 Application.TargetFrameRate,

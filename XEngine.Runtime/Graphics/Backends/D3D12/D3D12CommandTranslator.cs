@@ -477,9 +477,9 @@ internal sealed unsafe class D3D12CommandTranslator
                 case CommandOpcode.SetInstanceProperties:
                 {
                     var properties = (Rendering.PropertyState?)objects[ReadU16(stream, ref pos)];
-                    ApplyObjectProperties(properties);
+                    ApplyObjectProperties(properties, out bool materialOverrides);
                     Rendering.PropertyState? overrides =
-                        properties != null && (Rendering.MaterialUniformPacking.HasMaterialBlockOverrides(properties)
+                        properties != null && (materialOverrides
                             || (_usesTextureSampling && Rendering.TextureSamplingMetadata.HasCompanionTextureOverride(_currentShader?.Bytecode, properties)))
                             ? properties
                             : null;
@@ -2922,6 +2922,7 @@ internal sealed unsafe class D3D12CommandTranslator
 
         switch (kind)
         {
+            case GpuBarrierKind.VertexToCompute:
             case GpuBarrierKind.ComputeToCompute:
                 TransitionBuffer(list, buffer, ResourceStates.UnorderedAccess);
                 list.ResourceBarrierUnorderedAccessView(buffer.Resource);
@@ -3259,47 +3260,18 @@ internal sealed unsafe class D3D12CommandTranslator
         _objectUniformsDirty = false;
     }
 
-    private void ApplyObjectProperties(Rendering.PropertyState? properties)
+    private Rendering.ObjectUniformSnapshotCache _instanceSnapshots;
+
+    private void ApplyObjectProperties(Rendering.PropertyState? properties, out bool materialOverrides)
     {
         Rendering.ObjectUniformsData previous = _objectUniforms;
-        _objectUniforms = Rendering.ObjectUniformsData.Identity;
+        _instanceSnapshots.Resolve(properties, out _objectUniforms, out materialOverrides);
         // Instance-bound textures (a text's font atlas via _MainTex, a renderable's _Lightmap)
         // are owned per draw: restore the previous draw's names to their material/global binding
         // before adopting this draw's set. Mirrors the Vulkan translator's mechanism.
         ClearObjectTextureBindings();
         if (properties != null)
         {
-            if (properties._matrices.TryGetValue("xengine_ObjectToWorld", out Vector.Float4x4 objectToWorld))
-                _objectUniforms.xengine_ObjectToWorld = objectToWorld;
-            if (properties._matrices.TryGetValue("xengine_WorldToObject", out Vector.Float4x4 worldToObject))
-                _objectUniforms.xengine_WorldToObject = worldToObject;
-            if (properties._matrices.TryGetValue("xengine_PrevObjectToWorld", out Vector.Float4x4 previousObjectToWorld))
-                _objectUniforms.xengine_PrevObjectToWorld = previousObjectToWorld;
-            if (properties._ints.TryGetValue("_ObjectID", out int objectId))
-                _objectUniforms._ObjectID = objectId;
-            // Per-object baked-GI state (StandardCalculateGI). _GIMode selects realtime-ambient /
-            // lightmap / light-probe-SH; LightmapBinding fills these per renderable.
-            if (properties._ints.TryGetValue("_GIMode", out int giMode))
-                _objectUniforms._GIMode = giMode;
-            if (properties._ints.TryGetValue("_LightmapUV", out int lightmapUV))
-                _objectUniforms._LightmapUV = lightmapUV;
-            if (properties._ints.TryGetValue("_RenderingLayerMask", out int renderingLayerMask))
-                _objectUniforms._RenderingLayerMask = renderingLayerMask;
-            if (properties._floats.TryGetValue("_ReceiveShadows", out float receiveShadows))
-                _objectUniforms._ReceiveShadows = receiveShadows;
-            if (properties._ints.TryGetValue("_BakedLightingFlags", out int bakedLightingFlags))
-                _objectUniforms._BakedLightingFlags = bakedLightingFlags;
-            if (properties._floats.TryGetValue("_LodFade", out float lodFade))
-                _objectUniforms._LodFade = lodFade;
-            if (properties._vectors4.TryGetValue("_LightmapScaleOffset", out Vector.Float4 lightmapScaleOffset))
-                _objectUniforms._LightmapScaleOffset = lightmapScaleOffset;
-            if (properties._vectors4.TryGetValue("xengine_SHAr", out Vector.Float4 shAr)) _objectUniforms.xengine_SHAr = shAr;
-            if (properties._vectors4.TryGetValue("xengine_SHAg", out Vector.Float4 shAg)) _objectUniforms.xengine_SHAg = shAg;
-            if (properties._vectors4.TryGetValue("xengine_SHAb", out Vector.Float4 shAb)) _objectUniforms.xengine_SHAb = shAb;
-            if (properties._vectors4.TryGetValue("xengine_SHBr", out Vector.Float4 shBr)) _objectUniforms.xengine_SHBr = shBr;
-            if (properties._vectors4.TryGetValue("xengine_SHBg", out Vector.Float4 shBg)) _objectUniforms.xengine_SHBg = shBg;
-            if (properties._vectors4.TryGetValue("xengine_SHBb", out Vector.Float4 shBb)) _objectUniforms.xengine_SHBb = shBb;
-            if (properties._vectors4.TryGetValue("xengine_SHC", out Vector.Float4 shC)) _objectUniforms.xengine_SHC = shC;
             // Instance-bound textures reach the named-texture dictionary the draw resolves from,
             // and are tracked so ClearObjectTextureBindings can undo them for the next draw.
             // Missing/unloaded textures fall through to the material/shader-default binding.
