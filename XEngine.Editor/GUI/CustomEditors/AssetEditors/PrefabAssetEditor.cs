@@ -55,6 +55,14 @@ public class PrefabAssetEditor : AssetImporterEditor
 
     internal static string InspectorTitle(string prefabName) => $"{prefabName} (Prefab Asset)";
 
+    internal static string InspectorTitle(PrefabAsset prefab)
+        => prefab.InstanceType switch
+        {
+            PrefabInstanceType.Variant => $"{prefab.Name} (Prefab Variant)",
+            PrefabInstanceType.Model => $"{prefab.Name} (Model Prefab)",
+            _ => InspectorTitle(prefab.Name),
+        };
+
     internal static string InspectorDescription(bool hasSerializedRoot)
         => hasSerializedRoot
             ? "Root in Prefab Asset (Open for full editing support)"
@@ -166,14 +174,16 @@ public class PrefabAssetEditor : AssetImporterEditor
 
         try
         {
-            _editingRoot.ClearPrefabDataRecursive();
-            string serialized = SerializeRootEcho(_editingRoot);
-            File.WriteAllText(absPath, serialized);
-            _baselineEcho = serialized;
+            bool saved = PrefabUtility.SavePrefabContentsInternal(
+                entry.Guid, _editingRoot, prefab.IsVariant, prefab.BasePrefabAssetId);
+            if (!saved)
+            {
+                _saveError = "Failed to save prefab.";
+                return false;
+            }
+            _baselineEcho = SerializeRootEcho(_editingRoot);
             _saveError = null;
 
-            EditorAssetBackend.Instance?.Reimport(entry.Guid);
-            PrefabUtility.RefreshAllInstances(entry.Guid);
             if (AssetDatabase.Get(entry.Guid) is PrefabAsset refreshed)
             {
                 _editingSourceData = refreshed.GameObjectData;
@@ -277,7 +287,7 @@ public class PrefabAssetEditor : AssetImporterEditor
         using (paper.Row($"{id}_hdr").Width(UnitValue.Stretch()).Height(24).Padding(4, 4, 0, 0).RowBetween(6).Enter())
         {
             paper.Box($"{id}_title").Width(UnitValue.Stretch()).Height(22).Clip().IsNotInteractable()
-                .Text($"{EditorIcons.Cubes}  {InspectorTitle(prefab.Name)}", font)
+                .Text($"{EditorIcons.Cubes}  {InspectorTitle(prefab)}", font)
                 .TextColor(EditorTheme.Ink500).FontSize(EditorTheme.FontSize)
                 .Alignment(TextAlignment.MiddleLeft);
 
@@ -287,8 +297,42 @@ public class PrefabAssetEditor : AssetImporterEditor
                     .Width(SelectButtonWidth).Height(20).Tooltip("Reveal Prefab in Project").Show();
             }
 
-            Origami.Button(paper, $"{id}_edit", "Open", () => PrefabEditingMode.Enter(entry.Guid))
-                .Width(OpenButtonWidth).Height(20).Tooltip("Open Prefab").Show();
+            if (!prefab.IsReadOnly)
+            {
+                Origami.Button(paper, $"{id}_edit", "Open", () => PrefabEditingMode.Enter(entry.Guid))
+                    .Width(OpenButtonWidth).Height(20).Tooltip("Open Prefab").Show();
+            }
+        }
+
+        if (prefab.IsVariant)
+        {
+            AssetEntry? baseEntry = EditorAssetBackend.Instance?.GetEntry(prefab.BasePrefabAssetId);
+            string baseName = baseEntry != null
+                ? Path.GetFileNameWithoutExtension(baseEntry.Path)
+                : "(Missing Base Prefab)";
+            Guid baseGuid = prefab.BasePrefabAssetId;
+            bool baseEditable = baseEntry != null && AssetDatabase.Get(baseGuid) is PrefabAsset { IsReadOnly: false };
+
+            EditorGUI.Row(paper, $"{id}_base_prefab", "Base Prefab", () =>
+            {
+                using (paper.Row($"{id}_base_row").Height(EditorTheme.RowHeight).RowBetween(4).Enter())
+                {
+                    paper.Box($"{id}_base_name").Width(UnitValue.Stretch()).Height(EditorTheme.RowHeight).Clip()
+                        .Text(baseName, font)
+                        .TextColor(baseEntry != null ? EditorHierarchyStyle.PrefabText : EditorTheme.Red400)
+                        .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
+                    if (baseEntry != null)
+                    {
+                        Origami.Button(paper, $"{id}_base_sel", "Select", () => Selection.Ping(baseGuid))
+                            .Width(48).Height(18).Show();
+                        if (baseEditable)
+                        {
+                            Origami.Button(paper, $"{id}_base_open", "Open", () => PrefabEditingMode.Enter(baseGuid))
+                                .Width(44).Height(18).Show();
+                        }
+                    }
+                }
+            });
         }
 
         if (prefab.GameObjectData == null)

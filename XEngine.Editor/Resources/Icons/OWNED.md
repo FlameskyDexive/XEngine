@@ -35,6 +35,9 @@ Added per node:
   state header. The remaining `Types/*.png` (types XEngine never routed to a vector source) and
   the PNG icon loader are deleted; the Animation query builder's type glyphs and the Animator
   state header take their icons from the vector catalogs.
+- **Prefab Variants**: `XEngine.Editor/Resources/Icons/svg/Types/PrefabVariant.svg` (and code-drawn
+  `HierarchyGlyphIcons.PrefabVariant`) — original XEngine vector geometry showing a dual-layer
+  isometric blue cube with an inherited child-cube accent badge.
 
 Drawn in code, no image files (listed for provenance):
 

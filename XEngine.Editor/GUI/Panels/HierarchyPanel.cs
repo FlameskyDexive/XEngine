@@ -258,12 +258,12 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
             //.OnRightClick(0, (_, _) => Selection.Clear())
             .Enter())
         {
-            // Prefab editing breadcrumb
+            // Multi-level Prefab Stage breadcrumb + Auto Save
             if (PrefabEditingMode.IsEditing)
             {
                 using (paper.Row("hier_prefab_breadcrumb")
                     .Height(24)
-                    .BackgroundColor(Color.FromArgb(40, EditorTheme.Purple400))
+                    .BackgroundColor(Color.FromArgb(40, EditorHierarchyStyle.PrefabText))
                     .Rounded(3).Margin(4, 4, 4, 0)
                     .ChildLeft(6).RowBetween(4)
                     .Enter())
@@ -271,12 +271,12 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     paper.Box("hier_prefab_back")
                         .Width(UnitValue.Auto).Height(24)
                         .Text($"{EditorIcons.ArrowLeft}  {Loc.Get("hierarchy.back")}", font)
-                        .TextColor(EditorTheme.IsLight ? EditorTheme.Blue300 : EditorTheme.AccentText)
+                        .TextColor(EditorTheme.IsLight ? EditorTheme.Blue300 : EditorHierarchyStyle.PrefabText)
                         .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft)
                         .Hovered.TextColor(EditorTheme.Ink500).End()
                         .OnClick(0, (_, _) => PrefabEditingMode.Exit());
 
-                    paper.Box("hier_prefab_sep_arrow")
+                    paper.Box("hier_prefab_sep_scene")
                         .Width(UnitValue.Auto).Height(24)
                         .Text(EditorIcons.ChevronRight, font)
                         .TextColor(EditorTheme.Ink400)
@@ -287,26 +287,58 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                         .Width(UnitValue.Auto).Height(24)
                         .Text(sceneName, font)
                         .TextColor(EditorTheme.Ink400)
-                        .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
+                        .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft)
+                        .Hovered.TextColor(EditorTheme.Ink500).End()
+                        .OnClick(0, (_, _) => PrefabEditingMode.ExitAll());
 
-                    paper.Box("hier_prefab_sep_arrow2")
-                        .Width(UnitValue.Auto).Height(24)
-                        .Text(EditorIcons.ChevronRight, font)
-                        .TextColor(EditorTheme.Ink400)
-                        .FontSize(8f).Alignment(TextAlignment.MiddleCenter);
+                    var stages = PrefabEditingMode.StageStack;
+                    for (int s = 0; s < stages.Count; s++)
+                    {
+                        int targetDepth = s + 1;
+                        bool isActiveStage = s == stages.Count - 1;
+                        var stage = stages[s];
 
-                    string prefabName = PrefabEditingMode.EditingPrefabPath != null
-                        ? System.IO.Path.GetFileNameWithoutExtension(PrefabEditingMode.EditingPrefabPath)
-                        : Loc.Get("hierarchy.prefab_fallback");
-                    paper.Box("hier_prefab_name")
-                        .Width(UnitValue.Auto).Height(24)
-                        .Text(prefabName, font)
-                        .TextColor(EditorTheme.IsLight ? EditorTheme.Blue300 : EditorTheme.AccentText)
-                        .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
+                        paper.Box(UiId.Cat("hier_pf_sep_", s))
+                            .Width(UnitValue.Auto).Height(24)
+                            .Text(EditorIcons.ChevronRight, font)
+                            .TextColor(EditorTheme.Ink400)
+                            .FontSize(8f).Alignment(TextAlignment.MiddleCenter);
 
-                    paper.Box("hier_prefab_spacer");
+                        string stageLabel = stage.IsVariant ? $"{stage.DisplayName} (Variant)" : stage.DisplayName;
+                        var stageBox = paper.Box(UiId.Cat("hier_pf_stage_", s))
+                            .Width(UnitValue.Auto).Height(24)
+                            .Text(stageLabel, font)
+                            .TextColor(isActiveStage
+                                ? (EditorTheme.IsLight ? EditorTheme.Blue300 : EditorHierarchyStyle.PrefabText)
+                                : EditorTheme.Ink400)
+                            .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
+                        if (!isActiveStage)
+                            stageBox.Hovered.TextColor(EditorTheme.Ink500).End()
+                                .OnClick(targetDepth, (depth, _) => PrefabEditingMode.PopToDepth(depth));
+                    }
 
-                    Origami.Button(paper, "hier_prefab_save_exit", $"{EditorIcons.FloppyDisk}  {Loc.Get("hierarchy.save_and_exit")}", () => PrefabEditingMode.SaveAndExit()).Width(100).Show();
+                    if (PrefabEditingMode.IsEditingVariant && PrefabEditingMode.EditingBasePrefabGuid != Guid.Empty)
+                    {
+                        Guid baseGuid = PrefabEditingMode.EditingBasePrefabGuid;
+                        if (AssetDatabase.Get(baseGuid) is PrefabAsset { IsReadOnly: false })
+                        {
+                            Origami.Button(paper, "hier_pf_open_base", "Open Base", () => PrefabEditingMode.Enter(baseGuid))
+                                .Width(68).Height(20).Show();
+                        }
+                    }
+
+                    paper.Box("hier_prefab_spacer").Width(UnitValue.Stretch());
+
+                    Origami.Checkbox(paper, "hier_pf_autosave", PrefabEditingMode.AutoSave, v => PrefabEditingMode.AutoSave = v)
+                        .Small().Label("Auto Save").Show();
+
+                    if (!PrefabEditingMode.AutoSave)
+                    {
+                        Origami.Button(paper, "hier_prefab_save", EditorIcons.FloppyDisk, () => PrefabEditingMode.Save())
+                            .Width(26).Height(20).Tooltip("Save Prefab").Show();
+                    }
+
+                    Origami.Button(paper, "hier_prefab_save_exit", $"{EditorIcons.FloppyDisk}  {Loc.Get("hierarchy.save_and_exit")}", () => PrefabEditingMode.SaveAndExit()).Width(96).Show();
                 }
             }
 
@@ -666,6 +698,16 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                             paper.Box(UiId.Cat("hier_ico_", goId))
                                 .Width(HierarchyTableLayout.IconWidth).Height(HierarchyTableLayout.RowHeight).IsNotInteractable()
                                 .Icon(paper, goIcon, goColor, size: 16f);
+
+                        // Added child GO inside a prefab instance gets a crisp blue "+" badge.
+                        bool isAddedPrefabChild = !go.IsPrefabInstance && go.Parent != null && go.Parent.IsPrefabInstance;
+                        if (isAddedPrefabChild)
+                        {
+                            paper.Box(UiId.Cat("hier_addbadge_", goId))
+                                .Width(10).Height(HierarchyTableLayout.RowHeight).IsNotInteractable()
+                                .Text("+", font).TextColor(EditorHierarchyStyle.PrefabText)
+                                .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleCenter);
+                        }
 
                         // Name or rename field
                         if (RenameOverlay.IsRenaming(goId))
@@ -1502,18 +1544,9 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
     /// <summary>Cut-paste reparent: same prefab-structure guards and undo record as drag-drop.</summary>
     private static bool MoveGameObjectTo(GameObject go, GameObject? newParent)
     {
-        if (go.Parent != null && go.Parent.IsPrefabInstance && go.Parent.PrefabChildCount >= 0)
+        if (go.Parent != null && go.Parent.IsPrefabInstance && go.IsPrefabInstance && go.SourceIdentifier != Guid.Empty)
         {
-            int idx = go.Parent.Children.IndexOf(go);
-            if (idx >= 0 && idx < go.Parent.PrefabChildCount)
-            {
-                Toasts.Show(Loc.Get("toast.prefab_structure"), Loc.Get("toast.prefab_cant_move"), ToastType.Warning, 3f);
-                return false;
-            }
-        }
-        if (newParent != null && newParent.IsPrefabInstance && newParent.PrefabChildCount >= 0)
-        {
-            Toasts.Show(Loc.Get("toast.prefab_structure"), Loc.Get("toast.prefab_cant_add"), ToastType.Warning, 3f);
+            Toasts.Show(Loc.Get("toast.prefab_structure"), Loc.Get("toast.prefab_cant_move"), ToastType.Warning, 3f);
             return false;
         }
 
@@ -2207,19 +2240,46 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
     /// entry points enforce the same rules instead of the viewport bypassing them.</summary>
     internal static void DeleteGameObject(GameObject go)
     {
-        // Block deleting prefab children that are part of the prefab structure
-        if (go.Parent != null && go.Parent.IsPrefabInstance && go.Parent.PrefabChildCount >= 0)
+        var scene = Scene.Current;
+        if (scene == null) return;
+
+        // Inherited child inside a prefab instance: record as a PrefabRemovedGameObjects structural
+        // override with full Undo support instead of blocking deletion.
+        if (go.Parent != null && go.IsPrefabInstance && !Prefabs.PrefabUtility.IsInstanceRoot(go) && go.SourceIdentifier != Guid.Empty)
         {
-            int childIdx = go.Parent.Children.IndexOf(go);
-            if (childIdx >= 0 && childIdx < go.Parent.PrefabChildCount)
+            GameObject? instRoot = Prefabs.PrefabUtility.GetPrefabInstanceRoot(go);
+            if (instRoot != null && !ReferenceEquals(instRoot, go))
             {
-                Toasts.Show(Loc.Get("toast.prefab_structure"), Loc.Get("toast.prefab_cant_delete"), ToastType.Warning, 3f);
+                Guid rootId = instRoot.Identifier;
+                Guid removedSourceId = go.SourceIdentifier;
+                Guid goId = go.Identifier;
+
+                if (Selection.IsSelected(go))
+                    Selection.RemoveFromSelection(go);
+
+                Undo.RegisterAction("Delete Prefab Child",
+                    undo: () =>
+                    {
+                        var r = Undo.FindGO(rootId);
+                        if (r != null) Prefabs.PrefabUtility.RevertRemovedGameObject(r, removedSourceId);
+                    },
+                    redo: () =>
+                    {
+                        var r = Undo.FindGO(rootId);
+                        if (r == null) return;
+                        GameObject? target = r.FindChildByIdentifier(goId, deep: true);
+                        if (target == null)
+                        {
+                            foreach (var c in r.GetChildrenDeep())
+                                if (c.SourceIdentifier == removedSourceId) { target = c; break; }
+                        }
+                        if (target != null) Prefabs.PrefabUtility.RemoveGameObjectFromPrefabInstance(target);
+                    });
+
+                Prefabs.PrefabUtility.RemoveGameObjectFromPrefabInstance(go);
                 return;
             }
         }
-
-        var scene = Scene.Current;
-        if (scene == null) return;
 
         Undo.RegisterDestroyObject(go, "Delete GameObject");
 

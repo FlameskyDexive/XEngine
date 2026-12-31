@@ -3516,6 +3516,7 @@ public partial class EditorApplication : Game
         GUI.ProgressDemoMenu.Tick(Time.UnscaledDeltaTime);
         GUI.ProgressDemoMenu.TryStartFromEnv();
         Inspector.MaterialEditorGUI.Tick();
+        GUI.SceneView.PrefabEditingMode.TickAutoSave((float)Time.UnscaledDeltaTime);
         TryApplyStartupSelection();
         TryApplyStartupVisibility();
         TryRunStartupMenu();

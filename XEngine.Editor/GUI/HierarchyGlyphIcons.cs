@@ -25,6 +25,7 @@ internal static class HierarchyGlyphIcons
     public const string SceneAsset = "HierarchyGlyph.SceneAsset";
     public const string GameObject = "HierarchyGlyph.GameObject";
     public const string Prefab = "HierarchyGlyph.Prefab";
+    public const string PrefabVariant = "HierarchyGlyph.PrefabVariant";
     public const string PrefabModel = "HierarchyGlyph.PrefabModel";
     public const string PrefabMissingReference = "HierarchyGlyph.PrefabMissingReference";
     public const string MissingComponent = "HierarchyGlyph.MissingComponent";
@@ -54,6 +55,7 @@ internal static class HierarchyGlyphIcons
         SceneAsset => SceneAssetIcon,
         GameObject => GameObjectIcon,
         Prefab => PrefabIcon,
+        PrefabVariant => PrefabVariantIcon,
         PrefabModel => PrefabModelIcon,
         PrefabMissingReference => PrefabMissingReferenceIcon,
         MissingComponent => MissingComponentIcon,
@@ -144,6 +146,17 @@ internal static class HierarchyGlyphIcons
         .Fill(PrefabRight, ChromeSlot.Accent)
         .Stroke(PrefabLink, ChromeSlot.Accent, 1.6f)
         .ToIcon().WithArtwork("Types.PrefabNormal");
+
+    // PrefabVariant: primary blue cube paired with a bright wireframe child-variant cube badge.
+    private const string VariantBadgeOutline = "M11.6 7.8 L14.8 9.6 V13.0 L11.6 14.8 L8.4 13.0 V9.6 Z " +
+        "M8.4 9.6 L11.6 11.4 L14.8 9.6 M11.6 11.4 V14.8";
+
+    private static readonly EditorChromeIcon PrefabVariantIcon = EditorChromeIcon.Builder.OfHue(ChromeHue.Blue, mono: false)
+        .Fill(PrefabTop, ChromeSlot.Face)
+        .Fill(PrefabLeft, ChromeSlot.Body)
+        .Fill(PrefabRight, ChromeSlot.Accent)
+        .Stroke(VariantBadgeOutline, ChromeSlot.Face, 1.25f)
+        .ToIcon().WithArtwork("Types.PrefabVariant");
 
     // PrefabModel: an imported model file — a page with a folded corner carrying a small mesh.
     private const string ModelPage = "M3.6 1.8 H10.2 L12.4 4.0 V13.0 A1.2 1.2 0 0 1 11.2 14.2 " +

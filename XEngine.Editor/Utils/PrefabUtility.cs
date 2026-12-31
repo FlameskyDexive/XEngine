@@ -1023,32 +1023,42 @@ public static partial class PrefabUtility
         return current;
     }
 
-    // Cache the deserialized prefab source for comparison (per prefab GUID)
-    // Cache key includes the asset file's mtime (prowl-sync M4.2): a re-import or any file rewrite
-    // must invalidate the cached source even when the frame counter is not advancing (headless
-    // tests, tools) — a stale source silently mis-applies overrides against old structure/values.
-    private static readonly Dictionary<Guid, (GameObject go, long frame, long mtime)> _sourceCache = new();
+    // Cache the deserialized prefab source per prefab GUID, keyed by (mtime, ImportRevision).
+    // Caching null results too prevents Inspector repaints from re-entering LoadFresh/RunImport
+    // on every frame when a prefab asset fails to import.
+    private static readonly Dictionary<Guid, (GameObject? go, long mtime, long revision)> _sourceCache = new();
+
+    [OnAssemblyUnload]
+    internal static void ClearSourceCacheForReload() => _sourceCache.Clear();
 
     private static GameObject? GetCachedPrefabSource(Guid prefabGuid)
     {
-        long frame = Runtime.Time.FrameCount;
+        if (prefabGuid == Guid.Empty) return null;
 
         long mtime = 0;
+        long revision = 0;
         var entry = EditorAssetBackend.Instance?.GetEntry(prefabGuid);
-        if (entry != null) mtime = entry.LastModifiedTicks;
+        if (entry != null)
+        {
+            mtime = entry.LastModifiedTicks;
+            revision = entry.ImportRevision;
+        }
 
-        if (_sourceCache.TryGetValue(prefabGuid, out var cached) && cached.frame == frame && cached.mtime == mtime)
+        if (_sourceCache.TryGetValue(prefabGuid, out var cached) && cached.mtime == mtime && cached.revision == revision)
             return cached.go;
 
         var prefab = Runtime.AssetDatabase.Get(prefabGuid) as PrefabAsset;
-        if (prefab?.GameObjectData == null) return null;
+        // Re-read entry stamps after AssetDatabase.Get in case LoadFresh ran an on-demand import.
+        if (entry != null)
+        {
+            mtime = entry.LastModifiedTicks;
+            revision = entry.ImportRevision;
+        }
 
-        // The comparison source must carry the asset file's ids — that is the pairing key
-        // instance matching (CopyIdentifiers) works against.
-        var source = GameObject.DeserializePreservingIdentifiers(prefab.GameObjectData);
-        if (source != null)
-            _sourceCache[prefabGuid] = (source, frame, mtime);
-
+        GameObject? source = prefab?.GameObjectData != null
+            ? GameObject.DeserializePreservingIdentifiers(prefab.GameObjectData)
+            : null;
+        _sourceCache[prefabGuid] = (source, mtime, revision);
         return source;
     }
 

@@ -166,6 +166,9 @@ public class EditorSettings
     /// <summary>Animation window property-list width (M28).</summary>
     public float AnimationSidebarWidth { get; set; } = 250f;
 
+    /// <summary>Automatically save Prefab Stage edits after a short debounce interval.</summary>
+    public bool PrefabStageAutoSave { get; set; } = false;
+
     /// <summary>When the Animation window shows curves, fraction of the sheet given to the dopesheet strip (M28).</summary>
     public float AnimationCurveSplit { get; set; } = 0.35f;
 
