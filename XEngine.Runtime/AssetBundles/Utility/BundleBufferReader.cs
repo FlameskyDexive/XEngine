@@ -70,10 +70,18 @@ public sealed class BundleBufferReader
         return (long)((raw >> 1) ^ (ulong)(-(long)(raw & 1)));
     }
 
+    // Check counts against the encoded data before reserving arrays or table capacity.
+    internal int CheckCount(int count, int minElementBytes = 1)
+    {
+        if (count < 0 || (_reader.BaseStream.CanSeek && count > (Length - Position) / minElementBytes))
+            throw new InvalidDataException("Invalid manifest length or table count.");
+        return count;
+    }
+
     /// <summary>Read a UTF-8 string with an unsigned-varint length prefix.</summary>
     public string ReadString()
     {
-        int len = checked((int)ReadVarUInt64());
+        int len = CheckCount(checked((int)ReadVarUInt64()));
         if (len == 0) return string.Empty;
         var bytes = _reader.ReadBytes(len);
         if (bytes.Length < len) throw new EndOfStreamException("Truncated string");
@@ -83,7 +91,7 @@ public sealed class BundleBufferReader
     /// <summary>Read a 32-bit length-prefixed byte array.</summary>
     public byte[] ReadByteArray()
     {
-        int len = checked((int)ReadVarUInt64());
+        int len = CheckCount(checked((int)ReadVarUInt64()));
         if (len == 0) return Array.Empty<byte>();
         var bytes = _reader.ReadBytes(len);
         if (bytes.Length < len) throw new EndOfStreamException("Truncated byte array");
@@ -93,7 +101,7 @@ public sealed class BundleBufferReader
     /// <summary>Read an array of values, each read via <paramref name="readElement"/>.</summary>
     public T[] ReadArray<T>(Func<T> readElement)
     {
-        int len = checked((int)ReadVarUInt64());
+        int len = CheckCount(checked((int)ReadVarUInt64()));
         if (len == 0) return Array.Empty<T>();
         var arr = new T[len];
         for (int i = 0; i < len; i++) arr[i] = readElement();

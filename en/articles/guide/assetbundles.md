@@ -21,7 +21,7 @@ The collect configuration lives in `ProjectSettings/AssetBundles.yaml` (Echo tex
   - `CollectPath` — a directory under `Assets/` or a single file;
   - `AssetTypeFilter` — a type filter (empty = collect all);
   - `PackRule` — packing granularity: one bundle per directory / one bundle per top-level asset / one bundle per subdirectory / merge everything;
-  - `AddressRule` — where addressable addresses come from: relative path (no extension) / file name / GUID / disabled (GUID-only loading) / project-relative path;
+  - `AddressRule` — when addressing is enabled, choose a collector-relative path, file name, GUID or project-relative path. Paths and file names omit the extension. `NoAddress` uses the GUID string.
   - `FilterRule` — collect primary assets, primary + sub-assets, or sub-assets only;
   - `Tags` — tags applied to collected assets (can drive download grouping).
 
@@ -40,44 +40,41 @@ Each `.bundle` is a self-describing XEBN container: an 84-byte header (magic, ve
 
 ## Runtime API
 
-The runtime entry point is `XAssets` (in the `XEngine.Runtime.AssetBundles` namespace): it creates named packages, drives the async scheduler per frame (`XAssets.Tick`), and executes load operations within a per-frame time slice (default 2 ms).
+In an AssetBundle player that ships the `live` package, startup registers the package and sets its manifest. The game loop calls `XAssets.Tick()` every frame. Once the package is ready, read the text by address. The `using` declaration releases the handle after the text is retrieved.
 
 ```csharp
+using System.IO;
 using XEngine.Async;
 using XEngine.Runtime.AssetBundles;
+using XEngine.Runtime.Resources;
 
-XAssets.Initialize();
-var package = XAssets.CreatePackage("default");
+static async XTask<string> ReadWelcomeAsync(AssetPackage package)
+{
+    const string key = "ui/welcome";
+    if (!package.IsLocationValid(key))
+        throw new InvalidDataException($"{package.Name} / {package.ActiveManifest?.PackageVersion} / {key}");
 
-// 1) Request the version, 2) load the manifest, then load by address/GUID.
-//    Async operations implement GetAwaiter and can be awaited directly
-//    (or waited on synchronously with WaitForCompletion).
-string? version = await package.RequestPackageVersionAsync();
-PackageManifest? manifest = await package.LoadPackageManifestAsync(version);
-package.SetActiveManifest(manifest);
+    using var handle = package.LoadAssetAsync<TextAsset>(key);
+    while (!handle.IsDone) await XTask.NextFrame();
+    if (!handle.IsValid || handle.GetAssetObject<TextAsset>() is not { } asset)
+        throw new InvalidDataException(handle.Error ?? key);
+    return asset.Text;
+}
 
-var handle = package.LoadAssetAsync<PrefabAsset>("Assets/Prefabs/Enemy.prefab");
-while (!handle.IsDone)                          // or poll IsDone/Progress, or WaitForAsyncComplete()
-    await XTask.NextFrame();
-GameObject? go = handle.GetAssetObject<PrefabAsset>()?.Instantiate();
-scene.Add(go);
-
-handle.Release();                              // release the reference when done
-package.UnloadUnusedAssets();                  // unloads assets and bundles whose refcount hit zero
-XAssets.UnloadAllUnusedAssets();               // global fallback (e.g. low-memory warnings)
+string welcome = await ReadWelcomeAsync(XAssets.GetPackage("live"));
 ```
 
-Three play modes (`AssetPlayMode`):
+Both `LoadAssetAsync<T>` and `LoadAssetSync<T>` accept an address or a `Guid`. Keep the handle while using objects such as textures. Call `package.UnloadUnusedAssets()` after all consumers release their handles.
 
-- **EditorSimulate** — editor simulation: no bundles are built or read; the storage layer connects directly to the project asset library. Play validates addresses and dependencies against real collect results, and is forced to use those real collect results (no fallback to uncollected assets);
-- **Offline** — all bundles ship inside the app (built-in storage), no downloads;
-- **Host** — built-in bundles serve as the baseline + a sandbox directory holds delivered updates; manifests come from a remote version endpoint, and missing bundles are downloaded by `CreateResourceDownloader` (tunable concurrency, replaceable HTTP backend).
+- **EditorSimulate** uses real built or cached bundles in Play to check collection and dependencies.
+- **Offline** uses content shipped with the player.
+- **Host** combines built-in bundles with a writable sandbox. `SandboxStorage` reads local version and manifest files. Use `AddressablePackage` to fetch a remote catalog, prepare changes and commit when ready.
 
-Loading surface: `LoadAssetAsync<T>(location | guid)` / `LoadAssetSync<T>` return reference-counted `AssetHandle`s; the address is determined by the collector's AddressRule, and assets without an address load by GUID.
+[Addressable loading and content updates](addressable-loading.md) covers setting up `ui/welcome`, initializing a standalone package, publishing a catalog and keeping a usable version after an update fails.
 
 ## Storage and Streaming
 
-The storage layer consists of pluggable `IAssetStreamProvider`s: local directories, read-only directories, Zip archives, HTTP remotes, and an **asset virtual file system** (mounting multiple providers under a unified path such as `Assets/Bundles/...`). Downloads land through a content-addressed cache: named after the expected SHA-256, atomically placed after verification, and reused automatically on repeated downloads.
+Players can use `IAssetStreamProvider` to read from directories, Zip archives, HTTP or a virtual file system. `ContentAddressedAssetCache` supports SHA-256 caching. The Host `ResourceDownloader` uses a separate `SandboxBundleStore` that checks whole-file CRC32 and `BundleHash` by default and stores files by `BundleGuid`.
 
 ## Editor Tools
 
