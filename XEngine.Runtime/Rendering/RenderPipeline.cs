@@ -1844,6 +1844,9 @@ public abstract class RenderPipeline : EngineObject
         ShaderVariant? lastBoundVariant = null;
         Material? lastBoundMaterial = null;
         long lastBoundMaterialVersion = -1;
+        bool fdCapturing = FrameDebugger.IsCapturing;
+        RenderBatch? prevFdBatch = null;
+        bool isTransparentTag = tagValue == "Transparent";
 
         foreach (RenderBatch batch in batches)
         {
@@ -1853,6 +1856,7 @@ public abstract class RenderPipeline : EngineObject
                 DrawIndirectRenderablePass(cmd, indirectRenderable, batch.Material, batch.Mesh, batch.PassIndex, viewer, currentRT, batch.ForceTwoSidedCull);
                 lastBoundVariant = null;
                 lastBoundMaterial = null;
+                if (fdCapturing) prevFdBatch = batch;
                 continue;
             }
 
@@ -1865,7 +1869,7 @@ public abstract class RenderPipeline : EngineObject
                 else if (instancedRenderable is InstancedMeshRenderable instMesh)
                     instMesh.EncodePreDrawUpload(cmd);
                 DrawInstancedRenderablePass(cmd, instancedRenderable, batch.Material, batch.Mesh, batch.PassIndex,
-                    viewer, currentRT, tagValue == "Transparent", batch.ForceTwoSidedCull, overrideMaterial != null,
+                    viewer, currentRT, isTransparentTag, batch.ForceTwoSidedCull, overrideMaterial != null,
                     batch.PrepackedRunStart, batch.PrepackedRunCount, depthPriming,
                     ref lastBoundVariant, ref lastBoundMaterial, ref lastBoundMaterialVersion);
                 if (batch.OwnsRentedInstanceData && instancedRenderable is InstancedMeshRenderable owned)
@@ -1873,6 +1877,7 @@ public abstract class RenderPipeline : EngineObject
                     ArrayPool<InstanceData>.Shared.Return(owned.InstanceDataBuffer);
                     owned.ReleasePooledReferences();
                 }
+                if (fdCapturing) prevFdBatch = batch;
                 continue;
             }
 
@@ -1991,10 +1996,15 @@ public abstract class RenderPipeline : EngineObject
                 if (updatePreviousMatrices)
                     cmd.SetMatrix("xengine_PrevObjectToWorld", in prevModel);
 
-                if (FrameDebugger.IsCapturing)
-                    FrameDebugger.RecordDrawAnnotation(cmd, mesh, material, passIndex, DescribeRenderableForDebug(renderable));
-
                 int subIdx = renderable.GetSubMeshIndex();
+                if (fdCapturing)
+                {
+                    string reason = ComputeBatchBreakReason(prevFdBatch, batch, pass, isTransparentTag, out string kind);
+                    Guid goId = renderable.GetOwner()?.Identifier ?? Guid.Empty;
+                    FrameDebugger.RecordDrawAnnotation(cmd, mesh, material, passIndex,
+                        DescribeRenderableForDebug(renderable), kind, reason, subIdx, goId);
+                }
+
                 bool i32 = mesh.IndexFormat == IndexFormat.UInt32;
                 if (subIdx >= 0 && subIdx < mesh.SubMeshCount)
                 {
@@ -2007,6 +2017,7 @@ public abstract class RenderPipeline : EngineObject
                 }
             }
 
+            if (fdCapturing) prevFdBatch = batch;
             EndGrabTexture(cmd, pass, grabRT);
         }
 
@@ -2538,7 +2549,11 @@ public abstract class RenderPipeline : EngineObject
 
         if (FrameDebugger.IsCapturing)
             FrameDebugger.RecordDrawAnnotation(cmd, mesh, material, passIndex,
-                DescribeRenderableForDebug(renderable));
+                DescribeRenderableForDebug(renderable),
+                batchKind: StaticBatchRegistry.IsRegistryBatch(renderable) ? "Static GPU Instancing" : "Dynamic GPU Instancing",
+                batchBreakReason: $"Batched {instanceCount} instances into one draw call",
+                subMeshIndex: subMeshIndex,
+                gameObjectId: renderable.GetOwner()?.Identifier ?? Guid.Empty);
 
         if (subMeshIndex >= 0 && subMeshIndex < mesh.SubMeshCount)
         {
@@ -2577,7 +2592,11 @@ public abstract class RenderPipeline : EngineObject
 
         if (FrameDebugger.IsCapturing)
             FrameDebugger.RecordDrawAnnotation(cmd, mesh, material, passIndex,
-                DescribeRenderableForDebug(renderable));
+                DescribeRenderableForDebug(renderable),
+                batchKind: StaticBatchRegistry.IsRegistryBatch(renderable) ? "Static GPU Instancing" : "Dynamic GPU Instancing",
+                batchBreakReason: $"Batched {instances.Length} instances into one draw call",
+                subMeshIndex: subMeshIndex,
+                gameObjectId: renderable.GetOwner()?.Identifier ?? Guid.Empty);
 
         if (subMeshIndex >= 0 && subMeshIndex < mesh.SubMeshCount)
         {
@@ -2650,11 +2669,50 @@ public abstract class RenderPipeline : EngineObject
         }
 
         if (FrameDebugger.IsCapturing)
-            FrameDebugger.RecordDrawAnnotation(cmd, mesh, material, passIndex, DescribeRenderableForDebug(renderable));
+            FrameDebugger.RecordDrawAnnotation(cmd, mesh, material, passIndex,
+                DescribeRenderableForDebug(renderable),
+                batchKind: "Indirect Draw",
+                batchBreakReason: "GPU-driven DrawIndexedIndirect batch",
+                subMeshIndex: -1,
+                gameObjectId: renderable.GetOwner()?.Identifier ?? Guid.Empty);
 
         bool index32 = mesh.IndexFormat == IndexFormat.UInt32;
         cmd.DrawIndexedIndirect(mesh.VertexArrayObject, mesh.MeshTopology, args, 0, index32);
         EndGrabTexture(cmd, pass, grabRT);
+    }
+
+    private static string ComputeBatchBreakReason(
+        RenderBatch? prev, RenderBatch cur, ShaderPass pass, bool transparent, out string batchKind)
+    {
+        batchKind = cur.IsIndirect ? "Indirect Draw"
+            : cur.IsInstanced ? (cur.IsStaticBatch ? "Static GPU Instancing" : "Dynamic GPU Instancing")
+            : "Single Draw";
+
+        if (!prev.HasValue)
+            return "First draw call in this pass";
+
+        RenderBatch p = prev.Value;
+        if (p.ShaderId != cur.ShaderId)
+            return "Different Shader";
+        if (p.PassIndex != cur.PassIndex)
+            return $"Different Shader Pass (#{p.PassIndex} -> #{cur.PassIndex})";
+        if (p.MaterialHash != cur.MaterialHash)
+            return "Different Material or material property state";
+        if (!ReferenceEquals(p.Mesh, cur.Mesh))
+            return "Different Mesh geometry";
+        if (p.IsSkinned != cur.IsSkinned)
+            return "Skinning mode mismatch";
+        if (p.HasRasterStateOverride || cur.HasRasterStateOverride)
+            return "Per-renderer custom RasterizerState override";
+        if (p.MaskInteraction != cur.MaskInteraction)
+            return "Sprite MaskInteraction mismatch";
+        if (transparent)
+            return "Non-commutative transparent back-to-front ordering";
+        if (!pass.SupportsGpuInstancing)
+            return "Shader pass does not declare GPU_INSTANCING support";
+        if (p.IsIndirect || p.IsInstanced)
+            return "Previous draw was a separate instanced/indirect batch";
+        return "Different per-instance PropertyState or winding parity";
     }
 
     /// <summary>Owning GameObject name for Frame Debugger draw annotations (capture frame only).</summary>

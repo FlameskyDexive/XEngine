@@ -24,11 +24,12 @@ using Color32 = XEngine.Vector.Color32;
 namespace XEngine.Editor.GUI.Panels;
 
 /// <summary>
-/// Unity Frame Debugger 1:1. Toolbar (enable / attach target / event scrubber / step),
-/// searchable event tree with draw-count badges, right pane with the event title,
-/// Output | Mesh Preview tabs, RT / channel / levels preview controls, and the Unity
-/// details block + property foldouts. Capture and truncated replay run in the runtime
-/// FrameDebugger; the panel is a pure view over <see cref="FrameDebugger.LastCapture"/>.
+/// Frame Debugger window. Toolbar (enable / attach target / event scrubber / step),
+/// multi-field searchable event tree with draw-count &amp; GPU timing badges, right pane with the
+/// event title, Output | Mesh Preview tabs, MRT/Depth/HDR/Diff/Pixel Inspector preview controls,
+/// batch-break diagnostics, complete shader property buckets, and full rasterizer state.
+/// Capture and truncated replay run in the runtime <see cref="FrameDebugger"/>; the panel is a
+/// pure view over <see cref="FrameDebugger.LastCapture"/>.
 /// </summary>
 public sealed partial class FrameDebuggerPanel : DockPanel, IScriptReloadCleanup
 {
@@ -78,27 +79,47 @@ public sealed partial class FrameDebuggerPanel : DockPanel, IScriptReloadCleanup
     private int _selectedLeaf = -1;
     private int _channelIndex; // 0=All 1=R 2=G 3=B 4=A
     private float _levelsMin, _levelsMax = 1f;
+    private float _exposureEv; // unbounded HDR exposure in EV stops (-8..+8)
+    private int _overlayMode; // 0=Std 1=Depth 2=Diff 3=Alpha
+    private int _attachmentSlot; // 0..N color slot, -1=Depth
+    private float _previewZoom = 1f;
+    private Float2 _previewPan = Float2.Zero;
     private int _rtIndex; // 0 = the event's bound target, N = capture RT N-1
     private int _outputTab; // 0=Output 1=Mesh Preview
     private readonly List<string> _rtOptions = new();
+    private readonly List<string> _attachmentOptions = new();
+    private readonly List<int> _attachmentValues = new();
+
+    // Pixel inspector readback cache
+    private bool _pixelInspectValid;
+    private Int2 _pixelInspectCoord;
+    private Float4 _pixelInspectRgba;
+    private byte[]? _pixelReadbackBytes;
+    private int _pixelReadbackWidth;
+    private int _pixelReadbackHeight;
+    private int _pixelReadbackEvent = int.MinValue;
+    private int _pixelReadbackSlot = int.MinValue;
 
     // Options (gear menu)
     private bool _showStateEvents;
-    private bool _showRasterSection;
+    private bool _showRasterSection = true;
 
     // Tree
     private string _searchText = "";
+    private int _kindFilter; // 0=All 1=Draw 2=Clear 3=Blit 4=Compute
     private readonly List<TreeNode> _treeNodes = new();
     private readonly Dictionary<string, bool> _expandStates = new();
     private readonly Dictionary<string, bool> _pendingExpandStates = new();
     private readonly Dictionary<int, string> _leafParentGroupIds = new();
 
-    /// <summary>Highlighted group row (Unity: selecting a group truncates after its last
-    /// event while the group row keeps the highlight). Null when a leaf is selected.</summary>
+    /// <summary>Highlighted group row (selecting a group truncates after its last event while the
+    /// group row keeps the highlight). Null when a leaf is selected.</summary>
     private string? _selectedGroupId;
     private FrameCapture? _treeCapture;
     private string _treeFilterText = "";
     private bool _treeShowState;
+    private int _treeKindFilter = -1;
+    private float _treeGpuTotalMs = -2f;
 
     // Caches
     private GpuStateSnapshot? _cachedSnapshot;
@@ -115,9 +136,8 @@ public sealed partial class FrameDebuggerPanel : DockPanel, IScriptReloadCleanup
 
     public override string Title => "Frame Debugger";
     public override string Icon => EditorIcons.Bug;
-    // Unity 7 keeps the event tree, preview and details panes usable in a floating window.
-    // Reserve the same practical extent so the toolbar and split panes do not collapse into
-    // overlapping controls when a dock is resized.
+    // Keep the event tree, preview and details panes usable in a floating window without
+    // collapsing into overlapping controls when a dock is resized.
     public override Float2 MinimumSize => new(920f, 420f);
     public override float HeaderWidth => 34f;
 
@@ -138,6 +158,8 @@ public sealed partial class FrameDebuggerPanel : DockPanel, IScriptReloadCleanup
         if (font == null) return;
 
         SyncSelectionFromDebugger();
+        if (FrameDebugger.NeedsFollowUpSnapshotFrame)
+            RepaintViews();
         DrawToolbar(paper, font, width);
 
         string? status = GetStatusMessage(out bool warning);
@@ -211,6 +233,9 @@ public sealed partial class FrameDebuggerPanel : DockPanel, IScriptReloadCleanup
     {
         _cachedSnapshot = null;
         _cachedSnapshotLeaf = int.MinValue;
+        _pixelReadbackEvent = int.MinValue;
+        _pixelReadbackSlot = int.MinValue;
+        _pixelReadbackBytes = null;
     }
 
     private static void RepaintViews()

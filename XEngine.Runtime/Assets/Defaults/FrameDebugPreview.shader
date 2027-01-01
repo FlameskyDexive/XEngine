@@ -10,6 +10,9 @@ Properties
 	_ChannelMode ("Channel Mode (0=All 1=R 2=G 3=B 4=A)", Float) = 0
 	_LevelsMin ("Levels Min", Float) = 0
 	_LevelsMax ("Levels Max", Float) = 1
+	_Exposure ("Exposure EV", Float) = 0
+	_OverlayMode ("Overlay Mode (0=Std 1=Depth 2=Diff 3=AlphaBlend)", Float) = 0
+	_DiffGain ("Diff Amplification", Float) = 8
 }
 
 Pass "FrameDebugPreview"
@@ -45,10 +48,14 @@ Pass "FrameDebugPreview"
 		in vec2 TexCoords;
 
 		uniform sampler2D _MainTex;
+		uniform sampler2D _PrevTex;
 		uniform float _FlipY;
 		uniform float _ChannelMode;
 		uniform float _LevelsMin;
 		uniform float _LevelsMax;
+		uniform float _Exposure;
+		uniform float _OverlayMode;
+		uniform float _DiffGain;
 
 		float Remap(float v)
 		{
@@ -60,13 +67,41 @@ Pass "FrameDebugPreview"
 		void main()
 		{
 			vec4 c = texture(_MainTex, TexCoords);
+			int overlay = int(_OverlayMode + 0.5);
+			if (overlay == 1)
+			{
+				// Depth visualization: highlight near-vs-far depth precision cleanly.
+				float d = Remap(c.r);
+				finalColor = vec4(vec3(pow(d, 0.45)), 1.0);
+				return;
+			}
+			if (overlay == 2)
+			{
+				vec4 prev = texture(_PrevTex, TexCoords);
+				vec3 delta = abs(c.rgb - prev.rgb) * max(_DiffGain, 1.0);
+				float mag = max(delta.r, max(delta.g, delta.b));
+				vec3 heat = mix(c.rgb * 0.25, vec3(1.0, 0.35, 0.15) + delta, clamp(mag, 0.0, 1.0));
+				finalColor = vec4(clamp(heat, 0.0, 1.0), 1.0);
+				return;
+			}
+
+			float evScale = exp2(_Exposure);
+			vec3 exposed = c.rgb * evScale;
 			int mode = int(_ChannelMode + 0.5);
 			vec3 rgb;
-			if (mode == 1)      rgb = vec3(Remap(c.r));
-			else if (mode == 2) rgb = vec3(Remap(c.g));
-			else if (mode == 3) rgb = vec3(Remap(c.b));
+			if (mode == 1)      rgb = vec3(Remap(exposed.r));
+			else if (mode == 2) rgb = vec3(Remap(exposed.g));
+			else if (mode == 3) rgb = vec3(Remap(exposed.b));
 			else if (mode == 4) rgb = vec3(Remap(c.a));
-			else                rgb = vec3(Remap(c.r), Remap(c.g), Remap(c.b));
+			else                rgb = vec3(Remap(exposed.r), Remap(exposed.g), Remap(exposed.b));
+
+			if (overlay == 3)
+			{
+				vec2 cell = floor(gl_FragCoord.xy / 8.0);
+				float chk = mod(cell.x + cell.y, 2.0);
+				vec3 bg = mix(vec3(0.22), vec3(0.32), chk);
+				rgb = mix(bg, rgb, clamp(c.a, 0.0, 1.0));
+			}
 			finalColor = vec4(rgb, 1.0);
 		}
 	}
@@ -106,10 +141,15 @@ Pass "FrameDebugPreview"
 			float _LevelsMin;
 			float _LevelsMax;
 			float _FlipY;
+			float _Exposure;
+			float _OverlayMode;
+			float _DiffGain;
 		};
 
 		Texture2D _MainTex : register(t0);
 		SamplerState _MainTexSampler : register(s0);
+		Texture2D _PrevTex : register(t1);
+		SamplerState _PrevTexSampler : register(s1);
 
 		struct PSInput
 		{
@@ -128,13 +168,38 @@ Pass "FrameDebugPreview"
 		{
 			float2 sampleCoords = float2(input.TexCoords.x, lerp(input.TexCoords.y, 1.0 - input.TexCoords.y, _FlipY));
 			float4 c = _MainTex.Sample(_MainTexSampler, sampleCoords);
+			int overlay = (int)(_OverlayMode + 0.5);
+			if (overlay == 1)
+			{
+				float d = Remap(c.r);
+				return float4(pow(d, 0.45).xxx, 1.0);
+			}
+			if (overlay == 2)
+			{
+				float4 prev = _PrevTex.Sample(_PrevTexSampler, sampleCoords);
+				float3 delta = abs(c.rgb - prev.rgb) * max(_DiffGain, 1.0);
+				float mag = max(delta.r, max(delta.g, delta.b));
+				float3 heat = lerp(c.rgb * 0.25, float3(1.0, 0.35, 0.15) + delta, saturate(mag));
+				return float4(saturate(heat), 1.0);
+			}
+
+			float evScale = exp2(_Exposure);
+			float3 exposed = c.rgb * evScale;
 			int mode = (int)(_ChannelMode + 0.5);
 			float3 rgb;
-			if (mode == 1)      rgb = Remap(c.r).xxx;
-			else if (mode == 2) rgb = Remap(c.g).xxx;
-			else if (mode == 3) rgb = Remap(c.b).xxx;
+			if (mode == 1)      rgb = Remap(exposed.r).xxx;
+			else if (mode == 2) rgb = Remap(exposed.g).xxx;
+			else if (mode == 3) rgb = Remap(exposed.b).xxx;
 			else if (mode == 4) rgb = Remap(c.a).xxx;
-			else                rgb = float3(Remap(c.r), Remap(c.g), Remap(c.b));
+			else                rgb = float3(Remap(exposed.r), Remap(exposed.g), Remap(exposed.b));
+
+			if (overlay == 3)
+			{
+				float2 cell = floor(input.position.xy / 8.0);
+				float chk = fmod(cell.x + cell.y, 2.0);
+				float3 bg = lerp(float3(0.22, 0.22, 0.22), float3(0.32, 0.32, 0.32), chk);
+				rgb = lerp(bg, rgb, saturate(c.a));
+			}
 			return float4(rgb, 1.0);
 		}
 	}

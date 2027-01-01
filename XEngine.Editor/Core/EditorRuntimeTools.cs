@@ -536,20 +536,38 @@ public static partial class EditorRuntimeTools
                 {
                     FrameEvent e = capture.LeafEvents[i];
                     events[i] = new FrameDebugEvent(
-                        e.Index, e.Kind.ToString(), e.Label, e.CommandBufferName, e.Scope.ToString());
+                        e.Index, e.Kind.ToString(), e.Label, e.CommandBufferName, e.Scope.ToString(),
+                        e.GpuTimeMs >= 0f ? e.GpuTimeMs : null);
                 }
 
                 if (capture.LeafEvents.Count > 0)
                 {
                     int sel = Math.Clamp(FrameDebugger.SelectedEventIndex, 0, capture.LeafEvents.Count - 1);
+                    FrameEvent ev = capture.LeafEvents[sel];
                     GpuStateSnapshot snap = GpuStateRebuilder.Rebuild(capture, sel);
                     string[] textures = SummarizeTextures(snap);
+                    DrawAnnotation? ann = snap.Annotation ?? ev.Annotation;
+                    string? scissorStr = snap.ScissorEnabled
+                        ? $"({snap.ScissorX},{snap.ScissorY},{snap.ScissorW},{snap.ScissorH})"
+                        : null;
                     selected = new FrameDebugSelected(
                         sel, snap.EventKind.ToString(), snap.EventLabel, snap.CommandBufferName,
                         snap.RenderTarget.Name, (int)snap.RenderTarget.Width, (int)snap.RenderTarget.Height,
                         snap.RenderTarget.ColorFormat, snap.ShaderLabel, snap.ShaderAssetName,
-                        snap.Annotation?.MeshName, snap.Annotation?.MaterialName,
-                        snap.Topology.ToString(), (int)snap.IndexCount, textures);
+                        ann?.MeshName, ann?.MaterialName,
+                        snap.Topology.ToString(), (int)snap.IndexCount, textures,
+                        BatchKind: ann?.BatchKind,
+                        BatchBreakReason: ann?.BatchBreakReason,
+                        GpuTimeMs: ev.GpuTimeMs >= 0f ? ev.GpuTimeMs : null,
+                        SubMeshIndex: ann?.SubMeshIndex ?? -1,
+                        VertexCount: ann?.VertexCount ?? 0,
+                        TriangleCount: ann?.TriangleCount ?? (int)(snap.IndexCount / 3),
+                        VertexLayout: ann?.VertexLayout,
+                        ScissorRect: scissorStr,
+                        Keywords: ann?.Keywords,
+                        GlobalKeywords: ann?.GlobalKeywords,
+                        ColorMask: snap.Raster.ColorMask.ToString(),
+                        FillMode: snap.Raster.FillMode.ToString());
                 }
             }
 
@@ -561,6 +579,7 @@ public static partial class EditorRuntimeTools
                 {
                     RenderTargetInfo info = capture.RenderTargets[i].Info;
                     renderTargets[i] = $"{info.Name} {info.Width}x{info.Height} {info.ColorFormat}"
+                        + (info.SampleCount > 1 ? $" {info.SampleCount}x" : "")
                         + (info.IsTransient ? " (transient)" : "");
                 }
             }
@@ -577,7 +596,9 @@ public static partial class EditorRuntimeTools
                 FrameDebugger.CaptureScope.ToString(),
                 FrameDebugger.IsCaptureStale,
                 capture?.IndexMappingReliable ?? true,
-                renderTargets);
+                renderTargets,
+                TotalGpuTimeMs: capture != null && capture.TotalGpuTimeMs >= 0f ? capture.TotalGpuTimeMs : null,
+                HasEventSnapshot: FrameDebugger.ActiveSnapshotEventIndex == FrameDebugger.SelectedEventIndex);
         });
 
     private static string[] SummarizeTextures(GpuStateSnapshot snap)
@@ -888,6 +909,8 @@ public static partial class EditorRuntimeTools
         Type? type = ResolvePanelType(bare);
         if (type != null && typeof(DockPanel).IsAssignableFrom(type) && app.FindOpenPanel(type) == null)
             app.OpenPanel(type);
+        if (type == typeof(FrameDebuggerPanel) && !FrameDebugger.IsEnabled)
+            FrameDebugger.Enable();
     }
 
     private static Type? ResolvePanelType(string panelType)
@@ -1476,10 +1499,13 @@ public static partial class EditorRuntimeTools
         string CaptureScope = "GameRendering",
         bool CaptureStale = false,
         bool IndexMappingReliable = true,
-        IReadOnlyList<string>? RenderTargets = null);
+        IReadOnlyList<string>? RenderTargets = null,
+        float? TotalGpuTimeMs = null,
+        bool HasEventSnapshot = false);
 
     public sealed record FrameDebugEvent(
-        int Index, string Kind, string Label, string? CommandBufferName, string Scope = "None");
+        int Index, string Kind, string Label, string? CommandBufferName, string Scope = "None",
+        float? GpuTimeMs = null);
 
     public sealed record FrameDebugSelected(
         int Index, string Kind, string Label, string? CommandBufferName,
@@ -1487,5 +1513,17 @@ public static partial class EditorRuntimeTools
         string ShaderLabel, string ShaderAssetName,
         string? MeshName, string? MaterialName,
         string Topology, int IndexCount,
-        IReadOnlyList<string> Textures);
+        IReadOnlyList<string> Textures,
+        string? BatchKind = null,
+        string? BatchBreakReason = null,
+        float? GpuTimeMs = null,
+        int SubMeshIndex = -1,
+        int VertexCount = 0,
+        int TriangleCount = 0,
+        string? VertexLayout = null,
+        string? ScissorRect = null,
+        IReadOnlyList<string>? Keywords = null,
+        IReadOnlyList<string>? GlobalKeywords = null,
+        string? ColorMask = null,
+        string? FillMode = null);
 }

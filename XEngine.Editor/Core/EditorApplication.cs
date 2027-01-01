@@ -3962,6 +3962,14 @@ public partial class EditorApplication : Game
             captureW = 900;
             captureH = 600;
         }
+        else if (Program.PanelScreenshotType.Contains("FrameDebuggerPanel", StringComparison.Ordinal)
+            || Program.PanelScreenshotType.Contains("ProfilerPanel", StringComparison.Ordinal)
+            || Program.PanelScreenshotType.Contains("MemoryProfilerPanel", StringComparison.Ordinal)
+            || Program.PanelScreenshotType.Contains("BuildReportPanel", StringComparison.Ordinal))
+        {
+            captureW = 1140;
+            captureH = 720;
+        }
         else if (Program.PanelScreenshotType.Contains("ProjectSettingsPanel", StringComparison.Ordinal))
         {
             captureW = 760;

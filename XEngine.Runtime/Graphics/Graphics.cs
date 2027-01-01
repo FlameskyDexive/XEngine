@@ -301,6 +301,8 @@ public static unsafe class Graphics
         cmd._fdScopeKind = FrameDebugger.CurrentSubmitScope;
         if (FrameDebugger.IsCapturing)
         {
+            if (cmd._fdScopeKind != FrameDebuggerScopeKind.None && Device is { SupportsGpuCommandTimings: true })
+                cmd.CaptureGpuTiming = true;
             if (!string.IsNullOrEmpty(cmd.Name))
                 cmd.EndSample();
             cmd.CaptureSubmissionState();

@@ -18,7 +18,7 @@ namespace XEngine.Editor.GUI.Panels;
 
 public sealed partial class FrameDebuggerPanel
 {
-    // Unity toolbar: [Enable] [Editor ▾] [—— scrubber ——] [N] [◀] [▶]  (+ Refresh / gear)
+    // Toolbar: [Enable] [Editor ▾] [—— scrubber ——] [N] [◀] [▶]  (+ Refresh / gear)
     private void DrawToolbar(Paper paper, FontFile font, float width)
     {
         using (paper.Row("fd_toolbar").Width(width).Height(ToolbarHeight).Padding(8, 8, 4, 4).RowBetween(6).Enter())
@@ -32,8 +32,7 @@ public sealed partial class FrameDebuggerPanel
                     : "Capture the next frame; draws after the selected event are skipped in the game view",
                 font, Origami.Current.Metrics.FontSize);
 
-            // Unity's attach-target dropdown connects to remote players; XEngine has no remote
-            // players yet, so it is a fixed "Editor" placeholder.
+            // Attach-target selector (Editor target).
             using (Origami.BeginReadOnlyScope())
             {
                 Origami.Dropdown(paper, "fd_target", 0, _ => { }, ["Editor"]).Width(96).Show();

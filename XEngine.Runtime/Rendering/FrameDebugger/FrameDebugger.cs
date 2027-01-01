@@ -419,17 +419,36 @@ public static class FrameDebugger
             if (builder == null) return;
             FrameCapture capture = builder.Build();
             VerifyCaptureIndexMapping(capture);
+            bool isFirstCapture = s_lastCapture == null;
             s_lastCapture = capture;
             s_cachedSelectedCapture = null;
             s_cachedSelectedEvent = -1;
-            if (Volatile.Read(ref s_selectedEvent) >= capture.LeafEvents.Count)
+            if (isFirstCapture && Volatile.Read(ref s_selectedEvent) == 0 && capture.LeafEvents.Count > 1)
+            {
+                int preferred = capture.LeafEvents.Count - 1;
+                for (int i = capture.LeafEvents.Count - 1; i >= 0; i--)
+                {
+                    FrameEventKind k = capture.LeafEvents[i].Kind;
+                    if (k is FrameEventKind.Draw or FrameEventKind.DrawInstanced or FrameEventKind.Blit or FrameEventKind.Dispatch)
+                    {
+                        preferred = i;
+                        break;
+                    }
+                }
+                Volatile.Write(ref s_selectedEvent, preferred);
+            }
+            else if (Volatile.Read(ref s_selectedEvent) >= capture.LeafEvents.Count)
                 Volatile.Write(ref s_selectedEvent, Math.Max(0, capture.LeafEvents.Count - 1));
             if (Volatile.Read(ref s_diffPrevEnabled) != 0 && Volatile.Read(ref s_selectedEvent) > 0)
                 Volatile.Write(ref s_capturingPrevSnapshot, 1);
             RecomputeAllowedCounts();
             Volatile.Write(ref s_captureStale, 0);
+            DrainCompletedGpuTimings(capture);
             return;
         }
+
+        if (s_lastCapture != null && s_lastCapture.TotalGpuTimeMs < 0f)
+            DrainCompletedGpuTimings(s_lastCapture);
 
         // If we just completed the N-1 snapshot replay frame, advance immediately to N for next frame.
         if (Volatile.Read(ref s_capturingPrevSnapshot) != 0 && s_snapshots.CapturedThisFrame)
@@ -528,16 +547,27 @@ public static class FrameDebugger
     /// <summary>Record draw identity while capturing (sidecar anchored at the current stream
     /// offset, not an opcode). Call immediately before encoding the draw.</summary>
     internal static void RecordDrawAnnotation(
-        CommandBuffer cmd, Mesh? mesh, Material material, int passIndex, string? objectName = null)
+        CommandBuffer cmd, Mesh? mesh, Material material, int passIndex,
+        string? objectName = null,
+        string? batchKind = null,
+        string? batchBreakReason = null,
+        int subMeshIndex = -1,
+        Guid gameObjectId = default)
     {
         if (Volatile.Read(ref s_capturing) == 0) return;
-        cmd.AddDrawAnnotation(CreateAnnotation(mesh, material, passIndex, objectName));
+        cmd.AddDrawAnnotation(CreateAnnotation(mesh, material, passIndex, objectName, batchKind, batchBreakReason, subMeshIndex, gameObjectId));
     }
 
     internal static DrawAnnotation CreateAnnotation(
-        Mesh? mesh, Material material, int passIndex, string? objectName = null)
+        Mesh? mesh, Material material, int passIndex,
+        string? objectName = null,
+        string? batchKind = null,
+        string? batchBreakReason = null,
+        int subMeshIndex = -1,
+        Guid gameObjectId = default)
     {
         string[] keywords = SnapshotKeywords(material);
+        string[] globalKeywords = Shader.GlobalEnabledKeywordsSnapshot;
         string passName = "";
         try
         {
@@ -549,6 +579,19 @@ public static class FrameDebugger
             // ignore
         }
 
+        int vertexCount = 0;
+        int triCount = 0;
+        string layout = "";
+        if (mesh != null && !mesh.IsDisposed)
+        {
+            vertexCount = mesh.VertexCount;
+            int idxCount = subMeshIndex >= 0 && subMeshIndex < mesh.SubMeshCount
+                ? mesh.GetSubMesh(subMeshIndex).IndexCount
+                : mesh.IndexCount;
+            triCount = idxCount / 3;
+            layout = BuildVertexLayoutSummary(mesh);
+        }
+
         return new DrawAnnotation
         {
             MeshName = mesh?.Name ?? "",
@@ -557,9 +600,114 @@ public static class FrameDebugger
             PassName = passName,
             PassIndex = passIndex,
             Keywords = keywords,
+            GlobalKeywords = globalKeywords,
             ObjectName = objectName ?? "",
+            BatchKind = batchKind ?? "",
+            BatchBreakReason = batchBreakReason ?? "",
+            SubMeshIndex = subMeshIndex,
+            VertexCount = vertexCount,
+            TriangleCount = triCount,
+            VertexLayout = layout,
+            MeshAssetId = mesh != null && !mesh.IsDisposed ? mesh.AssetID : Guid.Empty,
+            MaterialAssetId = material != null && !material.IsDisposed ? material.AssetID : Guid.Empty,
+            ShaderAssetId = material?.Shader != null && !material.Shader.IsDisposed ? material.Shader.AssetID : Guid.Empty,
+            GameObjectId = gameObjectId,
             Mesh = new AssetRef<Mesh>(mesh),
         };
+    }
+
+    private static string BuildVertexLayoutSummary(Mesh mesh)
+    {
+        var parts = new List<string>(8) { "Pos" };
+        if (mesh.HasNormals) parts.Add("Normal");
+        if (mesh.HasTangents) parts.Add("Tangent");
+        if (mesh.HasUV) parts.Add("UV0");
+        if (mesh.HasUV2) parts.Add("UV1");
+        if (mesh.HasUV3) parts.Add("UV2");
+        if (mesh.HasUV4) parts.Add("UV3");
+        if (mesh.HasColors || mesh.HasColors32) parts.Add("Color");
+        if (mesh.HasBoneIndices && mesh.HasBoneWeights) parts.Add("Skin");
+        if (mesh.HasBlendShapes) parts.Add("BlendShapes");
+        return string.Join(", ", parts);
+    }
+
+    internal static void DrainCompletedGpuTimings(FrameCapture capture)
+    {
+        var device = Graphics.BackendDevice;
+        if (device == null || !device.SupportsGpuCommandTimings) return;
+
+        bool anyNew = false;
+        while (device.TryDequeueGpuCommandTiming(out var timing))
+        {
+            if (string.IsNullOrEmpty(timing.Name) || timing.DurationMs < 0f || !float.IsFinite(timing.DurationMs))
+                continue;
+            capture.CommandBufferGpuTimings.TryGetValue(timing.Name, out float prev);
+            capture.CommandBufferGpuTimings[timing.Name] = prev + timing.DurationMs;
+            anyNew = true;
+        }
+        if (!anyNew) return;
+
+        ApplyGpuTimingsToTree(capture);
+    }
+
+    internal static void ApplyGpuTimingsToTree(FrameCapture capture)
+    {
+        if (capture.CommandBufferGpuTimings.Count == 0) return;
+
+        // Assign per-CB timing to matching group nodes and roll up to ancestors.
+        float total = RollupNodeGpuTiming(capture.Root, capture.CommandBufferGpuTimings);
+        capture.TotalGpuTimeMs = total >= 0f ? total : -1f;
+
+        // Stamp leaf events with their owning CB timing when they are the sole draw or share CB timing.
+        var leafCountsByCb = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < capture.LeafEvents.Count; i++)
+        {
+            string? cb = capture.LeafEvents[i].CommandBufferName;
+            if (string.IsNullOrEmpty(cb)) continue;
+            leafCountsByCb.TryGetValue(cb, out int c);
+            leafCountsByCb[cb] = c + 1;
+        }
+        for (int i = 0; i < capture.LeafEvents.Count; i++)
+        {
+            FrameEvent ev = capture.LeafEvents[i];
+            if (!string.IsNullOrEmpty(ev.CommandBufferName)
+                && capture.CommandBufferGpuTimings.TryGetValue(ev.CommandBufferName, out float cbMs))
+            {
+                ev.GpuTimeMs = cbMs;
+            }
+        }
+    }
+
+    private static float RollupNodeGpuTiming(FrameEventNode node, Dictionary<string, float> cbTimings)
+    {
+        if (node.LeafEventIndex.HasValue)
+            return -1f;
+
+        float childSum = 0f;
+        bool anyChild = false;
+        for (int i = 0; i < node.Children.Count; i++)
+        {
+            float c = RollupNodeGpuTiming(node.Children[i], cbTimings);
+            if (c >= 0f)
+            {
+                childSum += c;
+                anyChild = true;
+            }
+        }
+
+        if (cbTimings.TryGetValue(node.Label, out float directMs))
+        {
+            node.GpuTimeMs = directMs;
+            return directMs;
+        }
+
+        if (anyChild)
+        {
+            node.GpuTimeMs = childSum;
+            return childSum;
+        }
+
+        return -1f;
     }
 
     private static string[] SnapshotKeywords(Material material)

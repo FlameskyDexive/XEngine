@@ -24,7 +24,8 @@ public sealed partial class FrameDebuggerPanel
 {
     private const float EventTitleHeight = 24f;
     private const float TabsHeight = 26f;
-    private const float SubToolbarHeight = 28f;
+    private const float SubToolbarHeight = 56f;
+    private const float PixelBarHeight = 20f;
 
     // Channel/levels preview runs through a FrameDebugPreview blit into a panel-owned RT —
     // the Quill canvas then draws that RT plain (PaperRenderer can't bind custom shaders).
@@ -58,7 +59,8 @@ public sealed partial class FrameDebuggerPanel
             float previewH = Math.Clamp(_previewHeight, PreviewMinHeight, Math.Max(PreviewMinHeight, height - 200f));
             using (paper.Column("fd_preview").Width(width).Height(previewH).Enter())
             {
-                float imgH = previewH - SubToolbarHeight;
+                float subH = _outputTab == 0 ? SubToolbarHeight : 28f;
+                float imgH = previewH - subH - (_outputTab == 0 ? PixelBarHeight : 0f);
                 if (imgH < 40f) imgH = 40f;
                 try
                 {
@@ -66,6 +68,7 @@ public sealed partial class FrameDebuggerPanel
                     {
                         DrawOutputSubToolbar(paper, font, width, capture);
                         DrawOutputViewport(paper, font, width, imgH, capture);
+                        DrawPixelInspectorBar(paper, font, width);
                     }
                     else
                     {
@@ -132,34 +135,107 @@ public sealed partial class FrameDebuggerPanel
             _outputTab = 0;
     }
 
-    // [RT 0 ▾] Channels [All|R|G|B|A]  Levels [——■———■——]
+    // Row 1: [RT 0 ▾] [Color 0 / Depth ▾]  Channels [All|R|G|B|A]  Overlay [Std|Depth|Diff|Alpha]
+    // Row 2: Exposure EV [——]  Levels [——■———■——]  [Auto]  [Fit] [1:1]
     private void DrawOutputSubToolbar(Paper paper, FontFile font, float width, FrameCapture capture)
     {
-        using (paper.Row("fd_prevbar").Width(width).Height(SubToolbarHeight).Padding(6, 6, 3, 3).RowBetween(4).Enter())
+        using (paper.Column("fd_prevbar_col").Width(width).Height(SubToolbarHeight).Enter())
         {
-            RebuildRtOptions(capture);
-            if (_rtIndex >= _rtOptions.Count) _rtIndex = 0;
-            Origami.Dropdown(paper, "fd_rt", _rtIndex, i => _rtIndex = i, _rtOptions.ToArray())
-                .Width(150).Show();
+            using (paper.Row("fd_prevbar").Width(width).Height(28f).Padding(6, 6, 3, 2).RowBetween(4).Enter())
+            {
+                RebuildRtOptions(capture);
+                if (_rtIndex >= _rtOptions.Count) _rtIndex = 0;
+                Origami.Dropdown(paper, "fd_rt", _rtIndex, i => { _rtIndex = i; _attachmentSlot = 0; _pixelReadbackBytes = null; }, _rtOptions.ToArray())
+                    .Width(138).Show();
 
-            paper.Box("fd_ch_lbl").Width(56).Text("Channels", font)
-                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
-                .Alignment(PaperTextAlignment.MiddleLeft);
+                RebuildAttachmentOptions(capture);
+                int attIdx = 0;
+                for (int i = 0; i < _attachmentValues.Count; i++)
+                    if (_attachmentValues[i] == _attachmentSlot) { attIdx = i; break; }
+                Origami.Dropdown(paper, "fd_att", attIdx, i =>
+                {
+                    if (i >= 0 && i < _attachmentValues.Count)
+                    {
+                        _attachmentSlot = _attachmentValues[i];
+                        if (_attachmentSlot == -1 && _overlayMode == 0) _overlayMode = 1;
+                        else if (_attachmentSlot >= 0 && _overlayMode == 1) _overlayMode = 0;
+                        _pixelReadbackBytes = null;
+                    }
+                }, _attachmentOptions.ToArray()).Width(84).Show();
 
-            Origami.ButtonGroup(paper, "fd_channels", _channelIndex, i => _channelIndex = i)
-                .Joined()
-                .Item("All").Item("R").Item("G").Item("B").Item("A")
-                .Show();
+                Origami.ButtonGroup(paper, "fd_channels", _channelIndex, i => _channelIndex = i)
+                    .Joined()
+                    .Item("All").Item("R").Item("G").Item("B").Item("A")
+                    .Show();
 
-            paper.Box("fd_lv_lbl").Width(40).Text("Levels", font)
-                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
-                .Alignment(PaperTextAlignment.MiddleLeft);
-            Origami.RangeSlider(paper, "fd_levels", _levelsMin, _levelsMax,
-                    (lo, hi) => { _levelsMin = lo; _levelsMax = hi; }, 0f, 1f)
-                .ShowValue(false)
-                .TrackGradient(System.Drawing.Color.Black, System.Drawing.Color.White)
-                .Width(UnitValue.StretchOne).Show();
+                Origami.ButtonGroup(paper, "fd_overlay", _overlayMode, i =>
+                {
+                    _overlayMode = i;
+                    FrameDebugger.DiffPrevEventEnabled = (i == 2);
+                    if (i == 2) RepaintViews();
+                })
+                    .Joined()
+                    .Item("Std").Item("Depth").Item("Diff").Item("Alpha")
+                    .Show();
+            }
+
+            using (paper.Row("fd_prevbar2").Width(width).Height(28f).Padding(6, 6, 2, 3).RowBetween(4).Enter())
+            {
+                paper.Box("fd_ev_lbl").Width(44).Text($"EV {_exposureEv:+0.0;-0.0;0.0}", font)
+                    .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
+                    .Alignment(PaperTextAlignment.MiddleLeft);
+                Origami.Slider(paper, "fd_exposure", _exposureEv, v => _exposureEv = v, -8f, 8f)
+                    .ShowValue(false).Width(96).Show();
+
+                paper.Box("fd_lv_lbl").Width(38).Text("Levels", font)
+                    .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
+                    .Alignment(PaperTextAlignment.MiddleLeft);
+                Origami.RangeSlider(paper, "fd_levels", _levelsMin, _levelsMax,
+                        (lo, hi) => { _levelsMin = lo; _levelsMax = hi; }, 0f, 1f)
+                    .ShowValue(false)
+                    .TrackGradient(System.Drawing.Color.Black, System.Drawing.Color.White)
+                    .Width(UnitValue.StretchOne).Show();
+
+                Origami.Button(paper, "fd_auto_lv", "Auto", () => TryAutoLevels(capture))
+                    .Ghost().Width(40).Height(20).Tooltip("Auto-fit Levels to visible pixel range").Show();
+                Origami.Button(paper, "fd_zoom_fit", "Fit", () => { _previewZoom = 1f; _previewPan = Float2.Zero; })
+                    .Ghost().Width(32).Height(20).Tooltip("Fit preview to viewport").Show();
+                Origami.Button(paper, "fd_zoom_1x", "1:1", () => { _previewZoom = 2f; _previewPan = Float2.Zero; })
+                    .Ghost().Width(32).Height(20).Tooltip("Inspect at 2x zoom (scroll wheel adjusts zoom)").Show();
+            }
         }
+    }
+
+    private void RebuildAttachmentOptions(FrameCapture capture)
+    {
+        _attachmentOptions.Clear();
+        _attachmentValues.Clear();
+        GpuStateSnapshot? snap = GetSelectedSnapshot();
+        RenderTargetInfo info = snap?.RenderTarget ?? RenderTargetInfo.Backbuffer();
+        if (_rtIndex > 0 && _rtIndex - 1 < capture.RenderTargets.Count)
+            info = capture.RenderTargets[_rtIndex - 1].Info;
+
+        int colors = Math.Max(0, info.ColorAttachmentCount);
+        for (int i = 0; i < colors; i++)
+        {
+            _attachmentOptions.Add($"Color {i}");
+            _attachmentValues.Add(i);
+        }
+        if (info.HasDepth || FrameDebugger.HasEventDepthSnapshot)
+        {
+            _attachmentOptions.Add("Depth");
+            _attachmentValues.Add(-1);
+        }
+        if (_attachmentOptions.Count == 0)
+        {
+            _attachmentOptions.Add("Color 0");
+            _attachmentValues.Add(0);
+        }
+        bool found = false;
+        for (int i = 0; i < _attachmentValues.Count; i++)
+            if (_attachmentValues[i] == _attachmentSlot) { found = true; break; }
+        if (!found)
+            _attachmentSlot = _attachmentValues[0];
     }
 
     private void DrawOutputViewport(Paper paper, FontFile font, float width, float height, FrameCapture capture)
@@ -168,29 +244,61 @@ public sealed partial class FrameDebuggerPanel
         Texture2D? display = source != null ? BlitPreview(source) : null;
 
         Texture2D? captured = display;
-        paper.Box("fd_preview_img").Width(width - 12).Height(height)
-            .OnPostLayout((handle, rect) => paper.Draw(ref handle, (canvas, rct) =>
+        Texture2D? inspectSource = source;
+        paper.Box("fd_preview_img").Width(width - 12).Height(height).Clip()
+            .OnScroll(e =>
             {
-                float rx = (float)rct.Min.X, ry = (float)rct.Min.Y;
-                float rw = (float)rct.Size.X, rh = (float)rct.Size.Y;
-                DrawCheckerboard(canvas, rx, ry, rw, rh);
+                float factor = e.Delta > 0 ? 1.15f : (1f / 1.15f);
+                _previewZoom = Math.Clamp(_previewZoom * factor, 0.25f, 8f);
+            })
+            .OnDragging(e =>
+            {
+                if (_previewZoom > 1.01f)
+                    _previewPan = new Float2(_previewPan.X + (float)e.Delta.X, _previewPan.Y + (float)e.Delta.Y);
+            })
+            .OnPostLayout((handle, rect) =>
+            {
+                float rx = (float)rect.Min.X, ry = (float)rect.Min.Y;
+                float rw = (float)rect.Size.X, rh = (float)rect.Size.Y;
 
-                if (captured == null || captured.IsDisposed)
-                    return;
+                float drawX = rx, drawY = ry, drawW = rw, drawH = rh;
+                if (captured != null && !captured.IsDisposed)
+                {
+                    float aspect = captured.Width / MathF.Max(1f, captured.Height);
+                    drawW = (rw - 8f) * _previewZoom;
+                    drawH = drawW / aspect;
+                    if (_previewZoom <= 1f && drawH > rh - 8f) { drawH = (rh - 8f) * _previewZoom; drawW = drawH * aspect; }
+                    drawX = rx + (rw - drawW) * 0.5f + _previewPan.X;
+                    drawY = ry + (rh - drawH) * 0.5f + _previewPan.Y;
 
-                float aspect = captured.Width / MathF.Max(1f, captured.Height);
-                float drawW = rw - 8f;
-                float drawH = drawW / aspect;
-                if (drawH > rh - 8f) { drawH = rh - 8f; drawW = drawH * aspect; }
-                float drawX = rx + (rw - drawW) * 0.5f;
-                float drawY = ry + (rh - drawH) * 0.5f;
+                    // Update Pixel Inspector when pointer hovers inside the image rect.
+                    float px = (float)paper.PointerPos.X;
+                    float py = (float)paper.PointerPos.Y;
+                    if (px >= drawX && px <= drawX + drawW && py >= drawY && py <= drawY + drawH
+                        && inspectSource != null && !inspectSource.IsDisposed)
+                    {
+                        float u = Math.Clamp((px - drawX) / MathF.Max(1f, drawW), 0f, 0.9999f);
+                        float v = Math.Clamp((py - drawY) / MathF.Max(1f, drawH), 0f, 0.9999f);
+                        UpdatePixelInspector(inspectSource, u, v);
+                    }
+                }
 
-                canvas.SetBrushTexture(captured);
-                canvas.SetBrushTextureTransform(
-                    RenderTargetPreview.Transform(drawX, drawY, drawW, drawH));
-                canvas.RectFilled(drawX, drawY, drawW, drawH, Color32.FromArgb(255, 255, 255, 255));
-                canvas.ClearBrushTexture();
-            }));
+                paper.Draw(ref handle, (canvas, rct) =>
+                {
+                    float cx = (float)rct.Min.X, cy = (float)rct.Min.Y;
+                    float cw = (float)rct.Size.X, ch = (float)rct.Size.Y;
+                    DrawCheckerboard(canvas, cx, cy, cw, ch);
+
+                    if (captured == null || captured.IsDisposed)
+                        return;
+
+                    canvas.SetBrushTexture(captured);
+                    canvas.SetBrushTextureTransform(
+                        RenderTargetPreview.Transform(drawX, drawY, drawW, drawH));
+                    canvas.RectFilled(drawX, drawY, drawW, drawH, Color32.FromArgb(255, 255, 255, 255));
+                    canvas.ClearBrushTexture();
+                });
+            });
 
         if (display == null || note != null)
         {
@@ -199,6 +307,127 @@ public sealed partial class FrameDebuggerPanel
                 .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
                 .Alignment(PaperTextAlignment.MiddleCenter)
                 .PositionType(PositionType.SelfDirected);
+        }
+    }
+
+    private void DrawPixelInspectorBar(Paper paper, FontFile font, float width)
+    {
+        FontFile mono = EditorTheme.FontMono ?? font;
+        string text;
+        if (_pixelInspectValid)
+        {
+            byte r8 = (byte)Math.Clamp((int)MathF.Round(_pixelInspectRgba.X * 255f), 0, 255);
+            byte g8 = (byte)Math.Clamp((int)MathF.Round(_pixelInspectRgba.Y * 255f), 0, 255);
+            byte b8 = (byte)Math.Clamp((int)MathF.Round(_pixelInspectRgba.Z * 255f), 0, 255);
+            byte a8 = (byte)Math.Clamp((int)MathF.Round(_pixelInspectRgba.W * 255f), 0, 255);
+            float lum = 0.2126f * _pixelInspectRgba.X + 0.7152f * _pixelInspectRgba.Y + 0.0722f * _pixelInspectRgba.Z;
+            text = $"  Pixel ({_pixelInspectCoord.X}, {_pixelInspectCoord.Y})   RGBA ({_pixelInspectRgba.X:0.000}, {_pixelInspectRgba.Y:0.000}, {_pixelInspectRgba.Z:0.000}, {_pixelInspectRgba.W:0.000})   #{r8:X2}{g8:X2}{b8:X2}{a8:X2}   Lum {lum:0.000}   Zoom {_previewZoom:0.00}x";
+        }
+        else
+        {
+            text = $"  Hover preview to inspect pixel RGBA   ·   Scroll to zoom ({_previewZoom:0.00}x)";
+        }
+
+        paper.Box("fd_pixel_bar").Width(width).Height(PixelBarHeight)
+            .BackgroundColor(EditorTheme.Neutral100)
+            .Text(text, mono).TextColor(EditorTheme.Ink300).FontSize(10f)
+            .Alignment(PaperTextAlignment.MiddleLeft).TextTruncate().IsNotInteractable();
+    }
+
+    private void UpdatePixelInspector(Texture2D source, float u, float v)
+    {
+        if (Graphics.IsHeadless || FrameDebugger.IsCapturing) return;
+        int curEv = FrameDebugger.SelectedEventIndex;
+        if (_pixelReadbackBytes == null || _pixelReadbackEvent != curEv || _pixelReadbackSlot != _attachmentSlot
+            || _pixelReadbackWidth != (int)source.Width || _pixelReadbackHeight != (int)source.Height)
+        {
+            try
+            {
+                Texture2D readSrc = _previewRt != null && !_previewRt.IsDisposed && _previewRt.InternalTextures.Length > 0
+                    ? _previewRt.InternalTextures[0]
+                    : source;
+                if (readSrc.ImageFormat == TextureImageFormat.Color4b && readSrc.Width > 0 && readSrc.Height > 0)
+                {
+                    byte[] bytes = new byte[readSrc.Width * readSrc.Height * 4];
+                    readSrc.GetData<byte>(bytes);
+                    _pixelReadbackBytes = bytes;
+                    _pixelReadbackWidth = (int)readSrc.Width;
+                    _pixelReadbackHeight = (int)readSrc.Height;
+                    _pixelReadbackEvent = curEv;
+                    _pixelReadbackSlot = _attachmentSlot;
+                }
+            }
+            catch
+            {
+                _pixelReadbackBytes = null;
+            }
+        }
+
+        if (_pixelReadbackBytes == null || _pixelReadbackWidth <= 0 || _pixelReadbackHeight <= 0)
+            return;
+
+        int x = Math.Clamp((int)(u * _pixelReadbackWidth), 0, _pixelReadbackWidth - 1);
+        int y = Math.Clamp((int)(v * _pixelReadbackHeight), 0, _pixelReadbackHeight - 1);
+        int offset = (y * _pixelReadbackWidth + x) * 4;
+        if (offset + 3 >= _pixelReadbackBytes.Length) return;
+
+        _pixelInspectCoord = new Int2(x, y);
+        _pixelInspectRgba = new Float4(
+            _pixelReadbackBytes[offset] / 255f,
+            _pixelReadbackBytes[offset + 1] / 255f,
+            _pixelReadbackBytes[offset + 2] / 255f,
+            _pixelReadbackBytes[offset + 3] / 255f);
+        _pixelInspectValid = true;
+    }
+
+    private void TryAutoLevels(FrameCapture capture)
+    {
+        Texture2D? src = ResolvePreviewTexture(capture, out _);
+        if (src == null || src.IsDisposed || Graphics.IsHeadless) return;
+        if (src.ImageFormat != TextureImageFormat.Color4b || src.Width == 0 || src.Height == 0)
+        {
+            _levelsMin = 0f;
+            _levelsMax = 1f;
+            _exposureEv = 0f;
+            return;
+        }
+        try
+        {
+            byte[] bytes = new byte[src.Width * src.Height * 4];
+            src.GetData<byte>(bytes);
+            int stride = Math.Max(1, (int)(src.Width * src.Height / 16384)) * 4;
+            float lo = 1f, hi = 0f;
+            for (int i = 0; i + 3 < bytes.Length; i += stride)
+            {
+                float r = bytes[i] / 255f;
+                float g = bytes[i + 1] / 255f;
+                float b = bytes[i + 2] / 255f;
+                float v = _channelIndex switch
+                {
+                    1 => r,
+                    2 => g,
+                    3 => b,
+                    4 => bytes[i + 3] / 255f,
+                    _ => MathF.Max(r, MathF.Max(g, b)),
+                };
+                if (v < lo) lo = v;
+                if (v > hi) hi = v;
+            }
+            if (hi > lo + 0.001f)
+            {
+                _levelsMin = lo;
+                _levelsMax = hi;
+            }
+            else
+            {
+                _levelsMin = 0f;
+                _levelsMax = 1f;
+            }
+        }
+        catch
+        {
+            _levelsMin = 0f;
+            _levelsMax = 1f;
         }
     }
 
@@ -234,6 +463,11 @@ public sealed partial class FrameDebuggerPanel
         _previewMaterial.SetFloat("_ChannelMode", _channelIndex);
         _previewMaterial.SetFloat("_LevelsMin", _levelsMin);
         _previewMaterial.SetFloat("_LevelsMax", _levelsMax);
+        _previewMaterial.SetFloat("_Exposure", _exposureEv);
+        _previewMaterial.SetFloat("_OverlayMode", _overlayMode);
+        _previewMaterial.SetFloat("_DiffGain", 8f);
+        Texture2D? prevTex = _overlayMode == 2 ? (FrameDebugger.GetPrevEventColorSnapshot() ?? source) : source;
+        _previewMaterial.SetTexture("_PrevTex", prevTex);
 
         using CommandBuffer cmd = Graphics.GetCommandBuffer("FrameDebugger.Preview");
         cmd.Blit(source, _previewRt, _previewMaterial);
@@ -266,7 +500,7 @@ public sealed partial class FrameDebuggerPanel
             CapturedRenderTarget crt = capture.RenderTargets[_rtIndex - 1];
             if (crt.Info.IsTransient)
                 note = "transient RT — contents may have been reused";
-            return TextureOf(crt.Texture);
+            return TextureOfAttachment(crt.Texture, _attachmentSlot);
         }
 
         GpuStateSnapshot? snap = GetSelectedSnapshot();
@@ -275,12 +509,12 @@ public sealed partial class FrameDebuggerPanel
         RenderTargetInfo info = snap.RenderTarget;
 
         // Prefer the event-boundary snapshot captured before FinalFrameRestore or transient RT
-        // pool reuse. For depth-only targets (e.g. ShadowAtlas) this returns the copied depth texture.
+        // pool reuse. Supports MRT Color 0..N and Depth (including depth-only ShadowAtlas).
         if (FrameDebugger.ActiveSnapshotEventIndex == FrameDebugger.SelectedEventIndex)
         {
-            Texture2D? eventSnap = info.IsDepthOnly
+            Texture2D? eventSnap = (_attachmentSlot == -1 || info.IsDepthOnly)
                 ? FrameDebugger.GetEventDepthSnapshot()
-                : FrameDebugger.GetEventColorSnapshot(0);
+                : FrameDebugger.GetEventColorSnapshot(_attachmentSlot);
             if (eventSnap != null)
                 return eventSnap;
         }
@@ -295,7 +529,7 @@ public sealed partial class FrameDebuggerPanel
                     note = "transient RT — contents may have been reused";
                 if (targets[i].Texture is { IsMultisampled: true })
                     note = "MSAA RT — awaiting event-boundary resolve";
-                return TextureOf(targets[i].Texture);
+                return TextureOfAttachment(targets[i].Texture, _attachmentSlot);
             }
             note = $"contents of {info.Name} are not available";
             return null;
@@ -306,6 +540,19 @@ public sealed partial class FrameDebuggerPanel
         if (tex == null)
             note = "no Game view open — backbuffer contents unavailable";
         return tex;
+    }
+
+    private static Texture2D? TextureOfAttachment(RenderTexture? rt, int slot)
+    {
+        if (rt == null || rt.IsDisposed) return null;
+        if (slot == -1)
+            return rt.HasDepthAttachment && rt.InternalDepth != null && !rt.InternalDepth.IsDisposed ? rt.InternalDepth : null;
+        if ((uint)slot < (uint)rt.InternalTextures.Length)
+        {
+            Texture2D color = rt.InternalTextures[slot];
+            return color.IsDisposed ? null : color;
+        }
+        return TextureOf(rt);
     }
 
     private static Texture2D? TextureOf(RenderTexture? rt)
