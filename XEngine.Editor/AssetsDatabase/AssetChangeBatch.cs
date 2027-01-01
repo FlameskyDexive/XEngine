@@ -10,7 +10,7 @@ namespace XEngine.Editor;
 
 /// <summary>
 /// Collects deduplicated asset mutations (imported, deleted, moved) across an editor operation or
-/// watcher batch and dispatches them as Unity-style <c>"Assets/..."</c> / <c>"Packages/..."</c>
+/// watcher batch and dispatches them as project-rooted <c>"Assets/..."</c> / <c>"Packages/..."</c>
 /// paths to <see cref="AssetPostprocessorPipeline.DispatchAllAssets"/>.
 /// </summary>
 internal sealed class AssetChangeBatch
@@ -31,10 +31,10 @@ internal sealed class AssetChangeBatch
     public bool HasChanges
         => _importedRelative.Count > 0 || _deletedRelative.Count > 0 || _movedToRelative.Count > 0;
 
-    public void AddImported(string? relativeOrUnityPath)
+    public void AddImported(string? assetPath)
     {
-        if (string.IsNullOrWhiteSpace(relativeOrUnityPath)) return;
-        string normalized = AssetImporter.ToRelativeAssetPath(relativeOrUnityPath);
+        if (string.IsNullOrWhiteSpace(assetPath)) return;
+        string normalized = AssetImporter.ToRelativeAssetPath(assetPath);
         if (string.IsNullOrEmpty(normalized)) return;
         if (_importedSet.Add(normalized))
             _importedRelative.Add(normalized);
@@ -47,10 +47,10 @@ internal sealed class AssetChangeBatch
             AddImported(p);
     }
 
-    public void AddDeleted(string? relativeOrUnityPath)
+    public void AddDeleted(string? assetPath)
     {
-        if (string.IsNullOrWhiteSpace(relativeOrUnityPath)) return;
-        string normalized = AssetImporter.ToRelativeAssetPath(relativeOrUnityPath);
+        if (string.IsNullOrWhiteSpace(assetPath)) return;
+        string normalized = AssetImporter.ToRelativeAssetPath(assetPath);
         if (string.IsNullOrEmpty(normalized)) return;
         if (_deletedSet.Add(normalized))
             _deletedRelative.Add(normalized);
@@ -63,12 +63,12 @@ internal sealed class AssetChangeBatch
             AddDeleted(p);
     }
 
-    public void AddMoved(string? oldRelativeOrUnityPath, string? newRelativeOrUnityPath)
+    public void AddMoved(string? oldAssetPath, string? newAssetPath)
     {
-        if (string.IsNullOrWhiteSpace(oldRelativeOrUnityPath) || string.IsNullOrWhiteSpace(newRelativeOrUnityPath))
+        if (string.IsNullOrWhiteSpace(oldAssetPath) || string.IsNullOrWhiteSpace(newAssetPath))
             return;
-        string oldRel = AssetImporter.ToRelativeAssetPath(oldRelativeOrUnityPath);
-        string newRel = AssetImporter.ToRelativeAssetPath(newRelativeOrUnityPath);
+        string oldRel = AssetImporter.ToRelativeAssetPath(oldAssetPath);
+        string newRel = AssetImporter.ToRelativeAssetPath(newAssetPath);
         if (string.IsNullOrEmpty(oldRel) || string.IsNullOrEmpty(newRel)) return;
         string key = oldRel + "\0" + newRel;
         if (_movedKeySet.Add(key))
@@ -113,21 +113,21 @@ internal sealed class AssetChangeBatch
     {
         if (!didDomainReload && !HasChanges) return;
 
-        string[] imported = ToUnityPaths(_importedRelative);
-        string[] deleted = ToUnityPaths(_deletedRelative);
-        string[] movedTo = ToUnityPaths(_movedToRelative);
-        string[] movedFrom = ToUnityPaths(_movedFromRelative);
+        string[] imported = ToProjectAssetPaths(_importedRelative);
+        string[] deleted = ToProjectAssetPaths(_deletedRelative);
+        string[] movedTo = ToProjectAssetPaths(_movedToRelative);
+        string[] movedFrom = ToProjectAssetPaths(_movedFromRelative);
         Clear();
 
         AssetPostprocessorPipeline.DispatchAllAssets(imported, deleted, movedTo, movedFrom, didDomainReload);
     }
 
-    private static string[] ToUnityPaths(List<string> relativePaths)
+    private static string[] ToProjectAssetPaths(List<string> relativePaths)
     {
         if (relativePaths.Count == 0) return Array.Empty<string>();
         var result = new string[relativePaths.Count];
         for (int i = 0; i < relativePaths.Count; i++)
-            result[i] = AssetImporter.ToUnityAssetPath(relativePaths[i]);
+            result[i] = AssetImporter.ToProjectAssetPath(relativePaths[i]);
         return result;
     }
 }

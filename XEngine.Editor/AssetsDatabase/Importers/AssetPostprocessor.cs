@@ -20,8 +20,7 @@ public sealed class ManualPostprocessorRegistrationAttribute : Attribute
 }
 
 /// <summary>
-/// Base class for user-authored editor scripts that hook into the asset import pipeline
-/// (aligned with Unity 6/7 <c>AssetPostprocessor</c>).
+/// Base class for user-authored editor scripts that hook into the asset import pipeline.
 /// <para>
 /// Subclass this type inside an Editor script assembly and override any <c>OnPreprocess*</c> or
 /// <c>OnPostprocess*</c> callbacks. Override <see cref="GetVersion"/> whenever rules change so
@@ -36,7 +35,7 @@ public sealed class ManualPostprocessorRegistrationAttribute : Attribute
 /// </summary>
 public abstract class AssetPostprocessor
 {
-    /// <summary>Unity-style project path of the asset being imported (e.g. <c>"Assets/Textures/Hero.png"</c>).</summary>
+    /// <summary>Project-rooted path of the asset being imported (e.g. <c>"Assets/Textures/Hero.png"</c>).</summary>
     public string AssetPath { get; internal set; } = "";
 
     /// <summary>Bound <see cref="Importers.AssetImporter"/> instance for this import.</summary>

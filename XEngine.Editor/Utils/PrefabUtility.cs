@@ -932,7 +932,7 @@ public static partial class PrefabUtility
 
     /// <summary>
     /// Detect GO-level overrides (Tag, Layer, Enabled, IsStatic — plus Name and Transform on non-root children).
-    /// Root Name and Transform remain per-instance placement values matching Unity semantics.
+    /// Root Name and Transform remain per-instance placement values.
     /// </summary>
     public static void DetectGOOverrides(GameObject instanceGO)
     {

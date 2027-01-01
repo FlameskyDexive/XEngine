@@ -22,7 +22,7 @@ public enum PrefabInstanceType
     Variant,
 }
 
-/// <summary>Unity-aligned classification of a prefab asset or instance source.</summary>
+/// <summary>Classification of a prefab asset or instance source.</summary>
 public enum PrefabAssetType
 {
     NotAPrefab = 0,
@@ -32,7 +32,7 @@ public enum PrefabAssetType
     MissingAsset = 4,
 }
 
-/// <summary>Unity-aligned connection state of a prefab instance in a scene or prefab.</summary>
+/// <summary>Connection state of a prefab instance in a scene or prefab.</summary>
 public enum PrefabInstanceStatus
 {
     NotAPrefab = 0,

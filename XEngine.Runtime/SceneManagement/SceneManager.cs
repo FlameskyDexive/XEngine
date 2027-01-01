@@ -752,7 +752,7 @@ public static class SceneManager
     }
 
     /// <summary>
-    /// Runs the Unity-aligned multi-scene frame update order: all Start callbacks across all loaded
+    /// Runs the multi-scene frame update order: all Start callbacks across all loaded
     /// active scenes, then all Update callbacks, then all LateUpdate callbacks, optional DrawGizmos,
     /// and Flush. Zero heap allocations in steady state.
     /// </summary>

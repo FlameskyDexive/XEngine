@@ -39,14 +39,14 @@ public enum RemoveAssetOptions
 }
 
 /// <summary>
-/// Unity-aligned base class that lets editor scripts intercept asset creation, saving, moving,
+/// Base class that lets editor scripts intercept asset creation, saving, moving,
 /// and deletion (for example, version-control checkouts, read-only asset guards, or save filters).
 /// Subclasses are discovered automatically by <see cref="EditorRegistries"/> and cleared on
-/// script assembly unload. Both virtual overrides and Unity-style static methods are supported.
+/// script assembly unload. Both virtual overrides and static callback methods are supported.
 /// </summary>
 public abstract class AssetModificationProcessor
 {
-    /// <summary>Called before a new asset is created on disk. Receives a Unity-style path (<c>"Assets/..."</c>).</summary>
+    /// <summary>Called before a new asset is created on disk. Receives a project-rooted path (<c>"Assets/..."</c>).</summary>
     public virtual void OnWillCreateAsset(string assetPath) { }
 
     /// <summary>
@@ -237,12 +237,12 @@ public static class AssetModificationProcessorPipeline
     }
 
     /// <summary>Notifies all registered processors that an asset is about to be created.</summary>
-    public static void NotifyWillCreateAsset(string relativeOrUnityPath)
+    public static void NotifyWillCreateAsset(string assetPath)
     {
         List<Descriptor> descriptors = ActiveDescriptors;
-        if (descriptors.Count == 0 || string.IsNullOrWhiteSpace(relativeOrUnityPath)) return;
+        if (descriptors.Count == 0 || string.IsNullOrWhiteSpace(assetPath)) return;
 
-        string unityPath = AssetImporter.ToUnityAssetPath(relativeOrUnityPath);
+        string projectPath = AssetImporter.ToProjectAssetPath(assetPath);
         for (int i = 0; i < descriptors.Count; i++)
         {
             Descriptor d = descriptors[i];
@@ -251,21 +251,21 @@ public static class AssetModificationProcessorPipeline
                 AssetModificationProcessor? instance = Instantiate(d);
                 if (instance != null)
                 {
-                    try { instance.OnWillCreateAsset(unityPath); }
+                    try { instance.OnWillCreateAsset(projectPath); }
                     catch (Exception ex)
                     {
-                        Debug.LogError($"[AssetModificationProcessor] {d.Type.FullName}.OnWillCreateAsset('{unityPath}') threw: {ex.Message}\n{ex.StackTrace}");
+                        Debug.LogError($"[AssetModificationProcessor] {d.Type.FullName}.OnWillCreateAsset('{projectPath}') threw: {ex.Message}\n{ex.StackTrace}");
                     }
                 }
             }
 
             if (d.StaticWillCreate != null)
             {
-                try { d.StaticWillCreate.Invoke(null, [unityPath]); }
+                try { d.StaticWillCreate.Invoke(null, [projectPath]); }
                 catch (Exception ex)
                 {
                     Exception inner = ex is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : ex;
-                    Debug.LogError($"[AssetModificationProcessor] {d.Type.FullName}.OnWillCreateAsset('{unityPath}') threw: {inner.Message}\n{inner.StackTrace}");
+                    Debug.LogError($"[AssetModificationProcessor] {d.Type.FullName}.OnWillCreateAsset('{projectPath}') threw: {inner.Message}\n{inner.StackTrace}");
                 }
             }
         }
@@ -273,16 +273,16 @@ public static class AssetModificationProcessorPipeline
 
     /// <summary>
     /// Filters the list of assets about to be saved through all registered processors.
-    /// Returns the Unity-style asset paths approved for saving.
+    /// Returns the project-rooted asset paths approved for saving.
     /// </summary>
-    public static string[] FilterWillSaveAssets(string[] relativeOrUnityPaths)
+    public static string[] FilterWillSaveAssets(string[] assetPaths)
     {
-        if (relativeOrUnityPaths == null || relativeOrUnityPaths.Length == 0)
+        if (assetPaths == null || assetPaths.Length == 0)
             return Array.Empty<string>();
 
-        var current = new string[relativeOrUnityPaths.Length];
-        for (int i = 0; i < relativeOrUnityPaths.Length; i++)
-            current[i] = AssetImporter.ToUnityAssetPath(relativeOrUnityPaths[i]);
+        var current = new string[assetPaths.Length];
+        for (int i = 0; i < assetPaths.Length; i++)
+            current[i] = AssetImporter.ToProjectAssetPath(assetPaths[i]);
 
         List<Descriptor> descriptors = ActiveDescriptors;
         if (descriptors.Count == 0) return current;
@@ -328,30 +328,30 @@ public static class AssetModificationProcessorPipeline
     }
 
     /// <summary>Convenience check for single-asset saves. Returns true if the path survived filtering.</summary>
-    public static bool AllowSaveAsset(string relativeOrUnityPath)
+    public static bool AllowSaveAsset(string assetPath)
     {
         List<Descriptor> descriptors = ActiveDescriptors;
         if (descriptors.Count == 0) return true;
-        if (string.IsNullOrWhiteSpace(relativeOrUnityPath)) return true;
+        if (string.IsNullOrWhiteSpace(assetPath)) return true;
 
-        string unityPath = AssetImporter.ToUnityAssetPath(relativeOrUnityPath);
-        string[] approved = FilterWillSaveAssets([unityPath]);
+        string projectPath = AssetImporter.ToProjectAssetPath(assetPath);
+        string[] approved = FilterWillSaveAssets([projectPath]);
         for (int i = 0; i < approved.Length; i++)
         {
-            if (string.Equals(AssetImporter.ToUnityAssetPath(approved[i]), unityPath, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(AssetImporter.ToProjectAssetPath(approved[i]), projectPath, StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
     }
 
     /// <summary>Runs <see cref="AssetModificationProcessor.OnWillMoveAsset"/> across all processors.</summary>
-    public static AssetMoveResult RunWillMoveAsset(string oldRelativeOrUnityPath, string newRelativeOrUnityPath)
+    public static AssetMoveResult RunWillMoveAsset(string oldAssetPath, string newAssetPath)
     {
         List<Descriptor> descriptors = ActiveDescriptors;
         if (descriptors.Count == 0) return AssetMoveResult.DidNotMove;
 
-        string src = AssetImporter.ToUnityAssetPath(oldRelativeOrUnityPath);
-        string dst = AssetImporter.ToUnityAssetPath(newRelativeOrUnityPath);
+        string src = AssetImporter.ToProjectAssetPath(oldAssetPath);
+        string dst = AssetImporter.ToProjectAssetPath(newAssetPath);
         AssetMoveResult aggregate = AssetMoveResult.DidNotMove;
 
         for (int i = 0; i < descriptors.Count; i++)
@@ -398,12 +398,12 @@ public static class AssetModificationProcessorPipeline
     }
 
     /// <summary>Runs <see cref="AssetModificationProcessor.OnWillDeleteAsset"/> across all processors.</summary>
-    public static AssetDeleteResult RunWillDeleteAsset(string relativeOrUnityPath, RemoveAssetOptions options = RemoveAssetOptions.MoveAssetToTrash)
+    public static AssetDeleteResult RunWillDeleteAsset(string assetPath, RemoveAssetOptions options = RemoveAssetOptions.MoveAssetToTrash)
     {
         List<Descriptor> descriptors = ActiveDescriptors;
         if (descriptors.Count == 0) return AssetDeleteResult.DidNotDelete;
 
-        string unityPath = AssetImporter.ToUnityAssetPath(relativeOrUnityPath);
+        string projectPath = AssetImporter.ToProjectAssetPath(assetPath);
         AssetDeleteResult aggregate = AssetDeleteResult.DidNotDelete;
 
         for (int i = 0; i < descriptors.Count; i++)
@@ -417,13 +417,13 @@ public static class AssetModificationProcessorPipeline
                 {
                     try
                     {
-                        AssetDeleteResult r = instance.OnWillDeleteAsset(unityPath, options);
+                        AssetDeleteResult r = instance.OnWillDeleteAsset(projectPath, options);
                         if (r == AssetDeleteResult.FailedDelete) return AssetDeleteResult.FailedDelete;
                         if (r == AssetDeleteResult.DidDelete) aggregate = AssetDeleteResult.DidDelete;
                     }
                     catch (Exception ex)
                     {
-                        Debug.LogError($"[AssetModificationProcessor] {d.Type.FullName}.OnWillDeleteAsset('{unityPath}') threw: {ex.Message}\n{ex.StackTrace}");
+                        Debug.LogError($"[AssetModificationProcessor] {d.Type.FullName}.OnWillDeleteAsset('{projectPath}') threw: {ex.Message}\n{ex.StackTrace}");
                     }
                 }
             }
@@ -432,7 +432,7 @@ public static class AssetModificationProcessorPipeline
             {
                 try
                 {
-                    if (d.StaticWillDelete.Invoke(null, [unityPath, options]) is AssetDeleteResult r)
+                    if (d.StaticWillDelete.Invoke(null, [projectPath, options]) is AssetDeleteResult r)
                     {
                         if (r == AssetDeleteResult.FailedDelete) return AssetDeleteResult.FailedDelete;
                         if (r == AssetDeleteResult.DidDelete) aggregate = AssetDeleteResult.DidDelete;
@@ -441,7 +441,7 @@ public static class AssetModificationProcessorPipeline
                 catch (Exception ex)
                 {
                     Exception inner = ex is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : ex;
-                    Debug.LogError($"[AssetModificationProcessor] {d.Type.FullName}.OnWillDeleteAsset('{unityPath}') threw: {inner.Message}\n{inner.StackTrace}");
+                    Debug.LogError($"[AssetModificationProcessor] {d.Type.FullName}.OnWillDeleteAsset('{projectPath}') threw: {inner.Message}\n{inner.StackTrace}");
                 }
             }
         }

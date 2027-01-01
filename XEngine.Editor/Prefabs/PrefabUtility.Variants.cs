@@ -32,9 +32,8 @@ public readonly record struct AddedGameObjectInfo(GameObject ParentGameObject, G
 public readonly record struct RemovedGameObjectInfo(Guid SourceObjectId, string Name, Guid ParentSourceId);
 
 /// <summary>
-/// Headless disposable scope (Unity <c>PrefabUtility.EditPrefabContentsScope</c> equivalent) for
-/// safely loading, mutating, and saving a Regular Prefab or Prefab Variant without entering the
-/// visual Prefab Stage.
+/// Headless disposable scope for safely loading, mutating, and saving a Regular Prefab or
+/// Prefab Variant without entering the visual Prefab Stage.
 /// </summary>
 public sealed class EditPrefabContentsScope : IDisposable
 {
@@ -76,7 +75,7 @@ public sealed class EditPrefabContentsScope : IDisposable
             throw new InvalidOperationException($"Failed to deserialize prefab contents for '{entry.Path}'.");
 
         AssetGuid = prefabGuid;
-        AssetPath = AssetImporter.ToUnityAssetPath(entry.Path);
+        AssetPath = AssetImporter.ToProjectAssetPath(entry.Path);
         IsVariant = prefab.IsVariant;
         BasePrefabAssetId = prefab.BasePrefabAssetId;
         PrefabContentsRoot = root;
@@ -196,7 +195,7 @@ public static partial class PrefabUtility
         return variantGuid;
     }
 
-    /// <summary>Unity-aligned <see cref="PrefabAssetType"/> classification for a prefab asset, instance GO, or component.</summary>
+    /// <summary><see cref="PrefabAssetType"/> classification for a prefab asset, instance GO, or component.</summary>
     public static PrefabAssetType GetPrefabAssetType(EngineObject? obj)
     {
         if (obj == null) return PrefabAssetType.NotAPrefab;
@@ -221,7 +220,7 @@ public static partial class PrefabUtility
         return GetPrefabAssetType(resolved);
     }
 
-    /// <summary>Unity-aligned <see cref="PrefabInstanceStatus"/> for a scene object or component.</summary>
+    /// <summary><see cref="PrefabInstanceStatus"/> for a scene object or component.</summary>
     public static PrefabInstanceStatus GetPrefabInstanceStatus(EngineObject? obj)
     {
         GameObject? go = obj as GameObject ?? (obj as MonoBehaviour)?.GameObject;

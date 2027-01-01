@@ -34,7 +34,7 @@ public class ImporterForAttribute : Attribute
 /// </summary>
 public abstract class AssetImporter
 {
-    /// <summary>Unity-style project asset path (e.g. <c>"Assets/Textures/Hero.png"</c> or <c>"Packages/..."</c>).</summary>
+    /// <summary>Project-rooted asset path (e.g. <c>"Assets/Textures/Hero.png"</c> or <c>"Packages/..."</c>).</summary>
     public string AssetPath { get; internal set; } = "";
 
     /// <summary>Internal asset path relative to <c>Assets/</c> (or <c>Packages/...</c>).</summary>
@@ -104,13 +104,13 @@ public abstract class AssetImporter
     {
         AssetGuid = guid;
         RelativeAssetPath = ToRelativeAssetPath(relativePath);
-        AssetPath = ToUnityAssetPath(RelativeAssetPath);
+        AssetPath = ToProjectAssetPath(RelativeAssetPath);
         MetaSettings = settings;
         UserData = userData ?? "";
     }
 
-    /// <summary>Converts an XEngine relative path (e.g. <c>"Textures/a.png"</c>) into a Unity-style path (<c>"Assets/Textures/a.png"</c>).</summary>
-    public static string ToUnityAssetPath(string path)
+    /// <summary>Converts an XEngine relative path (e.g. <c>"Textures/a.png"</c>) into a project-rooted path (<c>"Assets/Textures/a.png"</c>).</summary>
+    public static string ToProjectAssetPath(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return "";
         string normalized = path.Replace('\\', '/').TrimStart('/');
@@ -121,7 +121,7 @@ public abstract class AssetImporter
         return "Assets/" + normalized;
     }
 
-    /// <summary>Normalizes a Unity-style (<c>"Assets/Textures/a.png"</c>) or relative (<c>"Textures/a.png"</c>) path to XEngine's internal asset entry path.</summary>
+    /// <summary>Normalizes a project-rooted (<c>"Assets/Textures/a.png"</c>) or relative (<c>"Textures/a.png"</c>) path to XEngine's internal asset entry path.</summary>
     public static string ToRelativeAssetPath(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return "";

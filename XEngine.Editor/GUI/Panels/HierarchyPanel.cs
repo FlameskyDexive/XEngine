@@ -420,7 +420,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                         .FontSize(EditorTheme.FontSizeSmall)
                         .Alignment(TextAlignment.MiddleLeft);
 
-                    // Unity exposes scene-level commands from the scene row itself. Keep this
+                    // Expose scene-level commands from the scene row itself. Keep this
                     // menu attached to the row so right-clicking the header does not fall through
                     // to the empty-space Create menu.
                     BuildSceneContextMenu(paper, scene, sceneMarkState);
@@ -2606,7 +2606,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
         if (registerUndo)
             Undo.RegisterCreatedObject(go, "Create GameObject");
 
-        // Creating an object dirties the owning scene (Unity semantics).
+        // Creating an object dirties the owning scene.
         EditorSceneManager.MarkSceneDirty(scene);
 
         if (beginRename)
@@ -2777,7 +2777,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
         scene.Remove(go);
         go.Dispose();
 
-        // Deleting an object dirties the owning scene (Unity semantics); see CreateGameObject.
+        // Deleting an object dirties the owning scene; see CreateGameObject.
         EditorSceneManager.MarkSceneDirty(scene);
     }
 

@@ -488,7 +488,7 @@ public static class AssetPostprocessorPipeline
                 {
                     slots[s] = new AssetRef<Material>(replacement.AssetID);
                     ctx.AddDependency(replacement.AssetID, "Material");
-                    break; // First non-null assignment wins, matching Unity semantics.
+                    break; // First non-null assignment wins.
                 }
             }
         }

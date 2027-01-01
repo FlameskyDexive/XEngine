@@ -4,8 +4,7 @@
 namespace XEngine.Runtime;
 
 /// <summary>
-/// Coarse memory pressure tier reported by the operating system or runtime memory monitor,
-/// aligned with modern Unity <c>ApplicationMemoryUsage</c> semantics.
+/// Coarse memory pressure tier reported by the operating system or runtime memory monitor.
 /// </summary>
 public enum ApplicationMemoryUsage
 {
