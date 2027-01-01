@@ -35,6 +35,7 @@ public sealed class UnityYamlDocument
 {
     public int ClassId { get; init; }
     public long FileId { get; init; }
+    public bool IsStripped { get; init; }
     public string ClassName { get; init; } = string.Empty;
     public UnityYamlNode Root { get; init; } = new();
 }
@@ -77,6 +78,7 @@ public static class UnityYaml
             string classIdText = classEnd > 7 ? line[7..classEnd] : line[7..].TrimEnd();
             string rest = classEnd > 7 ? line[(classEnd + 1)..].Trim() : string.Empty;
             long fileId = 0;
+            bool isStripped = false;
             string className = string.Empty;
             if (rest.StartsWith('&'))
             {
@@ -84,6 +86,11 @@ public static class UnityYaml
                 string idText = idEnd > 0 ? rest[1..idEnd] : rest[1..];
                 long.TryParse(idText, out fileId);
                 string tail = idEnd > 0 ? rest[(idEnd + 1)..].Trim() : string.Empty;
+                if (tail.StartsWith("stripped", StringComparison.Ordinal))
+                {
+                    isStripped = true;
+                    tail = tail["stripped".Length..].Trim();
+                }
                 int colon = tail.IndexOf(':');
                 className = colon > 0 ? tail[..colon] : tail;
             }
@@ -131,6 +138,7 @@ public static class UnityYaml
             {
                 ClassId = int.TryParse(classIdText, out int cid) ? cid : 0,
                 FileId = fileId,
+                IsStripped = isStripped,
                 ClassName = rootClassName,
                 Root = root,
             });
@@ -272,8 +280,20 @@ public static class UnityYaml
         if (rest.StartsWith('[') && rest.EndsWith(']'))
             return new UnityYamlNode { List = new List<UnityYamlNode>() }; // inline (empty) list
         if (rest.Length >= 2 && rest.StartsWith('"') && rest.EndsWith('"'))
-            return new UnityYamlNode { Scalar = rest[1..^1] };
+            return new UnityYamlNode { Scalar = UnescapeQuoted(rest[1..^1]) };
+        if (rest.Length >= 2 && rest.StartsWith('\'') && rest.EndsWith('\''))
+            return new UnityYamlNode { Scalar = rest[1..^1].Replace("''", "'", StringComparison.Ordinal) };
         return new UnityYamlNode { Scalar = rest };
+    }
+
+    private static string UnescapeQuoted(string raw)
+    {
+        if (!raw.Contains('\\')) return raw;
+        return raw.Replace("\\\"", "\"", StringComparison.Ordinal)
+            .Replace("\\n", "\n", StringComparison.Ordinal)
+            .Replace("\\r", "\r", StringComparison.Ordinal)
+            .Replace("\\t", "\t", StringComparison.Ordinal)
+            .Replace("\\\\", "\\", StringComparison.Ordinal);
     }
 
     private static UnityYamlNode ParseFlowMap(string text)
