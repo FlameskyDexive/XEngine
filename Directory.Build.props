@@ -68,9 +68,10 @@
     -->
     <TieredCompilation>true</TieredCompilation>
     <TieredPGO>true</TieredPGO>
-    <ServerGarbageCollection>true</ServerGarbageCollection>
-    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
-    <RetainVMGarbageCollection>true</RetainVMGarbageCollection>
+    <!-- .NET for iOS rejects ServerGarbageCollection when set to any value (including false). -->
+    <ServerGarbageCollection Condition="!$(RuntimeIdentifier.StartsWith('ios'))">true</ServerGarbageCollection>
+    <ConcurrentGarbageCollection Condition="!$(RuntimeIdentifier.StartsWith('ios'))">true</ConcurrentGarbageCollection>
+    <RetainVMGarbageCollection Condition="!$(RuntimeIdentifier.StartsWith('ios'))">true</RetainVMGarbageCollection>
   </PropertyGroup>
 
   <!--
