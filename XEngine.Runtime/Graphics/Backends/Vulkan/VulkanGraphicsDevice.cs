@@ -227,9 +227,10 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
     public GraphicsBackend Backend => GraphicsBackend.Vulkan;
     public GraphicsDeviceCapabilities Capabilities => _capabilities;
 
-    // Desktop Intel Arc drivers rasterize negative-height viewports with the opposite orientation
-    // to NVIDIA/AMD, whereas Android emulator Vulkan proxies exposing a host Intel GPU (e.g.
-    // BlueStacks) composite like standard Android Vulkan and render upright with negative height.
+    // Windows Intel players use the same negative height as the editor. The fullscreen
+    // copy preserves rows with this convention, including the extra presentation copy
+    // for the swapchain and the single copy followed by Canvas on a capture target.
+    // Android emulators exposing a host Intel GPU also use negative height.
     // Android Mali/Maleoon surfaces are composited flipped, so they render upright with the
     // positive-height convention plus the matching winding and blit _FlipY compensation.
     // HarmonyOS is excluded from the mobile-driver match: its vkCreateSurfaceOHOS compositor does
@@ -262,6 +263,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
 #endif
 #if !XENGINE_ANDROID
         if (runtimePlatform != ApplicationRuntimePlatform.Android &&
+            runtimePlatform != ApplicationRuntimePlatform.Windows &&
             backendName.Contains("Intel", StringComparison.OrdinalIgnoreCase))
         {
             return true;
