@@ -343,18 +343,41 @@ public static class ProjectBuilder
                 RequestBuildRepaint();
             }
 
+            var report = new BuildReport
+            {
+                Summary = new BuildSummary
+                {
+                    Target = BuildReport.ResolveTarget(pipeline.Id),
+                    PipelineId = pipeline.Id,
+                    DisplayName = pipeline.DisplayName,
+                    ProfileName = context?.Profile?.Name ?? settings.ActivePipelineId ?? pipeline.DisplayName,
+                    ProjectPath = projectPath,
+                    OutputPath = outputPath,
+                    BuildStartedAtUtc = DateTimeOffset.UtcNow,
+                    IsDevelopment = context?.Options.Config == BuildConfiguration.Debug || settings.Config == BuildConfiguration.Debug,
+                },
+            };
+
             BuildResult result;
             progress.OnLog += ReportStage;
             progress.CompilerOutput += ReportCompilerOutput;
+            using IDisposable reportScope = BuildPipeline.BeginBuildReportScope(report);
             try
             {
                 ConsolePanel.OnPlayerBuildStarted();
                 string targetLabel = context?.CacheSpec?.DisplayName ?? pipeline.Id;
                 progress.Log($"Starting {pipeline.DisplayName} build ({targetLabel}) to {outputPath}...", 0f);
+
+                using (report.BeginStep("Preprocess Build Callbacks"))
+                    BuildCallbackDispatcher.RunPreprocessBuild(report, cancellation);
+
                 if (context?.CacheSpec != null && XEngine.Editor.Build.PlatformCache.PlatformCacheManager.Current is { } cacheManager)
                 {
-                    progress.Log($"Waiting for platform cache '{context.CacheSpec.DisplayName}'...", 0.02f);
-                    cacheManager.FlushTargetAsync(context.CacheSpec.TargetKey, cancellation).GetAwaiter().GetResult();
+                    using (report.BeginStep("Flush Platform Cache"))
+                    {
+                        progress.Log($"Waiting for platform cache '{context.CacheSpec.DisplayName}'...", 0.02f);
+                        cacheManager.FlushTargetAsync(context.CacheSpec.TargetKey, cancellation).GetAwaiter().GetResult();
+                    }
                 }
 
                 // Keep compilation and post-processing isolated from existing files in
@@ -363,28 +386,41 @@ public static class ProjectBuilder
                 var desktopOutput = context != null && pipeline.GetType() == typeof(DesktopBuildPipeline)
                     ? overwrite ?? DesktopBuildOutput.Resolve(context) : null;
                 using var staging = desktopOutput?.BeginStaging(context!, overwrite: overwrite != null);
-                if (staging != null)
-                    result = ((DesktopBuildPipeline)pipeline).BuildStagedAsync(context!, staging, progress, cancellation)
-                        .GetAwaiter().GetResult();
-                else
-                    result = context != null
-                        ? pipeline.BuildAsync(context, progress, cancellation).GetAwaiter().GetResult()
-                        : pipeline.BuildAsync(projectPath, settings, outputPath, progress, cancellation).GetAwaiter().GetResult();
+                using (report.BeginStep($"{pipeline.DisplayName} Pipeline"))
+                {
+                    if (staging != null)
+                        result = ((DesktopBuildPipeline)pipeline).BuildStagedAsync(context!, staging, progress, cancellation)
+                            .GetAwaiter().GetResult();
+                    else
+                        result = context != null
+                            ? pipeline.BuildAsync(context, progress, cancellation).GetAwaiter().GetResult()
+                            : pipeline.BuildAsync(projectPath, settings, outputPath, progress, cancellation).GetAwaiter().GetResult();
+                }
                 cancellation.ThrowIfCancellationRequested();
                 if (result.Success)
                 {
-                    var postErrors = BuildPostProcessor.RunAll(new BuildPostContext
+                    report.Summary.OutputPath = result.OutputPath;
+                    report.Summary.AssetCount = result.AssetCount;
+                    using (report.BeginStep("Legacy BuildPostProcessor Hooks"))
                     {
-                        ProjectPath = projectPath,
-                        OutputDirectory = result.OutputPath,
-                        Platform = pipeline.Id,
-                        CancellationToken = cancellation,
-                    });
-                    if (postErrors.Count > 0)
-                    {
-                        result.Success = false;
-                        result.Errors = string.Join(Environment.NewLine, postErrors);
+                        var postErrors = BuildPostProcessor.RunAll(new BuildPostContext
+                        {
+                            ProjectPath = projectPath,
+                            OutputDirectory = result.OutputPath,
+                            Platform = pipeline.Id,
+                            CancellationToken = cancellation,
+                        });
+                        if (postErrors.Count > 0)
+                        {
+                            result.Success = false;
+                            result.Errors = string.Join(Environment.NewLine, postErrors);
+                        }
                     }
+                }
+                if (result.Success)
+                {
+                    using (report.BeginStep("Postprocess Build Callbacks"))
+                        BuildCallbackDispatcher.RunPostprocessBuild(report, cancellation);
                 }
                 progress.StopAcceptingCancellation();
                 cancellation.ThrowIfCancellationRequested();
@@ -392,13 +428,22 @@ public static class ProjectBuilder
                 {
                     if (result.Success) staging.Publish();
                     result.OutputPath = desktopOutput!.Folder;
+                    report.Summary.OutputPath = result.OutputPath;
                 }
                 if (andRun && result.Success)
                     result = LaunchBuildResult(context, projectPath, pipeline, result, settings, progress);
             }
+            catch (BuildFailedException bfex)
+            {
+                progress.StopAcceptingCancellation();
+                report.AddMessage(BuildMessageSeverity.Error, bfex.Message);
+                result = new BuildResult { Errors = bfex.Message };
+            }
             catch (Exception ex)
             {
                 progress.StopAcceptingCancellation();
+                if (!cancellation.IsCancellationRequested)
+                    report.AddMessage(BuildMessageSeverity.Error, ex.Message);
                 result = cancellation.IsCancellationRequested
                     ? new BuildResult { Canceled = true }
                     : new BuildResult { Errors = ex.ToString() };
@@ -411,6 +456,22 @@ public static class ProjectBuilder
 
             // Include cache preparation, post-processors and Build & Run in the same clock.
             result.Duration = Stopwatch.GetElapsedTime(start);
+            report.Summary.BuildEndedAtUtc = DateTimeOffset.UtcNow;
+            report.Summary.TotalTimeSeconds = result.Duration.TotalSeconds;
+            report.Summary.Result = result.Canceled ? BuildOutcome.Cancelled
+                : result.Success ? BuildOutcome.Succeeded : BuildOutcome.Failed;
+            report.Summary.AssetCount = result.AssetCount;
+            if (!string.IsNullOrWhiteSpace(result.OutputPath))
+                report.Summary.OutputPath = result.OutputPath;
+            if (result.Success)
+                report.ScanOutputDirectory();
+            result.Report = report;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(projectPath) && Directory.Exists(projectPath))
+                    report.SaveToProjectLibrary(projectPath);
+            }
+            catch { }
             if (!result.Success && !result.Canceled && string.IsNullOrWhiteSpace(result.Errors))
             {
                 string errors = progress.ToString(LogSeverity.Error).Trim();

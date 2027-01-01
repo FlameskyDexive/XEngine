@@ -15,4 +15,6 @@ public class BuildResult
     public string Errors { get; set; } = "";
     public TimeSpan Duration { get; set; }
     public int AssetCount { get; set; }
+    /// <summary>Unified structured build report captured during this build.</summary>
+    public BuildReport? Report { get; set; }
 }

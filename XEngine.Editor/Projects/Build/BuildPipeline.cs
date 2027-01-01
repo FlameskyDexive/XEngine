@@ -24,6 +24,23 @@ namespace XEngine.Editor.Build;
 /// </summary>
 public abstract class BuildPipeline
 {
+    private static readonly AsyncLocal<BuildReport?> s_activeBuildReport = new();
+
+    /// <summary>Active <see cref="BuildReport"/> for the in-progress build on the current async context, if any.</summary>
+    public static BuildReport? ActiveBuildReport => s_activeBuildReport.Value;
+
+    internal static IDisposable BeginBuildReportScope(BuildReport report)
+    {
+        BuildReport? prev = s_activeBuildReport.Value;
+        s_activeBuildReport.Value = report;
+        return new BuildReportScope(prev);
+    }
+
+    private sealed class BuildReportScope(BuildReport? previous) : IDisposable
+    {
+        public void Dispose() => s_activeBuildReport.Value = previous;
+    }
+
     // AssetBundle preflight and the later payload writer must observe the exact same collector
     // closure. Keep the assignment on this pipeline instance so an importer completing between
     // phases cannot change the bundle membership or the payload validation set.
@@ -238,6 +255,10 @@ public abstract class BuildPipeline
         Directory.CreateDirectory(outputAssetsDir);
         int count = 0;
 
+        Dictionary<Guid, byte[]>? mergedOverrides = PrepareBuildSceneOverrides(assets, payloadOverrides, progress?.CancellationToken ?? default);
+        var db = EditorAssetBackend.Instance;
+        BuildReport? activeReport = ActiveBuildReport;
+
         var maps = BuildWorldPages.CollectTextureMaps(assets);
         var artifacts = WorldPageArtifacts.Store(project);
         bool compressMeshes = compressMeshesOverride ?? BuildMeshVertexCompression.Enabled;
@@ -248,7 +269,7 @@ public abstract class BuildPipeline
             if (File.Exists(cachePath))
             {
                 string destPath = Path.Combine(outputAssetsDir, $"{guid}.asset");
-                byte[] payload = payloadOverrides != null && payloadOverrides.TryGetValue(guid, out var overridden)
+                byte[] payload = mergedOverrides != null && mergedOverrides.TryGetValue(guid, out var overridden)
                     ? overridden : File.ReadAllBytes(cachePath);
                 if (compressMeshes)
                     payload = BuildMeshVertexCompression.Transform(payload);
@@ -257,6 +278,18 @@ public abstract class BuildPipeline
                         handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline), maps.Contains(guid), guid, artifacts, pageWritten);
                 payload = BuildTexturePayloadCompressor.Transform(payload);
                 File.WriteAllBytes(destPath, payload);
+                if (activeReport != null)
+                {
+                    string src = db?.GuidToPath(guid) ?? guid.ToString("D");
+                    activeReport.PackedAssets.Add(new PackedAssetInfo
+                    {
+                        AssetGuid = guid,
+                        SourceAssetPath = src,
+                        AssetType = Path.GetExtension(src).TrimStart('.'),
+                        PackedSizeBytes = payload.LongLength,
+                        Container = "Loose",
+                    });
+                }
                 count++;
             }
 
@@ -291,6 +324,9 @@ public abstract class BuildPipeline
         int count = 0;
 
         ZipArchive? currentPak = null;
+        Dictionary<Guid, byte[]>? mergedOverrides = PrepareBuildSceneOverrides(assets, payloadOverrides, progress?.CancellationToken ?? default);
+        var db = EditorAssetBackend.Instance;
+        BuildReport? activeReport = ActiveBuildReport;
         var maps = BuildWorldPages.CollectTextureMaps(assets);
         var artifacts = WorldPageArtifacts.Store(project);
         bool compressMeshes = compressMeshesOverride ?? BuildMeshVertexCompression.Enabled;
@@ -303,7 +339,7 @@ public abstract class BuildPipeline
                 string cachePath = Path.Combine(project.CachePath, $"{guid}.asset");
                 if (!File.Exists(cachePath)) continue;
 
-                byte[]? replacement = payloadOverrides != null && payloadOverrides.TryGetValue(guid, out byte[]? overridePayload)
+                byte[]? replacement = mergedOverrides != null && mergedOverrides.TryGetValue(guid, out byte[]? overridePayload)
                     ? overridePayload
                     : null;
                 byte[] rawPayload = replacement ?? File.ReadAllBytes(cachePath);
@@ -337,6 +373,18 @@ public abstract class BuildPipeline
                     using Stream destination = entry.Open();
                     destination.Write(replacement, 0, replacement.Length);
                 }
+                if (activeReport != null)
+                {
+                    string src = db?.GuidToPath(guid) ?? guid.ToString("D");
+                    activeReport.PackedAssets.Add(new PackedAssetInfo
+                    {
+                        AssetGuid = guid,
+                        SourceAssetPath = src,
+                        AssetType = Path.GetExtension(src).TrimStart('.'),
+                        PackedSizeBytes = payloadLength,
+                        Container = $"data_{Math.Max(0, pakIndex - 1)}.xenginepak",
+                    });
+                }
                 currentSize += payloadLength;
                 count++;
 
@@ -350,6 +398,22 @@ public abstract class BuildPipeline
         }
 
         return count;
+    }
+
+    private static Dictionary<Guid, byte[]>? PrepareBuildSceneOverrides(
+        HashSet<Guid> assets,
+        IReadOnlyDictionary<Guid, byte[]>? existingOverrides,
+        CancellationToken cancellation)
+    {
+        BuildReport? report = ActiveBuildReport;
+        if (report == null)
+            return existingOverrides != null ? new Dictionary<Guid, byte[]>(existingOverrides) : null;
+
+        var merged = existingOverrides != null
+            ? new Dictionary<Guid, byte[]>(existingOverrides)
+            : new Dictionary<Guid, byte[]>();
+        BuildSceneProcessor.ProcessScenesForBuild(assets, report, merged, cancellation);
+        return merged.Count > 0 ? merged : null;
     }
 
     /// <summary>

@@ -874,7 +874,7 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
     /// contact update endpoints (content hot-update); without the permission the OS
     /// denies socket creation and every HttpClient call fails with EPERM.
     /// </summary>
-    private static async Task EnsureStageInternetPermissionAsync(string stageProjectDirectory, CancellationToken cancellationToken)
+    internal static async Task EnsureStageInternetPermissionAsync(string stageProjectDirectory, CancellationToken cancellationToken)
     {
         string modulePath = Path.Combine(stageProjectDirectory, "entry", "src", "main", "module.json5");
         if (!File.Exists(modulePath))
@@ -882,6 +882,27 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
         string json = await File.ReadAllTextAsync(modulePath, cancellationToken).ConfigureAwait(false);
         if (json.Contains("ohos.permission.INTERNET", StringComparison.Ordinal))
             return;
+
+        // If a plugin or contributor already added a "requestPermissions" array, append into it
+        // rather than emitting a duplicate JSON5 key.
+        int existingKey = json.IndexOf("\"requestPermissions\"", StringComparison.Ordinal);
+        if (existingKey >= 0)
+        {
+            int openBracket = json.IndexOf('[', existingKey);
+            if (openBracket >= 0)
+            {
+                int nextNonWs = openBracket + 1;
+                while (nextNonWs < json.Length && char.IsWhiteSpace(json[nextNonWs])) nextNonWs++;
+                bool isEmpty = nextNonWs < json.Length && json[nextNonWs] == ']';
+                string entry = isEmpty
+                    ? " { \"name\": \"ohos.permission.INTERNET\" } "
+                    : " { \"name\": \"ohos.permission.INTERNET\" },";
+                json = json.Insert(openBracket + 1, entry);
+                await File.WriteAllTextAsync(modulePath, json, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+        }
+
         const string permission = "\"requestPermissions\": [ { \"name\": \"ohos.permission.INTERNET\" } ],";
         int insertion = json.IndexOf("\"abilities\"", StringComparison.Ordinal);
         if (insertion < 0)

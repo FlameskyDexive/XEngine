@@ -5,7 +5,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.Loader;
 using System.Text;
+using XEngine.Runtime;
 
 namespace XEngine.Editor.Projects.Build;
 
@@ -58,6 +60,21 @@ public static class HarmonyOSStageProjectContribution
             if (_registered.Any(c => c.GetType() == contributor.GetType())) return;
             _registered.Add(contributor);
             _discovered = null; // force re-snapshot
+        }
+    }
+
+    [OnAssemblyUnload]
+    internal static void ClearCollectibleForReload()
+    {
+        lock (_lock)
+        {
+            _discovered = null;
+            for (int i = _registered.Count - 1; i >= 0; i--)
+            {
+                AssemblyLoadContext? alc = AssemblyLoadContext.GetLoadContext(_registered[i].GetType().Assembly);
+                if (alc != null && alc.IsCollectible)
+                    _registered.RemoveAt(i);
+            }
         }
     }
 

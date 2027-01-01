@@ -256,6 +256,8 @@ public class AndroidBuildPipeline : BuildPipeline
                     stagingDirectory,
                     projectOptions,
                     cancellation).ConfigureAwait(false);
+                if (ActiveBuildReport is { } aotReport)
+                    BuildCallbackDispatcher.RunPostGenerateAndroidProject(nativeAotLayout.RootDirectory, aotReport, cancellation);
 
                 AndroidPackageBuildResult? nativeAotPackage = null;
                 if (packagePath != null)
@@ -297,6 +299,8 @@ public class AndroidBuildPipeline : BuildPipeline
                 stagingDirectory,
                 projectOptions,
                 cancellation).ConfigureAwait(false);
+            if (ActiveBuildReport is { } androidReport)
+                BuildCallbackDispatcher.RunPostGenerateAndroidProject(layout.RootDirectory, androidReport, cancellation);
 
             AndroidPackageBuildResult? package = null;
             if (packagePath != null)

@@ -45,6 +45,7 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
         _bodyPaintRegion?.Dispose();
         _bodyPaintRegion = null;
         _paintRegionPaper = null;
+        _buildPlatforms = null;
     }
 
     public override void OnClosed()
@@ -74,7 +75,6 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
 
     public static BuildSettingsPanel Instance { get; set; }
 
-    // Unity 7000 BuildProfileWindow.ShowBuildProfileWindow sets minSize to 725x400.
     public override XEngine.Vector.Float2 MinimumSize => new(725f, 400f);
 
     public class BuildStatusReport

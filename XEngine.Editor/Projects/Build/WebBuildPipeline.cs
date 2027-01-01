@@ -164,6 +164,8 @@ public class WebBuildPipeline : BuildPipeline
                     CreateOptions(profile, options.PackagingMode, defaultSceneGuid, userAssemblies, typeRoots, projectPath, resolvedFeatures),
                     cancellation)
                 .ConfigureAwait(false);
+            if (ActiveBuildReport is { } webReport)
+                BuildCallbackDispatcher.RunPostGenerateWebProject(layout.RootDirectory, webReport, cancellation);
 
             progress?.Log("[Web] Player sources written to " + layout.RootDirectory, 0.45f);
 

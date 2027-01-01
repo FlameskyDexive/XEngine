@@ -192,6 +192,8 @@ public class IosBuildPipeline : BuildPipeline
                     CreateOptions(profile, signing, typeRoots, assemblies, defaultSceneGuid, buildOptions.PackagingMode),
                     cancellation)
                 .ConfigureAwait(false);
+            if (ActiveBuildReport is { } iosReport)
+                BuildCallbackDispatcher.RunPostGenerateIosProject(layout.RootDirectory, iosReport, cancellation);
             if (runtimePayloadDirectory != null)
                 TryDeleteDirectory(runtimePayloadDirectory);
 

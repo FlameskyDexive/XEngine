@@ -105,8 +105,18 @@ internal static class AndroidShaderVariantCollector
         foreach (Guid asset in collectedAssets)
             assets.Add(asset);
 
-        IEnumerable<IVulkanShaderVariantContributor>? vulkanContributors =
-            contributors?.Select(ToVulkan);
+        IEnumerable<IVulkanShaderVariantContributor> vulkanContributors;
+        if (contributors != null)
+        {
+            vulkanContributors = contributors.Select(ToVulkan);
+        }
+        else
+        {
+            var combined = new List<IVulkanShaderVariantContributor>(VulkanShaderVariantCollector.DiscoverContributors());
+            foreach (IAndroidShaderVariantContributor c in DiscoverContributors())
+                combined.Add(ToVulkan(c));
+            vulkanContributors = combined;
+        }
         IEnumerable<ShaderVariantTraceReplay>? traceReplay =
             approvedTrace?.Entries.Select(ToTraceReplay);
 
