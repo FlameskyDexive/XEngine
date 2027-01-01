@@ -447,6 +447,7 @@ internal static class CliRunner
             HostCommand.PackageInstall => await PackageRegistryCli.InstallAsync(args, services).ConfigureAwait(false),
             HostCommand.PackageUpdate => await PackageRegistryCli.UpdateAsync(args, services).ConfigureAwait(false),
             HostCommand.PackagePublish => await PackageRegistryCli.PublishAsync(args, services).ConfigureAwait(false),
+            HostCommand.ConfigExport => ConfigExport.ConfigExportCli.Run(args),
             HostCommand.OperationGet => throw new NotImplementedException(
                 "operation-get lands with the A2 operation/journal store."),
             // OperationCancel removed (P1-1): the Host runs ops inline, so there is nothing to cancel.

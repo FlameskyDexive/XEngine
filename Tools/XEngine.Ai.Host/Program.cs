@@ -55,6 +55,11 @@ internal static class Program
                 JsonOutput.Write(standaloneResult!);
                 return ProtocolConstants.ExitCodes.Success;
             }
+            if (ConfigExport.ConfigExportCli.TryRunStandalone(command.Value, args, out object? configResult))
+            {
+                JsonOutput.Write(configResult!);
+                return ProtocolConstants.ExitCodes.Success;
+            }
             if (command == HostCommand.EditorCli)
             {
                 deadline.CancelAfter(TimeSpan.FromSeconds(settings.Timeout));
