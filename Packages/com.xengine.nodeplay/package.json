@@ -1,6 +1,6 @@
 {
   "name": "com.xengine.nodeplay",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "NodePlay",
   "description": "Visual behaviour graphs for XEngine: reactive behaviour trees, hierarchical state machines, and multi-actor dialogue trees on one shared node-graph core. Official optional package: listed in Package Manager, not mounted until installed.",
   "installByDefault": false,

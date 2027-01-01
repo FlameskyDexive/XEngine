@@ -28,13 +28,38 @@ public class BTSelector : BTComposite
             return NPStatus.Failure;
 
         EnsureOrder(count);
-        if (Dynamic)
+        if (Dynamic && _currentIndex > 0 && !Random)
         {
-            if (_currentIndex != 0)
+            // True reactive preemption: re-scan higher-priority siblings 0.._currentIndex-1.
+            // Keep the currently running branch alive unless an earlier sibling actually preempts.
+            for (int hi = 0; hi < _currentIndex; hi++)
             {
-                graph.ResetBranch(this);
-                _currentIndex = 0;
+                NPNode? earlier = EnabledChildAt(_order[hi]);
+                if (earlier == null)
+                    continue;
+                NPStatus pre = graph.ExecuteNode(earlier, runner);
+                if (pre == NPStatus.Running)
+                {
+                    NPNode? old = EnabledChildAt(_order[_currentIndex]);
+                    if (old != null)
+                        graph.ResetBranch(old);
+                    _currentIndex = hi;
+                    return NPStatus.Running;
+                }
+                if (pre is NPStatus.Success or NPStatus.Optional)
+                {
+                    NPNode? old = EnabledChildAt(_order[_currentIndex]);
+                    if (old != null)
+                        graph.ResetBranch(old);
+                    _currentIndex = 0;
+                    return pre;
+                }
             }
+        }
+        else if (Dynamic && _currentIndex != 0 && Random)
+        {
+            graph.ResetBranch(this);
+            _currentIndex = 0;
         }
 
         while (_currentIndex < _order.Length)
@@ -112,7 +137,35 @@ public class BTSequencer : BTComposite
             return NPStatus.Success;
 
         EnsureOrder(count);
-        if (Dynamic && _currentIndex != 0)
+        if (Dynamic && _currentIndex > 0 && !Random)
+        {
+            // True reactive sequence: re-check earlier children 0.._currentIndex-1.
+            // Only abort the running tail when an earlier child actually fails or goes Running.
+            for (int hi = 0; hi < _currentIndex; hi++)
+            {
+                NPNode? earlier = EnabledChildAt(_order[hi]);
+                if (earlier == null)
+                    continue;
+                NPStatus pre = graph.ExecuteNode(earlier, runner);
+                if (pre == NPStatus.Failure)
+                {
+                    NPNode? old = EnabledChildAt(_order[_currentIndex]);
+                    if (old != null)
+                        graph.ResetBranch(old);
+                    _currentIndex = 0;
+                    return NPStatus.Failure;
+                }
+                if (pre == NPStatus.Running)
+                {
+                    NPNode? old = EnabledChildAt(_order[_currentIndex]);
+                    if (old != null)
+                        graph.ResetBranch(old);
+                    _currentIndex = hi;
+                    return NPStatus.Running;
+                }
+            }
+        }
+        else if (Dynamic && _currentIndex != 0 && Random)
         {
             graph.ResetBranch(this);
             _currentIndex = 0;
@@ -153,6 +206,16 @@ public class BTSequencer : BTComposite
             _order = new int[count];
         for (int i = 0; i < count; i++)
             _order[i] = i;
+
+        if (!Random)
+            return;
+
+        Random rng = new((int)(XEngine.Runtime.Time.FrameCount & 0x7fffffff));
+        for (int i = count - 1; i > 0; i--)
+        {
+            int j = rng.Next(i + 1);
+            (_order[i], _order[j]) = (_order[j], _order[i]);
+        }
     }
 }
 

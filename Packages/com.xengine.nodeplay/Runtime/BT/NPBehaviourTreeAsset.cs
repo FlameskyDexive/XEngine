@@ -61,6 +61,8 @@ public partial class NPBehaviourTreeAsset : NPGraphAsset
 
     public bool Repeat = true;
     public float UpdateInterval;
+    /// <summary>Initial tick phase offset (seconds) when <see cref="UpdateInterval"/> &gt; 0 to stagger large AI crowds across frames.</summary>
+    public float UpdateIntervalOffset;
 
     public NPBehaviourTreeAsset() => Module = "bt";
 
@@ -68,9 +70,14 @@ public partial class NPBehaviourTreeAsset : NPGraphAsset
     {
         base.OnStarted(runner);
         ResetTree();
-        _sinceLastTick = float.MaxValue; // tick immediately on the first frame
+        _sinceLastTick = UpdateInterval > 0f && UpdateIntervalOffset > 0f
+            ? -Math.Min(UpdateIntervalOffset, UpdateInterval * 2f)
+            : float.MaxValue; // tick immediately on the first frame when unstaggered
         _lastDelta = 0f;
     }
+
+    /// <summary>Resets all running/settled node states and guards so the tree restarts from the root on its next tick.</summary>
+    public void ForceRestart() => ResetTree();
 
     /// <summary>Delta of the tick currently being evaluated (0 outside a tick).</summary>
     internal float ElapsedDelta() => _lastDelta;

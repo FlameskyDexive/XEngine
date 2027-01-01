@@ -44,6 +44,8 @@ public class NPRunner : MonoBehaviour
     public NPUpdateMode UpdateMode = NPUpdateMode.NormalUpdate;
     public NPRunAction OnEnableAction = NPRunAction.Start;
     public NPRunAction OnDisableAction = NPRunAction.Pause;
+    /// <summary>When true (default), clones <see cref="Graph"/> per runner so multiple agents sharing one asset stay isolated and never dispose the source asset.</summary>
+    public bool CloneSharedAsset = true;
 
     /// <summary>Prefab-overridable variable presets pushed into the graph scope after start.</summary>
     public List<NPParameterOverride> ParameterOverrides = new();
@@ -57,6 +59,7 @@ public class NPRunner : MonoBehaviour
 
     private NPGraphAsset? _overrideGraph;
     private NPGraphAsset? _running;
+    private bool _ownsRunningInstance;
     private readonly List<PendingEvent> _pendingEvents = new();
     private bool _paused;
 
@@ -209,8 +212,9 @@ public class NPRunner : MonoBehaviour
         stopping.OnStopped(this, success: true);
         stopping.ReleaseNestedInstances(this);
         stopping.OwnerRunner = null!;
-        if (!ReferenceEquals(stopping, _overrideGraph))
+        if (_ownsRunningInstance)
             stopping.Dispose();
+        _ownsRunningInstance = false;
     }
 
     /// <summary>Queue a named event consumed before the next step (also observable via NPEvents).</summary>
@@ -236,13 +240,29 @@ public class NPRunner : MonoBehaviour
         {
             NPGraphAsset clone = _overrideGraph.CloneAsInstance();
             clone.BuildTopology();
+            _ownsRunningInstance = true;
             return clone;
         }
 
         NPGraphAsset? referenced = Graph.Res;
         if (referenced == null)
+        {
             Graph.EnsureLoaded();
-        return Graph.Res;
+            referenced = Graph.Res;
+        }
+        if (referenced == null)
+            return null;
+
+        if (CloneSharedAsset)
+        {
+            NPGraphAsset clone = referenced.CloneAsInstance();
+            clone.BuildTopology();
+            _ownsRunningInstance = true;
+            return clone;
+        }
+
+        _ownsRunningInstance = false;
+        return referenced;
     }
 
     private void Wire(NPGraphAsset graph)

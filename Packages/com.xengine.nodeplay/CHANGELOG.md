@@ -2,6 +2,21 @@
 
 All notable changes to the NodePlay package are documented here.
 
+## 0.2.0 - 2026-12-29
+
+- Fixed reactive `BTSelector.Dynamic` and `BTSequencer.Dynamic` semantics: higher-priority
+  siblings are now re-scanned without aborting the currently running branch unless preemption
+  (Selector: earlier branch `Running`/`Success`; Sequencer: earlier branch `Failure`/`Running`)
+  actually occurs.
+- Implemented `BTSequencer.Random` deterministic Fisher-Yates child ordering matching `BTSelector`.
+- Fixed `NPRunner` shared `Graph` asset handling: `CloneSharedAsset` (default `true`) clones
+  referenced `.nodeplay` assets per owner so multiple agents stay isolated and stopping one agent
+  never disposes the shared asset reference.
+- Added `NPBehaviourTreeAsset.UpdateIntervalOffset` for staggered crowd AI ticking and
+  `ForceRestart()` helper.
+- Added `BTCooldown` decorator (outcome-selective skill cooldown gate) and `BTRepeatUntilFail`
+  decorator.
+
 ## 0.1.0 - 2026-08-27
 
 - Optional-package skeleton (installByDefault: false, Runtime/Editor asmdefs, docs).

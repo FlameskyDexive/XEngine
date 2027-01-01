@@ -7,5 +7,5 @@ namespace XEngine.NodePlay;
 public static class NPVersion
 {
     public const string Package = "com.xengine.nodeplay";
-    public const string Version = "0.1.0";
+    public const string Version = "0.2.0";
 }
