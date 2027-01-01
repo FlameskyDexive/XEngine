@@ -256,6 +256,8 @@ public sealed class HarmonyOSPlatformHost : IDisposable
         _framePacer.Reset();
         _audio.Resume();
         NotifyFocus(true);
+        Application.NotifyPauseChanged(false);
+        Application.NotifyFocusChanged(true);
     }
 
     public void Pause()
@@ -270,6 +272,16 @@ public sealed class HarmonyOSPlatformHost : IDisposable
         _input.FocusLost();
         PlayerPrefs.SaveSilently();
         NotifyFocus(false);
+        Application.NotifyFocusChanged(false);
+        Application.NotifyPauseChanged(true);
+    }
+
+    public void LowMemory()
+    {
+        VerifyThread();
+        if (_disposed)
+            return;
+        Application.NotifyLowMemory();
     }
 
     [HotPath]
@@ -337,6 +349,7 @@ public sealed class HarmonyOSPlatformHost : IDisposable
         if (!focused)
             _input.FocusLost();
         NotifyFocus(focused);
+        Application.NotifyFocusChanged(focused);
     }
 
     [HotPath]

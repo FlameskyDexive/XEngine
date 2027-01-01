@@ -213,6 +213,8 @@ public sealed class AndroidPlatformHost : IDisposable
         _framePacer.Reset();
         _audio.Resume();
         Window.NotifyFocus(true);
+        Application.NotifyPauseChanged(false);
+        Application.NotifyFocusChanged(true);
     }
 
     public void Pause()
@@ -229,6 +231,16 @@ public sealed class AndroidPlatformHost : IDisposable
         if (Graphics.BackendDevice is VulkanGraphicsDevice vulkan)
             vulkan.PersistPipelineCacheIfDirty(backgroundWrite: false);
         Window.NotifyFocus(false);
+        Application.NotifyFocusChanged(false);
+        Application.NotifyPauseChanged(true);
+    }
+
+    public void LowMemory()
+    {
+        VerifyThread();
+        if (_disposed)
+            return;
+        Application.NotifyLowMemory();
     }
 
     public bool InitializeAudio(int sampleRate, int framesPerBuffer)
@@ -330,6 +342,7 @@ public sealed class AndroidPlatformHost : IDisposable
         if (!focused)
             _input.FocusLost();
         Window.NotifyFocus(focused);
+        Application.NotifyFocusChanged(focused);
     }
 
     public void TouchBegan(int pointerId, float x, float y, float pressure)

@@ -300,6 +300,8 @@ public sealed class IosPlatformHost : IDisposable
         _lastFrameTimeNanos = 0;
         _audio.Resume();
         NotifyFocus(true);
+        Application.NotifyPauseChanged(false);
+        Application.NotifyFocusChanged(true);
     }
 
     public void Suspend()
@@ -313,6 +315,16 @@ public sealed class IosPlatformHost : IDisposable
         _input.FocusLost();
         PlayerPrefs.SaveSilently();
         NotifyFocus(false);
+        Application.NotifyFocusChanged(false);
+        Application.NotifyPauseChanged(true);
+    }
+
+    public void LowMemory()
+    {
+        VerifyThread();
+        if (_disposed)
+            return;
+        Application.NotifyLowMemory();
     }
 
     /// <summary>

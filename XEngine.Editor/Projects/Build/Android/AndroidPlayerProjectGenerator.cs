@@ -908,6 +908,12 @@ internal static partial class AndroidPlayerProjectGenerator
                     base.OnPause();
                 }
 
+                public override void OnLowMemory()
+                {
+                    base.OnLowMemory();
+                    _host?.LowMemory();
+                }
+
                 protected override void OnDestroy()
                 {
                     StopFrames();

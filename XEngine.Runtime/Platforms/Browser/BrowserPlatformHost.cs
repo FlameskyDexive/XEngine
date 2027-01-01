@@ -332,6 +332,8 @@ public sealed class BrowserPlatformHost : IDisposable
         _resumed = true;
         BrowserAudioRuntime.Handler.Resume();
         Window.NotifyFocus(true);
+        Application.NotifyPauseChanged(false);
+        Application.NotifyFocusChanged(true);
     }
 
     public void Suspend()
@@ -344,6 +346,16 @@ public sealed class BrowserPlatformHost : IDisposable
         BrowserAudioRuntime.Handler.Suspend();
         PlayerPrefs.SaveSilently();
         Window.NotifyFocus(false);
+        Application.NotifyFocusChanged(false);
+        Application.NotifyPauseChanged(true);
+    }
+
+    public void LowMemory()
+    {
+        VerifyThread();
+        if (_disposed)
+            return;
+        Application.NotifyLowMemory();
     }
 
     /// <summary>
