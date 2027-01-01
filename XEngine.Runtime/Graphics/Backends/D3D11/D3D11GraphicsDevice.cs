@@ -532,6 +532,95 @@ public sealed unsafe class D3D11GraphicsDevice : IGraphicsDevice, IPresentationS
     public long DroppedGpuCommandTimings => _gpuCommandTimings.Dropped;
     public bool TryDequeueGpuCommandTiming(out GpuCommandTiming timing) => _gpuCommandTimings.TryRead(out timing);
 
+    public bool TryCaptureMemorySnapshot(out RhiMemorySnapshot snapshot)
+    {
+        snapshot = default;
+        if (!_initialized || _shutdown)
+            return false;
+
+        lock (_gate)
+        {
+            if (!_initialized || _shutdown)
+                return false;
+
+            var entries = new List<RhiResourceEntry>(_textures.Count + _buffers.Count);
+            long texBytes = 0, bufBytes = 0;
+            int texCount = 0, bufCount = 0;
+
+            foreach (var kv in _textures)
+            {
+                D3D11TextureResource tex = kv.Value;
+                long bytes = RhiMemoryHelper.EstimateImageBytes(
+                    tex.EngineFormat, tex.Type, tex.Width, tex.Height, tex.Depth, tex.MipLevels, tex.SampleCount);
+                texBytes += bytes;
+                texCount++;
+                entries.Add(new RhiResourceEntry(
+                    kv.Key,
+                    $"Texture #{kv.Key} ({tex.Type})",
+                    RhiResourceCategory.Texture,
+                    bytes,
+                    (int)tex.Width, (int)tex.Height, (int)tex.Depth, (int)tex.MipLevels, (int)tex.SampleCount,
+                    tex.EngineFormat.ToString()));
+            }
+
+            foreach (var kv in _buffers)
+            {
+                D3D11BufferResource buf = kv.Value;
+                long bytes = buf.Size;
+                bufBytes += bytes;
+                bufCount++;
+                entries.Add(new RhiResourceEntry(
+                    kv.Key,
+                    $"Buffer #{kv.Key} ({buf.Type})",
+                    RhiResourceCategory.Buffer,
+                    bytes,
+                    0, 0, 0, 0, 1,
+                    buf.Dynamic ? $"{buf.Type} (Dynamic)" : buf.Type.ToString()));
+            }
+
+            long budgetBytes = 0;
+            long usageBytes = 0;
+            string adapterName = _capabilities.BackendName;
+            if (_adapter != null)
+            {
+                try
+                {
+                    adapterName = _adapter.Description1.Description;
+                    using IDXGIAdapter3? adapter3 = _adapter.QueryInterfaceOrNull<IDXGIAdapter3>();
+                    if (adapter3 != null)
+                    {
+                        QueryVideoMemoryInfo info = adapter3.QueryVideoMemoryInfo(0, MemorySegmentGroup.Local);
+                        budgetBytes = (long)info.Budget;
+                        usageBytes = (long)info.CurrentUsage;
+                    }
+                    else
+                    {
+                        budgetBytes = (long)_adapter.Description1.DedicatedVideoMemory;
+                    }
+                }
+                catch { }
+            }
+
+            snapshot = new RhiMemorySnapshot(
+                GraphicsBackend.Direct3D11,
+                adapterName,
+                texBytes + bufBytes,
+                budgetBytes,
+                usageBytes,
+                texBytes,
+                0,
+                bufBytes,
+                0,
+                texCount,
+                0,
+                bufCount,
+                _shaders.Count,
+                0,
+                entries.ToArray());
+            return true;
+        }
+    }
+
     private int BeginGpuCommandTimingLocked(CommandBuffer buffer)
     {
         if (!buffer.CaptureGpuTiming || !_timestampActive || _device == null || _context == null)

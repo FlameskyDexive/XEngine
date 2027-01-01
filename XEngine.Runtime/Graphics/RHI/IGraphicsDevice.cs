@@ -95,4 +95,14 @@ public interface IGraphicsDevice : IDisposable
         passed = false;
         return false;
     }
+
+    /// <summary>
+    /// Captures a point-in-time snapshot of live GPU allocations and adapter VRAM budget/usage.
+    /// Returns false on headless or null backends that do not track GPU memory.
+    /// </summary>
+    bool TryCaptureMemorySnapshot(out RhiMemorySnapshot snapshot)
+    {
+        snapshot = default;
+        return false;
+    }
 }

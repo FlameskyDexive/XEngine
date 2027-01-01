@@ -24,7 +24,10 @@ public static class AssetMemory
                 RenderTexture rt => TargetBytes(rt),
                 Mesh mesh => EstimateMesh(mesh),
                 AudioClip clip => (long)clip.DataSize,
-                _ => 0
+                Material => Math.Max(asset.CachedPayloadBytes, 1024L),
+                Shader => Math.Max(asset.CachedPayloadBytes, 4096L),
+                AnimationClip => Math.Max(asset.CachedPayloadBytes, 2048L),
+                _ => Math.Max(0L, asset.CachedPayloadBytes)
             };
         }
         catch (Exception e) when (e is ObjectDisposedException or OverflowException or ArgumentException

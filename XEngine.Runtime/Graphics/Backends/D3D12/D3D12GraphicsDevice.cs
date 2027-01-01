@@ -1221,6 +1221,127 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
     public long DroppedGpuCommandTimings => _gpuCommandTimings.Dropped;
     public bool TryDequeueGpuCommandTiming(out GpuCommandTiming timing) => _gpuCommandTimings.TryRead(out timing);
 
+    public bool TryCaptureMemorySnapshot(out RhiMemorySnapshot snapshot)
+    {
+        snapshot = default;
+        if (!_initialized || _shutdown)
+            return false;
+
+        lock (_gate)
+        {
+            if (!_initialized || _shutdown)
+                return false;
+
+            var rtTexIds = new HashSet<uint>();
+            foreach (var fb in _framebuffers.Values)
+            {
+                if (fb.ColorHandle != 0) rtTexIds.Add(fb.ColorHandle);
+                if (fb.ColorHandles != null)
+                    for (int i = 0; i < fb.ColorHandles.Length; i++)
+                        if (fb.ColorHandles[i] != 0) rtTexIds.Add(fb.ColorHandles[i]);
+                if (fb.DepthHandle != 0)
+                    rtTexIds.Add(fb.DepthHandle);
+            }
+
+            var entries = new List<RhiResourceEntry>(_textures.Count + _buffers.Count + _accelerationStructures.Count);
+            long texBytes = 0, rtBytes = 0, bufBytes = 0, asBytes = 0;
+            int texCount = 0, rtCount = 0, bufCount = 0, asCount = 0;
+
+            foreach (var kv in _textures)
+            {
+                D3D12TextureResource tex = kv.Value;
+                long bytes = RhiMemoryHelper.EstimateImageBytes(
+                    tex.EngineFormat, tex.Type, tex.Width, tex.Height, tex.Depth, tex.MipLevels, tex.SampleCount);
+                bool isRt = rtTexIds.Contains(kv.Key);
+                if (isRt) { rtBytes += bytes; rtCount++; }
+                else { texBytes += bytes; texCount++; }
+
+                entries.Add(new RhiResourceEntry(
+                    kv.Key,
+                    isRt ? $"RT #{kv.Key} ({tex.Width}x{tex.Height})" : $"Texture #{kv.Key} ({tex.Type})",
+                    isRt ? RhiResourceCategory.RenderTexture : RhiResourceCategory.Texture,
+                    bytes,
+                    (int)tex.Width, (int)tex.Height, (int)tex.Depth, (int)tex.MipLevels, (int)tex.SampleCount,
+                    tex.EngineFormat.ToString()));
+            }
+
+            foreach (var kv in _buffers)
+            {
+                D3D12BufferResource buf = kv.Value;
+                long bytes = (long)buf.Size;
+                bufBytes += bytes;
+                bufCount++;
+                entries.Add(new RhiResourceEntry(
+                    kv.Key,
+                    $"Buffer #{kv.Key} ({buf.Type})",
+                    RhiResourceCategory.Buffer,
+                    bytes,
+                    0, 0, 0, 0, 1,
+                    buf.Dynamic ? $"{buf.Type} (Dynamic)" : buf.Type.ToString()));
+            }
+
+            foreach (var kv in _accelerationStructures)
+            {
+                D3D12AccelerationStructureResource accel = kv.Value;
+                long bytes = (long)(accel.ResultSizeBytes + accel.ScratchSizeBytes);
+                asBytes += bytes;
+                asCount++;
+                entries.Add(new RhiResourceEntry(
+                    kv.Key,
+                    $"AccelStruct #{kv.Key} ({accel.Level})",
+                    RhiResourceCategory.AccelerationStructure,
+                    bytes,
+                    0, 0, 0, 0, 1,
+                    accel.Level.ToString()));
+            }
+
+            long budgetBytes = 0;
+            long usageBytes = 0;
+            string adapterName = _capabilities.BackendName;
+            if (_adapter != null)
+            {
+                try
+                {
+                    adapterName = _adapter.Description1.Description;
+                    using IDXGIAdapter3? adapter3 = _adapter.QueryInterfaceOrNull<IDXGIAdapter3>();
+                    if (adapter3 != null)
+                    {
+                        QueryVideoMemoryInfo info = adapter3.QueryVideoMemoryInfo(0, MemorySegmentGroup.Local);
+                        budgetBytes = (long)info.Budget;
+                        usageBytes = (long)info.CurrentUsage;
+                    }
+                    else
+                    {
+                        budgetBytes = (long)_adapter.Description1.DedicatedVideoMemory;
+                    }
+                }
+                catch
+                {
+                    // Fallback to tracked bytes only.
+                }
+            }
+
+            int pipelineCount = _graphicsPipelines.Count + _computePipelines.Count + _rayTracingPipelines.Count;
+            snapshot = new RhiMemorySnapshot(
+                GraphicsBackend.Direct3D12,
+                adapterName,
+                texBytes + rtBytes + bufBytes + asBytes,
+                budgetBytes,
+                usageBytes,
+                texBytes,
+                rtBytes,
+                bufBytes,
+                asBytes,
+                texCount,
+                rtCount,
+                bufCount,
+                pipelineCount,
+                asCount,
+                entries.ToArray());
+            return true;
+        }
+    }
+
     private int BeginGpuCommandTiming(CommandBuffer buffer, ID3D12GraphicsCommandList list)
     {
         if (!buffer.CaptureGpuTiming || _timestampQueryHeap == null || !_timestampFrameSubmitted[_frameIndex])

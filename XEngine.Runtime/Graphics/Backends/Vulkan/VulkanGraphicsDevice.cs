@@ -1508,6 +1508,168 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
     public long DroppedGpuCommandTimings => _gpuCommandTimings.Dropped;
     public bool TryDequeueGpuCommandTiming(out GpuCommandTiming timing) => _gpuCommandTimings.TryRead(out timing);
 
+    private bool? _supportsMemoryBudgetExt;
+
+    public bool TryCaptureMemorySnapshot(out RhiMemorySnapshot snapshot)
+    {
+        snapshot = default;
+        if (!_initialized || _shutdown || _device.Handle == 0 || _physicalDevice.Handle == 0)
+            return false;
+
+        // Collect all tracked framebuffer-attached image handles to distinguish RenderTextures.
+        var rtImageIds = new HashSet<uint>();
+        foreach (var fb in _framebuffers.Values)
+        {
+            if (fb.ColorHandles != null)
+            {
+                for (int i = 0; i < fb.ColorHandles.Length; i++)
+                    if (fb.ColorHandles[i] != 0) rtImageIds.Add(fb.ColorHandles[i]);
+            }
+            if (fb.DepthHandle != 0)
+                rtImageIds.Add(fb.DepthHandle);
+        }
+
+        int capacity = _images.Count + _buffers.Count + _accelerationStructures.Count;
+        var entries = new List<RhiResourceEntry>(capacity);
+        long texBytes = 0, rtBytes = 0, bufBytes = 0, asBytes = 0;
+        int texCount = 0, rtCount = 0, bufCount = 0, asCount = 0;
+
+        foreach (var kv in _images)
+        {
+            VkImageResource img = kv.Value;
+            long bytes = RhiMemoryHelper.EstimateImageBytes(
+                img.EngineFormat, img.Type, img.Width, img.Height, img.Depth, img.MipLevels, img.SampleCount);
+            bool isRt = rtImageIds.Contains(kv.Key);
+            if (isRt) { rtBytes += bytes; rtCount++; }
+            else { texBytes += bytes; texCount++; }
+
+            entries.Add(new RhiResourceEntry(
+                kv.Key,
+                isRt ? $"RT #{kv.Key} ({img.Width}x{img.Height})" : $"Texture #{kv.Key} ({img.Type})",
+                isRt ? RhiResourceCategory.RenderTexture : RhiResourceCategory.Texture,
+                bytes,
+                (int)img.Width,
+                (int)img.Height,
+                (int)img.Depth,
+                (int)img.MipLevels,
+                (int)img.SampleCount,
+                img.EngineFormat.ToString()));
+        }
+
+        foreach (var kv in _buffers)
+        {
+            VkBufferResource buf = kv.Value;
+            long bytes = (long)buf.Size;
+            bufBytes += bytes;
+            bufCount++;
+            entries.Add(new RhiResourceEntry(
+                kv.Key,
+                $"Buffer #{kv.Key} ({buf.Type})",
+                RhiResourceCategory.Buffer,
+                bytes,
+                0, 0, 0, 0, 1,
+                buf.Dynamic ? $"{buf.Type} (Dynamic)" : buf.Type.ToString()));
+        }
+
+        foreach (var kv in _accelerationStructures)
+        {
+            VkAccelerationStructureResource accel = kv.Value;
+            long bytes = (long)(accel.ResultSizeBytes + accel.ScratchSizeBytes);
+            asBytes += bytes;
+            asCount++;
+            entries.Add(new RhiResourceEntry(
+                kv.Key,
+                $"AccelStruct #{kv.Key} ({accel.Level})",
+                RhiResourceCategory.AccelerationStructure,
+                bytes,
+                0, 0, 0, 0, 1,
+                accel.Level.ToString()));
+        }
+
+        QueryVulkanVramBudget(out long budgetBytes, out long usageBytes);
+
+        int pipelineCount = _graphicsPipelines.Count + _computePipelines.Count + _rayTracingPipelines.Count;
+        long totalTracked = texBytes + rtBytes + bufBytes + asBytes;
+        snapshot = new RhiMemorySnapshot(
+            GraphicsBackend.Vulkan,
+            _capabilities.BackendName,
+            totalTracked,
+            budgetBytes,
+            usageBytes,
+            texBytes,
+            rtBytes,
+            bufBytes,
+            asBytes,
+            texCount,
+            rtCount,
+            bufCount,
+            pipelineCount,
+            asCount,
+            entries.ToArray());
+        return true;
+    }
+
+    private void QueryVulkanVramBudget(out long budgetBytes, out long usageBytes)
+    {
+        budgetBytes = 0;
+        usageBytes = 0;
+        try
+        {
+            if (!_supportsMemoryBudgetExt.HasValue)
+            {
+                IReadOnlyList<string>? exts = _capabilities.Baseline?.DeviceExtensions;
+                bool found = false;
+                if (exts != null)
+                {
+                    for (int i = 0; i < exts.Count; i++)
+                    {
+                        if (string.Equals(exts[i], "VK_EXT_memory_budget", StringComparison.Ordinal))
+                        {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                _supportsMemoryBudgetExt = found;
+            }
+
+            if (_supportsMemoryBudgetExt.Value)
+            {
+                var budgetProps = new PhysicalDeviceMemoryBudgetPropertiesEXT
+                {
+                    SType = StructureType.PhysicalDeviceMemoryBudgetPropertiesExt,
+                };
+                var memProps2 = new PhysicalDeviceMemoryProperties2
+                {
+                    SType = StructureType.PhysicalDeviceMemoryProperties2,
+                    PNext = &budgetProps,
+                };
+                _vk.GetPhysicalDeviceMemoryProperties2(_physicalDevice, &memProps2);
+                uint heapCount = memProps2.MemoryProperties.MemoryHeapCount;
+                for (uint i = 0; i < heapCount; i++)
+                {
+                    if ((memProps2.MemoryProperties.MemoryHeaps[(int)i].Flags & MemoryHeapFlags.DeviceLocalBit) != 0)
+                    {
+                        budgetBytes += (long)budgetProps.HeapBudget[(int)i];
+                        usageBytes += (long)budgetProps.HeapUsage[(int)i];
+                    }
+                }
+                return;
+            }
+
+            _vk.GetPhysicalDeviceMemoryProperties(_physicalDevice, out PhysicalDeviceMemoryProperties memProps);
+            for (uint i = 0; i < memProps.MemoryHeapCount; i++)
+            {
+                if ((memProps.MemoryHeaps[(int)i].Flags & MemoryHeapFlags.DeviceLocalBit) != 0)
+                    budgetBytes += (long)memProps.MemoryHeaps[(int)i].Size;
+            }
+        }
+        catch
+        {
+            // Keep graceful zero fallback on restricted drivers.
+        }
+    }
+
     private int BeginGpuCommandTiming(global::XEngine.Runtime.CommandBuffer buffer, VkCommandBuffer command)
     {
         if (!buffer.CaptureGpuTiming || _timestampQueryPool.Handle == 0 || !_timestampFrameSubmitted[_currentFrame]) return -1;

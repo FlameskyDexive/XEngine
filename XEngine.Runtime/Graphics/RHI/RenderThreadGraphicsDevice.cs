@@ -53,6 +53,7 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
         CreateSurface,
         DestroySurface,
         ResizeSurface,
+        CaptureMemorySnapshot,
         Shutdown,
     }
 
@@ -62,12 +63,14 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
         public ExceptionDispatchInfo? Error;
         public bool BoolResult;
         public ulong UlongResult;
+        public object? ObjectResult;
 
         public void Rearm()
         {
             Error = null;
             BoolResult = false;
             UlongResult = 0;
+            ObjectResult = null;
             Done.Reset();
         }
     }
@@ -214,6 +217,34 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
     public bool SupportsGpuCommandTimings => _inner.SupportsGpuCommandTimings;
     public long DroppedGpuCommandTimings => _gpuCommandTimings.Dropped + _inner.DroppedGpuCommandTimings;
     public bool TryDequeueGpuCommandTiming(out GpuCommandTiming timing) => _gpuCommandTimings.TryRead(out timing);
+
+    public bool TryCaptureMemorySnapshot(out RhiMemorySnapshot snapshot)
+    {
+        snapshot = default;
+        if (_shutdown || _threadExited || !IsInitialized)
+            return false;
+        if (Thread.CurrentThread == _thread)
+            return _inner.TryCaptureMemorySnapshot(out snapshot);
+
+        JobCompletion completion = RentCompletion();
+        try
+        {
+            TryEnqueue(new Job(JobKind.CaptureMemorySnapshot, completion: completion));
+            completion.Done.Wait();
+            if (completion.Error != null)
+                return false;
+            if (completion.BoolResult && completion.ObjectResult is RhiMemorySnapshot snap)
+            {
+                snapshot = snap;
+                return true;
+            }
+            return false;
+        }
+        finally
+        {
+            ReturnCompletion(completion);
+        }
+    }
 
     // ─────────────────────── Frame lifecycle ───────────────────────
 
@@ -763,6 +794,16 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
                     bool ok = _lifecycle!.ResizePresentationSurface(job.Surface, job.X, job.Y);
                     if (completion != null)
                         completion.BoolResult = ok;
+                    break;
+                }
+            case JobKind.CaptureMemorySnapshot:
+                {
+                    bool ok = _inner.TryCaptureMemorySnapshot(out RhiMemorySnapshot snap);
+                    if (completion != null)
+                    {
+                        completion.BoolResult = ok;
+                        completion.ObjectResult = ok ? snap : null;
+                    }
                     break;
                 }
             case JobKind.Shutdown:

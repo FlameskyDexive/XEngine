@@ -45,6 +45,7 @@ public abstract partial class EngineObject : IDisposable
         Name = "New" + GetType().Name;
         CreatedInstance();
         Name = name ?? Name;
+        Profiling.EngineObjectRegistry.Register(this);
     }
 
     public virtual void CreatedInstance() { }
