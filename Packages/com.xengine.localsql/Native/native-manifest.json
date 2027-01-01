@@ -1,0 +1,46 @@
+{
+  "schema": "xengine.localsql.native.manifest.v1",
+  "sqlite3mcVersion": "2.8.0",
+  "sqliteVersion": "3.54.1",
+  "amalgamationSha256": "c4da88e0004855f7c081dd59c2fbbed4bfa8feadb4363339e5b6c58b78dbac19",
+  "defaultCipher": "chacha20",
+  "compileFlags": [
+    "SQLITE_THREADSAFE=2",
+    "SQLITE_ENABLE_FTS5",
+    "SQLITE_ENABLE_RTREE",
+    "SQLITE_ENABLE_MATH_FUNCTIONS",
+    "SQLITE_ENABLE_COLUMN_METADATA=1",
+    "SQLITE_DEFAULT_FOREIGN_KEYS=1",
+    "SQLITE_DEFAULT_MEMSTATUS=0",
+    "SQLITE_DQS=0",
+    "SQLITE_USE_URI=1",
+    "SQLITE3MC_USE_OS_RNG=1",
+    "CODEC_TYPE=CODEC_TYPE_CHACHA20"
+  ],
+  "platforms": {
+    "windows-x64": {
+      "library": "Plugins/Windows/x64/xengine_sqlite3mc.dll",
+      "abi": "x64",
+      "sha256": "e81b94f41747726952c4501749a014f1276a1e9fd406cc63d92f80c409ceabee",
+      "size": 2222080,
+      "source": "Native/build-windows.ps1 (MSVC /MT /O2)",
+      "buildId": "e81b94f417477269"
+    },
+    "harmonyos-arm64": {
+      "library": "Plugins/HarmonyOS/arm64/libxengine_sqlite3mc.so",
+      "abi": "arm64-v8a",
+      "sha256": "0cccd7bffbe64dd175c240dcd56aa6ade6bdb07c09441b9f7bb33ad0e2a3545a",
+      "size": 1776712,
+      "source": "Native/build-harmonyos.ps1 (ohos-sdk clang)",
+      "buildId": "0cccd7bffbe64dd1"
+    },
+    "harmonyos-x86_64": {
+      "library": "Plugins/HarmonyOS/x86_64/libxengine_sqlite3mc.so",
+      "abi": "x86_64",
+      "sha256": "f6dcbe7b2fb0119d72f0e1eadff34ea09c3d1010bfd9cd20c067880a7fbf3e77",
+      "size": 1904976,
+      "source": "Native/build-harmonyos.ps1 (ohos-sdk clang)",
+      "buildId": "f6dcbe7b2fb0119d"
+    }
+  }
+}

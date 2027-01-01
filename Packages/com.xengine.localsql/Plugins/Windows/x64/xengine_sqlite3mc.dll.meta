@@ -1,0 +1,12 @@
+{
+  "guid": "7b8f64d0-3e1c-4c88-9e24-1a2b3c4d5e01",
+  "importer": "PluginImporter",
+  "importerVersion": 1,
+  "settings": {
+    "editorOnly": false,
+    "autoReferenced": true,
+    "anyPlatform": false,
+    "platWindows": true,
+    "cpu": "x64"
+  }
+}
