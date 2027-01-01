@@ -707,7 +707,7 @@ internal static partial class AndroidPlayerProjectGenerator
                 InputManager.IInputDeviceListener
             {
                 private static readonly string[] s_declaredPermissions = {{declaredPermissions}};
-                private static readonly bool s_immersive = {{(options.ImmersiveMode ? "true" : "false")}};
+                internal static readonly bool s_immersive = {{(options.ImmersiveMode ? "true" : "false")}};
                 private static readonly bool s_renderOutsideSafeArea = {{(options.RenderOutsideSafeArea ? "true" : "false")}};
                 private AndroidPlatformHost? _host;
                 private XEngineAndroidGame? _game;
@@ -1843,7 +1843,7 @@ internal static partial class AndroidPlayerProjectGenerator
                     {
                         int mask = global::Android.Views.WindowInsets.Type.SystemBars() |
                             global::Android.Views.WindowInsets.Type.DisplayCutout();
-                        var systemInsets = s_immersive
+                        var systemInsets = MainActivity.s_immersive
                             ? insets.GetInsets(mask)
                             : insets.GetInsetsIgnoringVisibility(mask);
                         var cutoutInsets = insets.GetInsets(global::Android.Views.WindowInsets.Type.DisplayCutout());
@@ -1854,10 +1854,10 @@ internal static partial class AndroidPlayerProjectGenerator
                     }
                     else
                     {
-                        left = s_immersive ? 0 : Math.Max(0, insets.StableInsetLeft);
-                        top = s_immersive ? 0 : Math.Max(0, insets.StableInsetTop);
-                        right = s_immersive ? 0 : Math.Max(0, insets.StableInsetRight);
-                        bottom = s_immersive ? 0 : Math.Max(0, insets.StableInsetBottom);
+                        left = MainActivity.s_immersive ? 0 : Math.Max(0, insets.StableInsetLeft);
+                        top = MainActivity.s_immersive ? 0 : Math.Max(0, insets.StableInsetTop);
+                        right = MainActivity.s_immersive ? 0 : Math.Max(0, insets.StableInsetRight);
+                        bottom = MainActivity.s_immersive ? 0 : Math.Max(0, insets.StableInsetBottom);
                         if (OperatingSystem.IsAndroidVersionAtLeast(28) && insets.DisplayCutout is { } legacyCutout)
                         {
                             left = Math.Max(left, legacyCutout.SafeInsetLeft);

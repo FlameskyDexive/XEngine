@@ -27,8 +27,26 @@ internal static class MetalShaderVariantCollector
 
     internal static IReadOnlyList<ShaderArtifactBuildSelection> CreateArtifactSelections(
         VulkanShaderVariantCollection collection,
-        ShaderTargetEnvironment targetEnvironment = ShaderTargetEnvironment.Default) =>
-        VulkanShaderVariantCollector.CreateArtifactSelections(collection, targetEnvironment);
+        ShaderTargetEnvironment targetEnvironment = ShaderTargetEnvironment.Default)
+    {
+        IReadOnlyList<ShaderArtifactBuildSelection> selections =
+            VulkanShaderVariantCollector.CreateArtifactSelections(collection, targetEnvironment);
+        if (targetEnvironment != ShaderTargetEnvironment.IOSSimulator)
+            return selections;
+
+        // Apple's iOS Simulator SDK does not support hardware ray tracing (acceleration_structure /
+        // intersection_query); keep the compute BVH fallback variant instead.
+        var filtered = new List<ShaderArtifactBuildSelection>(selections.Count);
+        for (int i = 0; i < selections.Count; i++)
+        {
+            ShaderArtifactBuildSelection selection = selections[i];
+            if (!string.IsNullOrEmpty(selection.VariantKey)
+                && selection.VariantKey.Contains("XENGINE_RT_HARDWARE", StringComparison.Ordinal))
+                continue;
+            filtered.Add(selection);
+        }
+        return filtered.AsReadOnly();
+    }
 
     internal static VulkanShaderVariantCollection CollectForBuild(
         IEnumerable<Guid> collectedAssets,

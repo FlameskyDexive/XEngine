@@ -1035,8 +1035,8 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
             if (requiresRayQuery)
             {
                 compileArguments.Add(targetEnvironment is ShaderTargetEnvironment.IOS or ShaderTargetEnvironment.IOSSimulator
-                    ? "-std=ios-metal2.3"
-                    : "-std=macos-metal2.3");
+                    ? "-std=ios-metal2.4"
+                    : "-std=macos-metal2.4");
             }
             compileArguments.Add("-c");
             compileArguments.Add(sourcePath);
