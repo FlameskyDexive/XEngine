@@ -26,6 +26,7 @@ public static class CanvasDisplayChange
         if (s_subscribed) return;
         Window.FramebufferResize += OnFramebufferResize;
         Window.SafeAreaChanged += OnSafeAreaChanged;
+        Screen.SafeAreaChanged += OnScreenSafeAreaChanged;
         s_subscribed = true;
     }
 
@@ -34,6 +35,7 @@ public static class CanvasDisplayChange
     {
         Window.FramebufferResize -= OnFramebufferResize;
         Window.SafeAreaChanged -= OnSafeAreaChanged;
+        Screen.SafeAreaChanged -= OnScreenSafeAreaChanged;
         s_subscribed = false;
     }
 
@@ -59,5 +61,8 @@ public static class CanvasDisplayChange
         => NotifyResize();
 
     private static void OnSafeAreaChanged(WindowSafeArea _)
+        => CanvasRegistry.NotifyAllDirty(UIDirtyFlags.Layout);
+
+    private static void OnScreenSafeAreaChanged(Rect _)
         => CanvasRegistry.NotifyAllDirty(UIDirtyFlags.Layout);
 }

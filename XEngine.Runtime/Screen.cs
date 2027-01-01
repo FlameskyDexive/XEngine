@@ -2,6 +2,8 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using XEngine.Runtime.UI;
+using XEngine.Vector;
 
 namespace XEngine.Runtime;
 
@@ -99,15 +101,169 @@ public static class Screen
     private static ScreenAutoRotatePolicy s_autoRotate = ScreenAutoRotatePolicy.All;
     private static int s_sleepTimeout = global::XEngine.Runtime.SleepTimeout.SystemSetting;
     private static bool s_warnedUnsupported;
+    private static bool s_hasSimulatedDisplay;
+    private static Float2 s_simSize;
+    private static WindowSafeAreaInsets s_simInsets;
+    private static Rect[] s_simCutouts = Array.Empty<Rect>();
+    private static ScreenOrientation s_simOrientation = ScreenOrientation.Unknown;
+    private static float? s_simDpi;
 
     /// <summary>Raised with the new resolved orientation whenever <see cref="CurrentOrientation"/> changes.</summary>
     public static event Action<ScreenOrientation>? OrientationChanged;
+
+    /// <summary>
+    /// Raised with the new bottom-left origin (+Y up) physical pixel safe rectangle whenever
+    /// <see cref="SafeArea"/> or <see cref="Cutouts"/> changes due to rotation, resize, platform
+    /// insets, or editor device simulation.
+    /// </summary>
+    public static event Action<Rect>? SafeAreaChanged;
 
     static Screen()
     {
         // Hosts that only report a resized window (no sensor data) still resolve orientation from
         // the window aspect; every platform Window facade exposes this event.
         Window.FramebufferResize += _ => RefreshAspectOrientation();
+        Window.SafeAreaChanged += _ =>
+        {
+            if (!s_hasSimulatedDisplay)
+                SafeAreaChanged?.Invoke(SafeArea);
+        };
+    }
+
+    /// <summary>Current display width in physical pixels (honors active Editor Simulator / override when set).</summary>
+    public static int Width => ResolveDisplaySize().X;
+
+    /// <summary>Current display height in physical pixels (honors active Editor Simulator / override when set).</summary>
+    public static int Height => ResolveDisplaySize().Y;
+
+    /// <summary>Current display DPI (or simulated device DPI in the Editor Simulator).</summary>
+    public static float Dpi
+    {
+        get
+        {
+            if (s_hasSimulatedDisplay && s_simDpi is { } simDpi && simDpi > 0f)
+                return simDpi;
+            try
+            {
+                float scale = Window.InternalWindow != null ? Window.ContentScale : 1f;
+                return CanvasPhysicalScale.ResolveDpi(CanvasPhysicalScale.BaselineDpi, scale);
+            }
+            catch
+            {
+                return CanvasPhysicalScale.BaselineDpi;
+            }
+        }
+    }
+
+    /// <summary>True while an editor device simulator or test override is driving <see cref="SafeArea"/> and <see cref="Cutouts"/>.</summary>
+    public static bool IsSimulatedDisplay => s_hasSimulatedDisplay;
+
+    /// <summary>Current safe-area edge insets in physical pixels (Left, Top, Right, Bottom).</summary>
+    public static WindowSafeAreaInsets SafeAreaInsets =>
+        SafeAreaLayout.InsetsOverride
+        ?? (s_hasSimulatedDisplay ? s_simInsets : Window.SafeAreaInsets);
+
+    /// <summary>
+    /// Usable screen rectangle free of display cutouts, notches, status bars, and home indicators,
+    /// expressed in bottom-left origin (+Y up) physical pixels matching <see cref="RectTransform"/>.
+    /// </summary>
+    public static Rect SafeArea
+    {
+        get
+        {
+            Int2 size = ResolveDisplaySize();
+            return SafeAreaInsets.ToBottomUpRect(size.X, size.Y);
+        }
+    }
+
+    /// <summary>
+    /// Non-functional display cutout rectangles (notches, punch-holes, pill islands) in bottom-left
+    /// origin (+Y up) physical pixels. Empty on displays without cutouts.
+    /// </summary>
+    public static Rect[] Cutouts
+    {
+        get
+        {
+            if (s_hasSimulatedDisplay)
+                return s_simCutouts.Length == 0 ? Array.Empty<Rect>() : (Rect[])s_simCutouts.Clone();
+            return Window.Cutouts;
+        }
+    }
+
+    internal static ReadOnlySpan<Rect> CutoutsSpan =>
+        s_hasSimulatedDisplay ? s_simCutouts : Window.CutoutsSpan;
+
+    /// <summary>
+    /// Publishes simulated mobile display metrics (Editor Device Simulator or tests) into the
+    /// runtime <see cref="Screen"/> surface. Idempotent: identical values allocate nothing and
+    /// emit no events.
+    /// </summary>
+    public static void SetSimulatedDisplay(
+        Float2 size,
+        WindowSafeAreaInsets insets,
+        ReadOnlySpan<Rect> cutouts = default,
+        ScreenOrientation orientation = ScreenOrientation.Unknown,
+        float? dpi = null)
+    {
+        Float2 clampedSize = new(Maths.Max(1f, size.X), Maths.Max(1f, size.Y));
+        bool cutoutsEqual = s_simCutouts.Length == cutouts.Length;
+        for (int i = 0; cutoutsEqual && i < cutouts.Length; i++)
+            cutoutsEqual = s_simCutouts[i].Equals(cutouts[i]);
+
+        if (s_hasSimulatedDisplay
+            && s_simSize.Equals(clampedSize)
+            && s_simInsets == insets
+            && cutoutsEqual
+            && s_simOrientation == orientation
+            && s_simDpi == dpi)
+        {
+            return;
+        }
+
+        s_hasSimulatedDisplay = true;
+        s_simSize = clampedSize;
+        s_simInsets = insets;
+        s_simCutouts = cutouts.Length == 0 ? Array.Empty<Rect>() : cutouts.ToArray();
+        s_simOrientation = orientation;
+        s_simDpi = dpi;
+
+        NotifyIfResolvedChanged();
+        SafeAreaChanged?.Invoke(SafeArea);
+    }
+
+    /// <summary>Clears any simulated display override so <see cref="Screen"/> reads the live host window again.</summary>
+    public static void ClearSimulatedDisplay()
+    {
+        if (!s_hasSimulatedDisplay)
+            return;
+        s_hasSimulatedDisplay = false;
+        s_simSize = Float2.Zero;
+        s_simInsets = WindowSafeAreaInsets.None;
+        s_simCutouts = Array.Empty<Rect>();
+        s_simOrientation = ScreenOrientation.Unknown;
+        s_simDpi = null;
+
+        NotifyIfResolvedChanged();
+        SafeAreaChanged?.Invoke(SafeArea);
+    }
+
+    private static Int2 ResolveDisplaySize()
+    {
+        if (s_hasSimulatedDisplay)
+            return new Int2(Math.Max(1, (int)MathF.Round(s_simSize.X)), Math.Max(1, (int)MathF.Round(s_simSize.Y)));
+        if (GameCanvas.ScreenSizeOverride is { } ov && ov.X > 0f && ov.Y > 0f)
+            return new Int2(Math.Max(1, (int)MathF.Round(ov.X)), Math.Max(1, (int)MathF.Round(ov.Y)));
+        try
+        {
+            if (Window.InternalWindow != null)
+            {
+                var fb = Window.FramebufferSize;
+                if (fb.X > 0 && fb.Y > 0)
+                    return new Int2(fb.X, fb.Y);
+            }
+        }
+        catch { }
+        return new Int2((int)CanvasTargetSize.FallbackWidth, (int)CanvasTargetSize.FallbackHeight);
     }
 
     /// <summary>
@@ -138,11 +294,13 @@ public static class Screen
     /// until a window exists.
     /// </summary>
     public static ScreenOrientation CurrentOrientation =>
-        s_reportedOrientation != ScreenOrientation.Unknown
-            ? s_reportedOrientation
-            : s_aspectOrientation != ScreenOrientation.Unknown
-                ? s_aspectOrientation
-                : DeriveAspectOrientation();
+        s_hasSimulatedDisplay && s_simOrientation != ScreenOrientation.Unknown
+            ? s_simOrientation
+            : s_reportedOrientation != ScreenOrientation.Unknown
+                ? s_reportedOrientation
+                : s_aspectOrientation != ScreenOrientation.Unknown
+                    ? s_aspectOrientation
+                    : DeriveAspectOrientation();
 
     /// <summary>Allow auto-rotation to settle on <see cref="ScreenOrientation.Portrait"/> (default true).</summary>
     public static bool AutoRotateToPortrait
@@ -232,6 +390,12 @@ public static class Screen
         s_autoRotate = ScreenAutoRotatePolicy.All;
         s_sleepTimeout = global::XEngine.Runtime.SleepTimeout.SystemSetting;
         s_warnedUnsupported = false;
+        s_hasSimulatedDisplay = false;
+        s_simSize = Float2.Zero;
+        s_simInsets = WindowSafeAreaInsets.None;
+        s_simCutouts = Array.Empty<Rect>();
+        s_simOrientation = ScreenOrientation.Unknown;
+        s_simDpi = null;
     }
 
     private static void SetAutoRotateFlag(ScreenAutoRotatePolicy policy)

@@ -4,6 +4,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Threading;
+using XEngine.Vector;
 
 using Silk.NET.Input;
 using Silk.NET.Maths;
@@ -128,6 +129,7 @@ public static class Window
     }
 
     private static WindowSafeAreaInsets s_safeAreaInsets;
+    private static Rect[] s_cutouts = Array.Empty<Rect>();
 
     // --- Per-monitor DPI awareness on Windows ----------------------------------------------
     // [DllImport("user32.dll")]
@@ -230,6 +232,11 @@ public static class Window
 
     /// <summary>Insets reserved by system UI, in physical framebuffer pixels.</summary>
     public static WindowSafeAreaInsets SafeAreaInsets => s_safeAreaInsets;
+
+    /// <summary>Display cutout rectangles (notches, punch-holes, islands) in bottom-left +Y up framebuffer pixels.</summary>
+    public static Rect[] Cutouts => s_cutouts.Length == 0 ? Array.Empty<Rect>() : (Rect[])s_cutouts.Clone();
+
+    internal static ReadOnlySpan<Rect> CutoutsSpan => s_cutouts;
 
     /// <summary>The visible, unobscured rectangle in physical framebuffer pixels.</summary>
     public static WindowSafeArea SafeArea
@@ -833,6 +840,19 @@ public static class Window
         if (s_safeAreaInsets == insets)
             return;
         s_safeAreaInsets = insets;
+        SafeAreaChanged?.Invoke(SafeArea);
+    }
+
+    internal static void NotifySafeAreaAndCutoutsChanged(WindowSafeAreaInsets insets, Rect[]? cutouts)
+    {
+        Rect[] normalized = cutouts is { Length: > 0 } ? (Rect[])cutouts.Clone() : Array.Empty<Rect>();
+        bool cutoutsEqual = s_cutouts.Length == normalized.Length;
+        for (int i = 0; cutoutsEqual && i < normalized.Length; i++)
+            cutoutsEqual = s_cutouts[i].Equals(normalized[i]);
+        if (s_safeAreaInsets == insets && cutoutsEqual)
+            return;
+        s_safeAreaInsets = insets;
+        s_cutouts = normalized;
         SafeAreaChanged?.Invoke(SafeArea);
     }
 
