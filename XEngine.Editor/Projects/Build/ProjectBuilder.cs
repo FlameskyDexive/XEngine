@@ -187,6 +187,12 @@ public static class ProjectBuilder
         return progress;
     }
 
+    /// <summary>Most recent completed <see cref="BuildReport"/> in this editor session.</summary>
+    public static BuildReport? LastBuildReport { get; private set; }
+
+    /// <summary>Fired whenever a player build finishes and produces a <see cref="BuildReport"/>.</summary>
+    public static event Action<BuildReport>? BuildReportCompleted;
+
     public static BuildProgress StartBuildAsync(bool andRun, string? outputPath)
     {
         BuildSettings? settings;
@@ -466,12 +472,16 @@ public static class ProjectBuilder
             if (result.Success)
                 report.ScanOutputDirectory();
             result.Report = report;
+            LastBuildReport = report;
             try
             {
                 if (!string.IsNullOrWhiteSpace(projectPath) && Directory.Exists(projectPath))
                     report.SaveToProjectLibrary(projectPath);
+                if (!string.IsNullOrWhiteSpace(Program.BuildReportPath))
+                    report.Save(Program.BuildReportPath);
             }
             catch { }
+            try { BuildReportCompleted?.Invoke(report); } catch { }
             if (!result.Success && !result.Canceled && string.IsNullOrWhiteSpace(result.Errors))
             {
                 string errors = progress.ToString(LogSeverity.Error).Trim();

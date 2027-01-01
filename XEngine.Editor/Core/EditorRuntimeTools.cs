@@ -484,6 +484,75 @@ public static partial class EditorRuntimeTools
                 snap.PassEvents, snap.Features, snap.VolumeStack, volumes, rt);
         });
 
+    [McpServerTool(Name = "build_report_inspect", UseStructuredContent = true)]
+    [Description("Inspects the unified JSON BuildReport (Library/LastBuild.buildreport or a custom .buildreport path), returning build outcome, output size by role, timed build steps, top output files and packed assets, EditorOnly/shader/assembly stripping stats, messages, and optional A/B diff against comparePath. Panel: XEngine.Editor.GUI.Panels.BuildReportPanel.")]
+    public static Task<BuildReportInspectResult> InspectBuildReport(
+        MainThreadDispatcher dispatcher,
+        [Description("Optional .buildreport file path (defaults to Project Library/LastBuild.buildreport)")] string? path = null,
+        [Description("Optional baseline .buildreport file path to compute A/B size and duration deltas")] string? comparePath = null)
+        => dispatcher.InvokeOnMainThreadAsync(() =>
+        {
+            string resolvedPath = string.IsNullOrWhiteSpace(path)
+                ? Build.BuildReport.GetDefaultLibraryPath(Project.Current?.RootPath ?? Directory.GetCurrentDirectory())
+                : path!;
+
+            Build.BuildReport? report = Build.BuildReport.TryLoad(resolvedPath) ?? Build.ProjectBuilder.LastBuildReport;
+            if (report == null)
+                return new BuildReportInspectResult(false, resolvedPath, "", "", "", 0, 0, 0, 0, 0, null, null, null, null, null, null, $"BuildReport not found at '{resolvedPath}'.");
+
+            var steps = new List<BuildReportStepStat>(report.Steps.Count);
+            for (int i = 0; i < report.Steps.Count; i++)
+                steps.Add(new BuildReportStepStat(report.Steps[i].Name, report.Steps[i].Depth, report.Steps[i].DurationMs));
+
+            var roleList = report.GetRoleBreakdown();
+            var roles = new List<BuildReportRoleStat>(roleList.Count);
+            for (int i = 0; i < roleList.Count; i++)
+                roles.Add(new BuildReportRoleStat(roleList[i].Role, roleList[i].SizeBytes, roleList[i].FileCount));
+
+            var topFiles = new List<BuildReportFileStat>(Math.Min(30, report.Files.Count));
+            for (int i = 0; i < report.Files.Count && i < 30; i++)
+                topFiles.Add(new BuildReportFileStat(report.Files[i].RelativePath, report.Files[i].Role, report.Files[i].SizeBytes));
+
+            var topAssets = new List<BuildReportAssetStat>(Math.Min(30, report.PackedAssets.Count));
+            for (int i = 0; i < report.PackedAssets.Count && i < 30; i++)
+                topAssets.Add(new BuildReportAssetStat(report.PackedAssets[i].SourceAssetPath, report.PackedAssets[i].AssetType, report.PackedAssets[i].PackedSizeBytes));
+
+            var stripping = new BuildReportStrippingStat(
+                report.Stripping.ProcessedSceneCount,
+                report.Stripping.StrippedEditorOnlyGameObjects,
+                report.Stripping.StrippedEditorOnlyComponents,
+                report.Stripping.ShaderVariantsCollected,
+                report.Stripping.ShaderVariantsStripped,
+                report.Stripping.FilteredAssembliesCount);
+
+            BuildReportDiffStat? diffStat = null;
+            if (!string.IsNullOrWhiteSpace(comparePath))
+            {
+                Build.BuildReport? baseline = Build.BuildReport.TryLoad(comparePath!);
+                if (baseline != null)
+                {
+                    var diff = Build.BuildReportDiff.Compare(baseline, report);
+                    diffStat = new BuildReportDiffStat(
+                        diff.BaselineLabel, diff.CurrentLabel,
+                        diff.DeltaTotalBytes, diff.DeltaTotalSeconds,
+                        diff.DeltaAssetCount, diff.DeltaShaderVariantsStripped,
+                        diff.FileDeltas.Length, diff.AssetDeltas.Length);
+                }
+            }
+
+            return new BuildReportInspectResult(
+                true, resolvedPath,
+                report.Summary.Target.ToString(),
+                report.Summary.ProfileName,
+                report.Summary.Result.ToString(),
+                report.Summary.TotalSizeBytes,
+                report.Summary.TotalTimeSeconds,
+                report.Summary.AssetCount,
+                report.Summary.TotalWarnings,
+                report.Summary.TotalErrors,
+                steps, roles, topFiles, topAssets, stripping, diffStat, null);
+        });
+
     [McpServerTool(Name = "runtime_memory_snapshot", UseStructuredContent = true)]
     [Description("CoreCLR + RHI VRAM Memory Profiler snapshot and live allocation tracking. action=capture|save|load|start_alloc|stop_alloc. Returns OS working set, CoreCLR GC Gen0-POH stats, live RHI VRAM usage/budget, top Dominator-retained managed types with GC root paths, EngineObjects/zombies, and automated audit findings. Requires --serve. Panel: XEngine.Editor.GUI.Panels.MemoryProfilerPanel.")]
     public static Task<MemorySnapshotResult> MemorySnapshotOp(
@@ -1012,6 +1081,10 @@ public static partial class EditorRuntimeTools
                 if (panel is GUI.Panels.MemoryProfilerPanel memPanel && memPanel.SnapshotCount == 0)
                 {
                     memPanel.CaptureSnapshotNow(forceGc: false);
+                }
+                if (panel is GUI.Panels.BuildReportPanel buildReportPanel)
+                {
+                    buildReportPanel.EnsureDisplayReportForCapture();
                 }
 
                 // The editor's Origami theme is only pushed around its own draw, so a tool handler sees
@@ -1773,6 +1846,38 @@ public static partial class EditorRuntimeTools
     public sealed record FrameDebugEvent(
         int Index, string Kind, string Label, string? CommandBufferName, string Scope = "None",
         float? GpuTimeMs = null);
+
+    public sealed record BuildReportInspectResult(
+        bool Succeeded,
+        string ReportPath,
+        string Target,
+        string ProfileName,
+        string Result,
+        long TotalSizeBytes,
+        double TotalTimeSeconds,
+        int AssetCount,
+        int TotalWarnings,
+        int TotalErrors,
+        IReadOnlyList<BuildReportStepStat>? Steps,
+        IReadOnlyList<BuildReportRoleStat>? Roles,
+        IReadOnlyList<BuildReportFileStat>? TopFiles,
+        IReadOnlyList<BuildReportAssetStat>? TopAssets,
+        BuildReportStrippingStat? Stripping,
+        BuildReportDiffStat? Diff,
+        string? Error);
+
+    public sealed record BuildReportStepStat(string Name, int Depth, double DurationMs);
+    public sealed record BuildReportRoleStat(string Role, long SizeBytes, int FileCount);
+    public sealed record BuildReportFileStat(string RelativePath, string Role, long SizeBytes);
+    public sealed record BuildReportAssetStat(string SourceAssetPath, string AssetType, long PackedSizeBytes);
+    public sealed record BuildReportStrippingStat(
+        int ProcessedScenes, int StrippedEditorOnlyGameObjects, int StrippedEditorOnlyComponents,
+        int ShaderVariantsCollected, int ShaderVariantsStripped, int FilteredAssemblies);
+    public sealed record BuildReportDiffStat(
+        string BaselineLabel, string CurrentLabel,
+        long DeltaTotalBytes, double DeltaTotalSeconds,
+        int DeltaAssetCount, int DeltaShaderVariantsStripped,
+        int ChangedFileCount, int ChangedAssetCount);
 
     public sealed record FrameDebugSelected(
         int Index, string Kind, string Label, string? CommandBufferName,

@@ -213,6 +213,9 @@ public static class Program
     /// <summary>If set via --output arg, it builds the game into this path when built through the --build arg.</summary>
     public static string? BuildOutputPath { get; private set; }
 
+    /// <summary>If set via --build-report arg, writes the JSON BuildReport to this file after a build completes.</summary>
+    public static string? BuildReportPath { get; private set; }
+
     public static string? BuildPipelineId { get; private set; }
 
     public static DesktopGraphicsBackends? DesktopGraphicsBackendsOverride { get; private set; }
@@ -503,6 +506,9 @@ public static class Program
 
         (["--output", "-output", "-o"], (args) => BuildOutputPath = args[0], 1,
             "Specifies the build output path when the editor builds a project"),
+
+        (["--build-report"], (args) => BuildReportPath = args[0], 1,
+            "Writes the unified JSON BuildReport to this file path when a --buildmode build finishes"),
 
         (["--platform"], (args) =>
         {

@@ -938,6 +938,12 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
                 paper.Box("bp_log_gap").Width(8).Height(1).IsNotInteractable();
             }
 
+            EditorGUI.Chip(paper, "bp_report", $"{EditorIcons.ChartBar}  Build Report", () =>
+            {
+                EditorApplication.Instance?.OpenPanel(typeof(BuildReportPanel));
+            });
+            paper.Box("bp_rep_gap").Width(8).Height(1).IsNotInteractable();
+
             if (_activeProgress is { } build)
             {
                 if (build.CanCancel)
