@@ -818,6 +818,8 @@
   "dialog.scene_in_assets": "Выберите путь сцены внутри папки Assets.",
   "dialog.unsaved_scene": "Несохранённые изменения сцены",
   "dialog.unsaved_scene_body": "Сохранить изменения в «{{name}}» перед переключением сцены?",
+  "dialog.unsaved_scene_remove": "Сохранить изменения перед удалением сцены «{{name}}» из списка?",
+  "dialog.unsaved_scene_unload": "Сохранить изменения перед выгрузкой сцены «{{name}}»?",
   "dialog.unsaved_sprite_body": "Сохранить изменения в «{{name}}» перед закрытием редактора спрайтов?",
   "game.clear_edit_mode": "Очищать каждый кадр в режиме редактирования",
   "game.low_resolution_aspect_ratios": "Соотношения сторон низкого разрешения",

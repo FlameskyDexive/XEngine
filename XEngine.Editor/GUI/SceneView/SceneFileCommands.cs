@@ -5,6 +5,8 @@ using System.Text;
 using XEngine.Editor.Core;
 using XEngine.Editor.Projects;
 using XEngine.OrigamiUI;
+using XEngine.PaperUI;
+using XEngine.PaperUI.LayoutEngine;
 using XEngine.Rosetta;
 using XEngine.Runtime;
 using XEngine.Runtime.Resources;
@@ -49,6 +51,31 @@ internal static class SceneFileCommands
         }, project.AssetsPath, ["*.scene"], [Loc.Get("editor.filter_scene")]);
     }
 
+    internal static DialogModal? RequestClose(Scene scene, bool removeScene)
+    {
+        if (!CanSwitch || EditorSceneManager.LoadedSceneCount <= 1) return null;
+        Undo.CommitNumericEdits();
+        Undo.IncrementGroup(); // Flush pending Inspector snapshots before checking the scene's dirty flag.
+        if (EditorSceneManager.FindSlot(scene) is not { IsLoaded: true } slot) return null;
+
+        void Close() => EditorSceneManager.CloseScene(scene, removeScene);
+        if (!slot.IsDirty)
+        {
+            Close();
+            return null;
+        }
+
+        // Save only this scene. A SceneSaved handler may have edited it again.
+        void CloseAfterSave()
+        {
+            if (!EditorSceneManager.IsSceneDirty(scene)) Close();
+        }
+
+        string key = removeScene ? "dialog.unsaved_scene_remove" : "dialog.unsaved_scene_unload";
+        return ConfirmUnsavedChanges(Loc.Get(key, new { name = slot.DisplayName }),
+            () => SaveScene(scene, afterSave: CloseAfterSave), Close);
+    }
+
     internal static DialogModal? RequestSwitch(Action switchScene)
     {
         if (!CanSwitch) return null;
@@ -59,12 +86,6 @@ internal static class SceneFileCommands
             switchScene();
             return null;
         }
-
-        var project = Project.Current;
-        var scene = Scene.Current;
-        var version = EditorSceneManager.ChangeVersion;
-        bool StillCurrent() => CanSwitch && ReferenceEquals(project, Project.Current)
-            && ReferenceEquals(scene, Scene.Current) && version == EditorSceneManager.ChangeVersion;
 
         string message;
         if (dirtySlots.Count == 1)
@@ -80,19 +101,30 @@ internal static class SceneFileCommands
             message = sb.ToString().TrimEnd();
         }
 
-        var dialog = Modal.Custom(Loc.Get("dialog.unsaved_scene"),
-            paper => Origami.Label(paper, "scene_changes", message).Show(), 460);
-        dialog.Button(dirtySlots.Count > 1 ? "Save All" : Loc.Get("menu.file.save_scene"), () =>
+        return ConfirmUnsavedChanges(message, () => SaveDirtyScenesThen(dirtySlots, switchScene),
+            switchScene, saveAll: dirtySlots.Count > 1);
+    }
+
+    private static DialogModal ConfirmUnsavedChanges(string message, Action save, Action discard, bool saveAll = false)
+    {
+        var project = Project.Current;
+        var scene = Scene.Current;
+        var version = EditorSceneManager.ChangeVersion;
+        var dialog = Modal.Custom(Loc.Get("dialog.unsaved_scene"), paper =>
+            paper.Box("scene_changes").Width(UnitValue.StretchOne).Height(UnitValue.Auto)
+                .Text(message, Origami.Current.Font!).Wrap(Scribe.TextWrapMode.Wrap).IsNotInteractable(), 460);
+
+        void Resolve(Action proceed)
         {
+            if (!Modal.Contains(dialog)) return;
             Modal.Remove(dialog);
-            if (!StillCurrent()) return;
-            SaveDirtyScenesThen(dirtySlots, switchScene);
-        }, OrigamiVariant.Primary);
-        dialog.Button(Loc.Get("dialog.discard_scene"), () =>
-        {
-            Modal.Remove(dialog);
-            if (StillCurrent()) switchScene();
-        });
+            if (CanSwitch && ReferenceEquals(project, Project.Current) && ReferenceEquals(scene, Scene.Current)
+                && version == EditorSceneManager.ChangeVersion)
+                proceed();
+        }
+
+        dialog.Button(saveAll ? "Save All" : Loc.Get("menu.file.save_scene"), () => Resolve(save), OrigamiVariant.Primary);
+        dialog.Button(Loc.Get("dialog.discard_scene"), () => Resolve(discard));
         dialog.Button(Loc.Get("common.cancel"), () => Modal.Remove(dialog));
         return dialog;
     }

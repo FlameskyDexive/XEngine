@@ -2148,9 +2148,9 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 enabled: !Application.IsPlaying, icon: EditorIcons.FloppyDisk);
 
             builder.Separator();
-            builder.Item("Unload Scene", () => EditorSceneManager.CloseScene(sc, removeScene: false),
+            builder.Item("Unload Scene", () => SceneFileCommands.RequestClose(sc, removeScene: false),
                 enabled: canClose && hasPath, icon: EditorIcons.EyeSlash);
-            builder.Item("Remove Scene", () => EditorSceneManager.CloseScene(sc, removeScene: true),
+            builder.Item("Remove Scene", () => SceneFileCommands.RequestClose(sc, removeScene: true),
                 enabled: canClose, icon: EditorIcons.Trash);
             builder.Item("Discard Changes", () => EditorSceneManager.DiscardSceneChanges(sc),
                 enabled: editMode && row.IsDirty && hasPath, icon: EditorIcons.ArrowsRotate);

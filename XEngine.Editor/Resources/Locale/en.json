@@ -156,6 +156,8 @@
   "dialog.delete_assets": "Delete Assets",
   "dialog.unsaved_scene": "Unsaved Scene Changes",
   "dialog.unsaved_scene_body": "Save changes to “{{name}}” before switching scenes?",
+  "dialog.unsaved_scene_remove": "Save changes to “{{name}}” before removing the scene?",
+  "dialog.unsaved_scene_unload": "Save changes to “{{name}}” before unloading the scene?",
   "dialog.unsaved_sprite_body": "Save changes to “{{name}}” before closing the Sprite Editor?",
   "dialog.discard_scene": "Don’t Save",
   "dialog.scene_in_assets": "Choose a scene path inside the Assets folder.",
