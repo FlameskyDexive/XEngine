@@ -96,13 +96,19 @@ public readonly struct RenderTargetInfo
     public readonly string DepthFormat;
     public readonly int ColorAttachmentCount;
     public readonly bool IsBackbuffer;
+    public readonly int SampleCount;
+    public readonly string[] ColorFormats;
 
     /// <summary>Target came from the transient pool — its contents may be recycled.</summary>
     public readonly bool IsTransient;
 
+    public bool HasDepth => !string.IsNullOrEmpty(DepthFormat);
+    public bool IsDepthOnly => ColorAttachmentCount == 0 && HasDepth;
+
     public RenderTargetInfo(
         string name, uint width, uint height, string colorFormat, string depthFormat,
-        int colorAttachmentCount, bool isBackbuffer, bool isTransient = false)
+        int colorAttachmentCount, bool isBackbuffer, bool isTransient = false,
+        int sampleCount = 1, string[]? colorFormats = null)
     {
         Name = name ?? "";
         Width = width;
@@ -112,6 +118,8 @@ public readonly struct RenderTargetInfo
         ColorAttachmentCount = colorAttachmentCount;
         IsBackbuffer = isBackbuffer;
         IsTransient = isTransient;
+        SampleCount = sampleCount > 0 ? sampleCount : 1;
+        ColorFormats = colorFormats ?? (colorAttachmentCount > 0 && !string.IsNullOrEmpty(colorFormat) ? [colorFormat] : []);
     }
 
     public static RenderTargetInfo Backbuffer(uint width = 0, uint height = 0) =>

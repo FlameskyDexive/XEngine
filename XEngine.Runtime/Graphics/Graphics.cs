@@ -65,7 +65,7 @@ public static unsafe class Graphics
     /// </summary>
     internal static int ResolveMaxQueuedFrames()
     {
-        if (FrameDebugger.IsCapturing)
+        if (FrameDebugger.IsEnabled)
             return 0;
         if (MaxQueuedFrames >= 0)
             return MaxQueuedFrames;

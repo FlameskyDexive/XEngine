@@ -916,14 +916,16 @@ public sealed class CommandBuffer : IDisposable
                          in Float4x4 model = default,
                          PropertyState? instanceProperties = null,
                          int subMeshIndex = -1,
-                         RasterizerState? rasterOverride = null)
-        => TryDrawMesh(mesh, material, passIndex, in model, instanceProperties, subMeshIndex, rasterOverride);
+                         RasterizerState? rasterOverride = null,
+                         string? debugObjectName = null)
+        => TryDrawMesh(mesh, material, passIndex, in model, instanceProperties, subMeshIndex, rasterOverride, debugObjectName);
 
     private bool TryDrawMesh(Mesh mesh, Material material, int passIndex = 0,
                          in Float4x4 model = default,
                          PropertyState? instanceProperties = null,
                          int subMeshIndex = -1,
-                         RasterizerState? rasterOverride = null)
+                         RasterizerState? rasterOverride = null,
+                         string? debugObjectName = null)
     {
         if (mesh == null) throw new ArgumentNullException(nameof(mesh));
         if (material == null) throw new ArgumentNullException(nameof(material));
@@ -971,7 +973,7 @@ public sealed class CommandBuffer : IDisposable
 
         // Annotation is recorded immediately before the draw opcode so the decoder's
         // stream-offset pairing anchors it to exactly this draw.
-        FrameDebugger.RecordDrawAnnotation(this, mesh, material, passIndex);
+        FrameDebugger.RecordDrawAnnotation(this, mesh, material, passIndex, debugObjectName);
 
         bool index32 = mesh.IndexFormat == IndexFormat.UInt32;
         if (subMeshIndex >= 0 && subMeshIndex < mesh.SubMeshCount)
@@ -1080,7 +1082,7 @@ public sealed class CommandBuffer : IDisposable
     private void BlitQuad(Material material, int pass, Texture2D? fallbackSource, bool fromRenderTarget)
     {
         var quad = Mesh.GetFullscreenQuad();
-        if (TryDrawMesh(quad, material, pass) || fallbackSource == null) return;
+        if (TryDrawMesh(quad, material, pass, debugObjectName: "Blit") || fallbackSource == null) return;
         // An asynchronously reloading effect shader cannot write its target.
         // Preserve the input instead of exposing stale pooled pixels to the
         // next pass. Match the respective default Blit overload's UV policy.
@@ -1088,7 +1090,7 @@ public sealed class CommandBuffer : IDisposable
         copy.SetTexture("_MainTex", fallbackSource);
         copy.SetFloat("_FlipY", fromRenderTarget
             ? ResolveDefaultBlitFlipY(Graphics.BackendDevice?.Backend ?? GraphicsBackend.Null) : 0f);
-        DrawMesh(quad, copy);
+        DrawMesh(quad, copy, debugObjectName: "Blit");
     }
 
     /// <summary>Preserve sampled row order with each backend's fullscreen-quad convention.</summary>
@@ -1132,14 +1134,14 @@ public sealed class CommandBuffer : IDisposable
     {
         SetRenderTarget(destination.frameBuffer);
         SetViewport(0, 0, (uint)destination.Width, (uint)destination.Height);
-        DrawMesh(Mesh.GetFullscreenQuad(), material, pass);
+        DrawMesh(Mesh.GetFullscreenQuad(), material, pass, debugObjectName: "Blit");
     }
 
     /// <summary>Fullscreen blit of <paramref name="material"/> into the currently bound
     /// render target. The caller is responsible for binding the target first.</summary>
     public void Blit(Material material, int pass = 0)
     {
-        DrawMesh(Mesh.GetFullscreenQuad(), material, pass);
+        DrawMesh(Mesh.GetFullscreenQuad(), material, pass, debugObjectName: "Blit");
     }
 
     // ─────────────────────── Debug markers ───────────────────────

@@ -113,7 +113,7 @@ public sealed partial class FrameDebuggerPanel
             .Alignment(PaperTextAlignment.MiddleLeft);
     }
 
-    // [ Output | Mesh Preview ] joined full-width segmented control (Unity's two tab buttons).
+    // [ Output | Mesh Preview ] joined full-width segmented control.
     private void DrawOutputTabs(Paper paper, float width, FrameEvent ev)
     {
         bool isDraw = ev.Kind is FrameEventKind.Draw or FrameEventKind.DrawInstanced;
@@ -273,6 +273,18 @@ public sealed partial class FrameDebuggerPanel
         if (snap == null)
             return null;
         RenderTargetInfo info = snap.RenderTarget;
+
+        // Prefer the event-boundary snapshot captured before FinalFrameRestore or transient RT
+        // pool reuse. For depth-only targets (e.g. ShadowAtlas) this returns the copied depth texture.
+        if (FrameDebugger.ActiveSnapshotEventIndex == FrameDebugger.SelectedEventIndex)
+        {
+            Texture2D? eventSnap = info.IsDepthOnly
+                ? FrameDebugger.GetEventDepthSnapshot()
+                : FrameDebugger.GetEventColorSnapshot(0);
+            if (eventSnap != null)
+                return eventSnap;
+        }
+
         if (!info.IsBackbuffer)
         {
             IReadOnlyList<CapturedRenderTarget> targets = capture.RenderTargets;
@@ -281,6 +293,8 @@ public sealed partial class FrameDebuggerPanel
                 if (targets[i].Info.Name != info.Name) continue;
                 if (targets[i].Info.IsTransient)
                     note = "transient RT — contents may have been reused";
+                if (targets[i].Texture is { IsMultisampled: true })
+                    note = "MSAA RT — awaiting event-boundary resolve";
                 return TextureOf(targets[i].Texture);
             }
             note = $"contents of {info.Name} are not available";
@@ -297,8 +311,14 @@ public sealed partial class FrameDebuggerPanel
     private static Texture2D? TextureOf(RenderTexture? rt)
     {
         if (rt == null || rt.IsDisposed) return null;
-        Texture2D tex = rt.MainTexture;
-        return tex.IsDisposed ? null : tex;
+        if (rt.InternalTextures.Length > 0)
+        {
+            Texture2D color = rt.InternalTextures[0];
+            return color.IsDisposed ? null : color;
+        }
+        if (rt.HasDepthAttachment && rt.InternalDepth != null && !rt.InternalDepth.IsDisposed)
+            return rt.InternalDepth;
+        return null;
     }
 
     /// <summary>RT dropdown: "RT 0" (bound target) + every distinct capture RT.</summary>
@@ -316,7 +336,7 @@ public sealed partial class FrameDebuggerPanel
         }
     }
 
-    /// <summary>Unity behavior: the RT preview follows the selected event's render target.</summary>
+    /// <summary>Keep the RT preview synchronized with the selected event's render target.</summary>
     private void FollowSelectedRt()
     {
         _rtIndex = 0;

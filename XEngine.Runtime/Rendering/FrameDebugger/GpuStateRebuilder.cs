@@ -12,6 +12,7 @@ namespace XEngine.Runtime.Rendering;
 public sealed class GpuStateSnapshot
 {
     public RenderTargetInfo RenderTarget { get; init; } = RenderTargetInfo.Backbuffer();
+    public Resources.RenderTexture? RenderTargetTexture { get; init; }
     public RasterizerState Raster { get; init; } = new();
     public string ShaderLabel { get; init; } = "";
     public string ShaderAssetName { get; init; } = "";
@@ -33,9 +34,17 @@ public sealed class GpuStateSnapshot
     public uint ViewportW { get; init; }
     public uint ViewportH { get; init; }
     public bool ScissorEnabled { get; init; }
+    public int ScissorX { get; init; }
+    public int ScissorY { get; init; }
+    public uint ScissorW { get; init; }
+    public uint ScissorH { get; init; }
     public Topology Topology { get; init; }
     public uint IndexCount { get; init; }
     public uint InstanceCount { get; init; }
+    public uint StartIndex { get; init; }
+    public int BaseVertex { get; init; }
+    public int DrawArraysFirst { get; init; }
+    public bool Index32Bit { get; init; }
     public DrawAnnotation? Annotation { get; init; }
     public FrameEventKind EventKind { get; init; }
     public string EventLabel { get; init; } = "";
@@ -71,6 +80,7 @@ public static class GpuStateRebuilder
         int endOp = leaf.OpIndex;
 
         RenderTargetInfo rt = RenderTargetInfo.Backbuffer();
+        Resources.RenderTexture? rtTex = null;
         RasterizerState raster = new();
         string shaderLabel = "";
         string shaderAsset = "";
@@ -90,8 +100,12 @@ public static class GpuStateRebuilder
         int vpX = 0, vpY = 0;
         uint vpW = 0, vpH = 0;
         bool scissor = false;
+        int scX = 0, scY = 0;
+        uint scW = 0, scH = 0;
         Topology topo = Topology.Triangles;
-        uint indexCount = 0, instanceCount = 0;
+        uint indexCount = 0, instanceCount = 0, startIndex = 0;
+        int baseVertex = 0, drawArraysFirst = 0;
+        bool index32Bit = false;
         bool clearedColor = false, clearedDepth = false, clearedStencil = false;
         Color passClearColor = default;
         float passClearDepth = 1f;
@@ -110,6 +124,7 @@ public static class GpuStateRebuilder
                     if (op.RenderTarget.HasValue)
                     {
                         rt = op.RenderTarget.Value;
+                        rtTex = op.RenderTargetTexture;
                         clearedColor = false;
                         clearedDepth = false;
                         clearedStencil = false;
@@ -120,6 +135,7 @@ public static class GpuStateRebuilder
                     break;
                 case CommandOpcode.SetScissor:
                     scissor = true;
+                    scX = op.ScissorX; scY = op.ScissorY; scW = op.ScissorW; scH = op.ScissorH;
                     break;
                 case CommandOpcode.DisableScissor:
                     scissor = false;
@@ -235,12 +251,22 @@ public static class GpuStateRebuilder
                     topo = op.Topology;
                     indexCount = op.IndexCount != 0 ? op.IndexCount : op.DrawArraysCount;
                     instanceCount = op.InstanceCount;
+                    startIndex = op.StartIndex;
+                    baseVertex = op.BaseVertex;
+                    drawArraysFirst = op.DrawArraysFirst;
+                    index32Bit = op.Index32Bit;
                     annotation = op.Annotation;
                     break;
                 case CommandOpcode.SetComputeShader:
+                    shaderLabel = op.ShaderLabel ?? op.Label ?? shaderLabel;
+                    if (!string.IsNullOrEmpty(op.ShaderAssetName))
+                        shaderAsset = op.ShaderAssetName!;
+                    shaderPassName = op.ShaderPassName ?? "";
+                    variantKeywords = op.VariantKeywords ?? "";
+                    break;
                 case CommandOpcode.DispatchCompute:
                 case CommandOpcode.DispatchIndirect:
-                    shaderLabel = op.Label ?? shaderLabel;
+                    // Keep the compute shader label captured by SetComputeShader.
                     break;
             }
         }
@@ -248,6 +274,7 @@ public static class GpuStateRebuilder
         var snap = new GpuStateSnapshot
         {
             RenderTarget = rt,
+            RenderTargetTexture = rtTex,
             Raster = raster,
             ShaderLabel = shaderLabel,
             ShaderAssetName = shaderAsset,
@@ -261,9 +288,17 @@ public static class GpuStateRebuilder
             ViewportW = vpW,
             ViewportH = vpH,
             ScissorEnabled = scissor,
+            ScissorX = scX,
+            ScissorY = scY,
+            ScissorW = scW,
+            ScissorH = scH,
             Topology = topo,
             IndexCount = indexCount,
             InstanceCount = instanceCount,
+            StartIndex = startIndex,
+            BaseVertex = baseVertex,
+            DrawArraysFirst = drawArraysFirst,
+            Index32Bit = index32Bit,
             Annotation = annotation ?? leaf.Annotation,
             EventKind = leaf.Kind,
             EventLabel = leaf.Label,

@@ -32,6 +32,15 @@ public static class FrameDebugger
     private static int s_mainThreadId = -1;
     private static FrameCapture? s_lastCapture;
     private static FrameCaptureBuilder? s_builder;
+    private static readonly FrameDebuggerSnapshotStore s_snapshots = new();
+    private static readonly RenderTexture?[] s_scopeFallbackTargets = new RenderTexture?[ScopeKindCount];
+    private static int s_diffPrevEnabled;
+    private static int s_capturingPrevSnapshot; // 1 while executing the N-1 snapshot pass
+    private static int s_snapshotSuspended;
+    private static int s_cachedSelectedEvent = -1;
+    private static FrameCapture? s_cachedSelectedCapture;
+    private static RenderTexture? s_cachedSelectedRt;
+    private static FrameDebuggerScopeKind s_cachedSelectedScope;
 
     // Truncate-replay counters, one per FrameDebuggerScopeKind. "live" counts leaf GPU ops the
     // backends see this frame; "allowed" is the per-scope prefix length implied by the selected
@@ -43,6 +52,57 @@ public static class FrameDebugger
     // submissions from other threads read scope None by design).
     private static readonly FrameDebuggerScopeKind[] s_scopeStack = new FrameDebuggerScopeKind[16];
     private static int s_scopeDepth;
+
+    [OnAssemblyUnload]
+    internal static void OnAssemblyUnloadCleanup()
+    {
+        Disable();
+    }
+
+    /// <summary>When enabled, captures an additional snapshot at <c>SelectedEventIndex - 1</c>
+    /// so the preview viewport can compute pixel diffs against the previous event.</summary>
+    public static bool DiffPrevEventEnabled
+    {
+        get => Volatile.Read(ref s_diffPrevEnabled) != 0;
+        set
+        {
+            int next = value ? 1 : 0;
+            if (Volatile.Read(ref s_diffPrevEnabled) == next) return;
+            Volatile.Write(ref s_diffPrevEnabled, next);
+            if (value && IsEnabled && s_lastCapture != null && SelectedEventIndex > 0)
+            {
+                Volatile.Write(ref s_capturingPrevSnapshot, 1);
+                RecomputeAllowedCounts();
+            }
+            else
+            {
+                Volatile.Write(ref s_capturingPrevSnapshot, 0);
+                RecomputeAllowedCounts();
+            }
+        }
+    }
+
+    /// <summary>True when a 2-phase prev-event snapshot frame is still pending so the editor
+    /// should repaint one more frame to settle both current and previous event snapshots.</summary>
+    public static bool NeedsFollowUpSnapshotFrame => Volatile.Read(ref s_capturingPrevSnapshot) != 0;
+
+    public static int ActiveSnapshotEventIndex => s_snapshots.CapturedEventIndex;
+    public static int ActiveSnapshotColorCount => s_snapshots.ColorAttachmentCount;
+    public static bool HasEventDepthSnapshot => s_snapshots.HasDepthSnapshot;
+
+    public static Texture2D? GetEventColorSnapshot(int attachmentIndex = 0) => s_snapshots.GetColorTexture(attachmentIndex);
+    public static Texture2D? GetEventDepthSnapshot() => s_snapshots.GetDepthTexture();
+    public static Texture2D? GetPrevEventColorSnapshot() => s_snapshots.GetPrevColorTexture();
+
+    /// <summary>Registers the display render target for a rendering scope (e.g. GameView's RT)
+    /// so backbuffer-targeted events inside that scope can still be snapshotted before post-scope
+    /// restores overwrite the target.</summary>
+    public static void RegisterScopeFallbackTarget(FrameDebuggerScopeKind scope, RenderTexture? rt)
+    {
+        int k = (int)scope;
+        if ((uint)k < ScopeKindCount)
+            s_scopeFallbackTargets[k] = rt;
+    }
 
     /// <summary>True while the debugger is armed (capture and/or truncate preview).</summary>
     public static bool IsEnabled => Volatile.Read(ref s_enabled) != 0;
@@ -75,7 +135,17 @@ public static class FrameDebugger
         {
             int max = s_lastCapture?.LeafEvents.Count ?? 0;
             int clamped = max <= 0 ? 0 : Math.Clamp(value, 0, max - 1);
+            int prev = Volatile.Read(ref s_selectedEvent);
             Volatile.Write(ref s_selectedEvent, clamped);
+            if (prev != clamped)
+            {
+                s_cachedSelectedEvent = -1;
+                s_snapshots.Invalidate();
+                if (Volatile.Read(ref s_diffPrevEnabled) != 0 && clamped > 0)
+                    Volatile.Write(ref s_capturingPrevSnapshot, 1);
+                else
+                    Volatile.Write(ref s_capturingPrevSnapshot, 0);
+            }
             RecomputeAllowedCounts();
         }
     }
@@ -94,8 +164,101 @@ public static class FrameDebugger
 
     public static void EndTargetScope()
     {
+        FrameDebuggerScopeKind ending = FrameDebuggerScopeKind.None;
         if (s_scopeDepth > 0)
+        {
+            int idx = Math.Min(s_scopeDepth, s_scopeStack.Length) - 1;
+            ending = s_scopeStack[idx];
             s_scopeDepth--;
+        }
+
+        // Capture event-boundary snapshot right before the scope ends and before GameView's
+        // FinalFrameRestore or subsequent scopes overwrite the render target.
+        if (ending != FrameDebuggerScopeKind.None
+            && Volatile.Read(ref s_enabled) != 0
+            && Volatile.Read(ref s_capturing) == 0
+            && s_scopeDepth == 0
+            && !s_snapshots.CapturedThisFrame)
+        {
+            TryCaptureScopeEndSnapshot(ending);
+        }
+    }
+
+    /// <summary>Called by <see cref="RenderTexture.ReleaseTemporaryRT"/> before returning a
+    /// transient RT to the pool. Snapshots it immediately if it is the selected event's active
+    /// target, preventing pool reuse from corrupting the Frame Debugger preview.</summary>
+    internal static void TrySnapshotRenderTextureBeforeRelease(RenderTexture rt)
+    {
+        if (Volatile.Read(ref s_enabled) == 0 || Volatile.Read(ref s_capturing) != 0) return;
+        if (s_snapshots.CapturedThisFrame || Volatile.Read(ref s_snapshotSuspended) != 0) return;
+        if (s_lastCapture == null) return;
+
+        EnsureSelectedTargetCached();
+        if (s_cachedSelectedRt == null || !ReferenceEquals(s_cachedSelectedRt, rt)) return;
+        CaptureSnapshotSuspended(rt);
+    }
+
+    private static void TryCaptureScopeEndSnapshot(FrameDebuggerScopeKind endingScope)
+    {
+        if (s_lastCapture == null || Volatile.Read(ref s_snapshotSuspended) != 0) return;
+        EnsureSelectedTargetCached();
+        if (s_cachedSelectedScope != endingScope) return;
+
+        RenderTexture? rt = s_cachedSelectedRt;
+        if (rt == null || rt.IsDisposed)
+            rt = s_scopeFallbackTargets[(int)endingScope];
+        if (rt == null || rt.IsDisposed) return;
+
+        CaptureSnapshotSuspended(rt);
+    }
+
+    private static void CaptureSnapshotSuspended(RenderTexture rt)
+    {
+        bool isPrev = Volatile.Read(ref s_capturingPrevSnapshot) != 0;
+        int targetEvent = isPrev ? Math.Max(0, Volatile.Read(ref s_selectedEvent) - 1) : Volatile.Read(ref s_selectedEvent);
+
+        int savedDepth = s_scopeDepth;
+        s_scopeDepth = 0;
+        Volatile.Write(ref s_snapshotSuspended, 1);
+        try
+        {
+            s_snapshots.CaptureFrom(rt, targetEvent, isPrev);
+        }
+        finally
+        {
+            Volatile.Write(ref s_snapshotSuspended, 0);
+            s_scopeDepth = savedDepth;
+        }
+    }
+
+    private static void EnsureSelectedTargetCached()
+    {
+        FrameCapture? capture = s_lastCapture;
+        int sel = Volatile.Read(ref s_selectedEvent);
+        bool isPrev = Volatile.Read(ref s_capturingPrevSnapshot) != 0;
+        int effectiveSel = isPrev ? Math.Max(0, sel - 1) : sel;
+        if (ReferenceEquals(s_cachedSelectedCapture, capture) && s_cachedSelectedEvent == effectiveSel)
+            return;
+
+        s_cachedSelectedCapture = capture;
+        s_cachedSelectedEvent = effectiveSel;
+        s_cachedSelectedRt = null;
+        s_cachedSelectedScope = FrameDebuggerScopeKind.None;
+
+        if (capture == null || capture.LeafEvents.Count == 0) return;
+        int clamped = Math.Clamp(effectiveSel, 0, capture.LeafEvents.Count - 1);
+        FrameEvent ev = capture.LeafEvents[clamped];
+        s_cachedSelectedScope = ev.Scope;
+
+        for (int i = ev.OpIndex; i >= 0; i--)
+        {
+            CapturedOp op = capture.Ops[i];
+            if (op.Opcode is CommandOpcode.SetRenderTarget or CommandOpcode.SetRenderTargets)
+            {
+                s_cachedSelectedRt = op.RenderTargetTexture;
+                break;
+            }
+        }
     }
 
     /// <summary>Scope stamped onto a command buffer at submit time. None whenever the debugger
@@ -105,6 +268,7 @@ public static class FrameDebugger
         get
         {
             if (Volatile.Read(ref s_enabled) == 0) return FrameDebuggerScopeKind.None;
+            if (Volatile.Read(ref s_snapshotSuspended) != 0) return FrameDebuggerScopeKind.None;
             if (Environment.CurrentManagedThreadId != s_mainThreadId) return FrameDebuggerScopeKind.None;
             int depth = s_scopeDepth;
             if (depth > 0) return s_scopeStack[Math.Min(depth, s_scopeStack.Length) - 1];
@@ -148,8 +312,14 @@ public static class FrameDebugger
         Volatile.Write(ref s_capturing, 0);
         Volatile.Write(ref s_pendingCapture, 0);
         Volatile.Write(ref s_captureStale, 0);
+        Volatile.Write(ref s_capturingPrevSnapshot, 0);
         s_builder = null;
         s_lastCapture = null;
+        s_cachedSelectedCapture = null;
+        s_cachedSelectedRt = null;
+        s_cachedSelectedEvent = -1;
+        s_snapshots.Dispose();
+        Array.Clear(s_scopeFallbackTargets);
         Volatile.Write(ref s_selectedEvent, 0);
         for (int k = 0; k < ScopeKindCount; k++)
         {
@@ -223,6 +393,7 @@ public static class FrameDebugger
     {
         s_mainThreadId = Environment.CurrentManagedThreadId;
         Volatile.Write(ref s_insideFrame, 1);
+        s_snapshots.CapturedThisFrame = false;
         for (int k = 0; k < ScopeKindCount; k++)
             Volatile.Write(ref s_liveCounters[k], 0);
         if (Volatile.Read(ref s_enabled) == 0) return;
@@ -230,6 +401,9 @@ public static class FrameDebugger
 
         Volatile.Write(ref s_pendingCapture, 0);
         Volatile.Write(ref s_capturing, 1);
+        s_snapshots.Invalidate();
+        s_cachedSelectedCapture = null;
+        s_cachedSelectedEvent = -1;
         s_builder = new FrameCaptureBuilder(CaptureScope);
     }
 
@@ -246,11 +420,23 @@ public static class FrameDebugger
             FrameCapture capture = builder.Build();
             VerifyCaptureIndexMapping(capture);
             s_lastCapture = capture;
+            s_cachedSelectedCapture = null;
+            s_cachedSelectedEvent = -1;
             if (Volatile.Read(ref s_selectedEvent) >= capture.LeafEvents.Count)
                 Volatile.Write(ref s_selectedEvent, Math.Max(0, capture.LeafEvents.Count - 1));
+            if (Volatile.Read(ref s_diffPrevEnabled) != 0 && Volatile.Read(ref s_selectedEvent) > 0)
+                Volatile.Write(ref s_capturingPrevSnapshot, 1);
             RecomputeAllowedCounts();
             Volatile.Write(ref s_captureStale, 0);
             return;
+        }
+
+        // If we just completed the N-1 snapshot replay frame, advance immediately to N for next frame.
+        if (Volatile.Read(ref s_capturingPrevSnapshot) != 0 && s_snapshots.CapturedThisFrame)
+        {
+            Volatile.Write(ref s_capturingPrevSnapshot, 0);
+            s_cachedSelectedEvent = -1;
+            RecomputeAllowedCounts();
         }
 
         DetectStaleCapture();
@@ -324,6 +510,8 @@ public static class FrameDebugger
         if (capture != null)
         {
             int sel = Volatile.Read(ref s_selectedEvent);
+            if (Volatile.Read(ref s_capturingPrevSnapshot) != 0 && sel > 0)
+                sel--;
             IReadOnlyList<FrameEvent> leaves = capture.LeafEvents;
             for (int i = 0; i <= sel && i < leaves.Count; i++)
                 counts[(int)leaves[i].Scope]++;
@@ -435,9 +623,37 @@ internal sealed class FrameCaptureBuilder
             BeginGroup(cbName);
         int startOp = _ops.Count;
         CommandBufferDecoder.Decode(cmd, cbName, cmd.DrawAnnotations, _ops, _owned);
+        int sampleDepthPushed = 0;
+        bool skippedOuterSample = false;
         for (int i = startOp; i < _ops.Count; i++)
         {
             CapturedOp op = _ops[i];
+            if (op.Opcode == CommandOpcode.BeginSample)
+            {
+                // CommandBuffer construction auto-emits BeginSample(cbName) and Submit closes it;
+                // skip that outer duplicate so inner user/pass BeginSample pairs form crisp groups.
+                if (i == startOp && string.Equals(op.Label, cbName, StringComparison.Ordinal))
+                {
+                    skippedOuterSample = true;
+                    continue;
+                }
+                BeginGroup(string.IsNullOrEmpty(op.Label) ? "Sample" : op.Label);
+                sampleDepthPushed++;
+                continue;
+            }
+            if (op.Opcode == CommandOpcode.EndSample)
+            {
+                if (sampleDepthPushed > 0)
+                {
+                    EndGroup();
+                    sampleDepthPushed--;
+                }
+                else if (skippedOuterSample)
+                {
+                    skippedOuterSample = false;
+                }
+                continue;
+            }
             if (op.RenderTarget is { IsBackbuffer: false } rtInfo && _renderTargetNames.Add(rtInfo.Name))
                 _renderTargets.Add(new CapturedRenderTarget { Info = rtInfo, Texture = op.RenderTargetTexture });
             if (!op.ShowInTree) continue;
@@ -473,6 +689,11 @@ internal sealed class FrameCaptureBuilder
             });
             if (isDraw)
                 _drawCount++;
+        }
+        while (sampleDepthPushed > 0)
+        {
+            EndGroup();
+            sampleDepthPushed--;
         }
         if (ownGroup)
             EndGroup();

@@ -368,9 +368,15 @@ public static class CommandBufferDecoder
             case CommandOpcode.SetComputeShader:
             {
                 object? shader = objects[ReadU16(stream, ref pos)];
-                c.VisibleKind = FrameEventKind.SetShader;                c.Label = shader is ShaderVariant variant
-                    ? $"SetComputeShader #{variant.Id}"
-                    : "SetComputeShader";
+                c.ShaderLabel = DescribeShader(shader);
+                if (shader is ShaderVariant sv && sv.SourcePass != null)
+                {
+                    c.ShaderAssetName = sv.SourcePass.ShaderName;
+                    c.ShaderPassName = sv.SourcePass.Name;
+                    c.VariantKeywords = sv.SourceKeywords;
+                }
+                c.VisibleKind = FrameEventKind.SetShader;
+                c.Label = $"SetComputeShader {c.ShaderLabel}";
                 break;
             }
             case CommandOpcode.DispatchCompute:
@@ -471,6 +477,20 @@ public static class CommandBufferDecoder
                 c.Label = rtPipe != null
                     ? $"DispatchRays {rtPipe.Description.Name} {w}x{h}x{d} (miss={missIdx})"
                     : $"DispatchRays {w}x{h}x{d} (miss={missIdx})";
+                break;
+            }
+            case CommandOpcode.BeginOcclusionQuery:
+            {
+                ulong queryId = unchecked((ulong)ReadI64(stream, ref pos));
+                c.VisibleKind = FrameEventKind.UpdateResource;
+                c.Label = $"BeginOcclusionQuery #{queryId}";
+                break;
+            }
+            case CommandOpcode.EndOcclusionQuery:
+            {
+                ulong queryId = unchecked((ulong)ReadI64(stream, ref pos));
+                c.VisibleKind = FrameEventKind.UpdateResource;
+                c.Label = $"EndOcclusionQuery #{queryId}";
                 break;
             }
             case CommandOpcode.BeginSample:
@@ -606,12 +626,16 @@ public static class CommandBufferDecoder
         string colorFormat = "";
         string depthFormat = "";
         int colorCount = 0;
+        int sampleCount = 1;
         string name = string.IsNullOrEmpty(fb.DebugName) ? $"FBO {fb.Width}x{fb.Height}" : fb.DebugName!;
         GraphicsFrameBuffer.Attachment[] attachments = fb.Attachments;
+        var colorFormatsList = new List<string>(attachments.Length);
         for (int i = 0; i < attachments.Length; i++)
         {
             GraphicsFrameBuffer.Attachment a = attachments[i];
             GraphicsTexture? tex = a.Texture;
+            if (tex != null && tex.SampleCount > sampleCount)
+                sampleCount = (int)tex.SampleCount;
             string fmt = tex?.ImageFormat.ToString() ?? "?";
             if (a.IsDepth)
                 depthFormat = fmt;
@@ -619,13 +643,16 @@ public static class CommandBufferDecoder
             {
                 if (colorCount == 0)
                     colorFormat = fmt;
+                colorFormatsList.Add(fmt);
                 colorCount++;
             }
         }
 
         return new RenderTargetInfo(
             name, fb.Width, fb.Height, colorFormat, depthFormat, colorCount,
-            isBackbuffer: false, isTransient: transient);
+            isBackbuffer: false, isTransient: transient,
+            sampleCount: sampleCount,
+            colorFormats: colorFormatsList.Count > 0 ? colorFormatsList.ToArray() : []);
     }
 
     private static PropertyState? CloneOwned(PropertyState? source, List<PropertyState> owned)
@@ -677,6 +704,7 @@ public static class CommandBufferDecoder
     private static byte ReadU8(ReadOnlySpan<byte> s, ref int pos) { byte v = s[pos]; pos += 1; return v; }
     private static ushort ReadU16(ReadOnlySpan<byte> s, ref int pos) { var v = MemoryMarshal.Read<ushort>(s.Slice(pos)); pos += sizeof(ushort); return v; }
     private static int ReadI32(ReadOnlySpan<byte> s, ref int pos) { var v = MemoryMarshal.Read<int>(s.Slice(pos)); pos += sizeof(int); return v; }
+    private static long ReadI64(ReadOnlySpan<byte> s, ref int pos) { var v = MemoryMarshal.Read<long>(s.Slice(pos)); pos += sizeof(long); return v; }
     private static uint ReadU32(ReadOnlySpan<byte> s, ref int pos) { var v = MemoryMarshal.Read<uint>(s.Slice(pos)); pos += sizeof(uint); return v; }
     private static float ReadF32(ReadOnlySpan<byte> s, ref int pos) { var v = MemoryMarshal.Read<float>(s.Slice(pos)); pos += sizeof(float); return v; }
 

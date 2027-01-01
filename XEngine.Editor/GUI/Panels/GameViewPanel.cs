@@ -345,7 +345,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                 _captureRequests.Complete(null);
 
             // Frame Debugger armed: render every frame so the capture sees the cameras and the
-            // truncated replay refreshes the target at the selected event (Unity behavior).
+            // truncated replay refreshes the target at the selected event.
             // Disabling on-demand rendering also renders every presented frame.
             bool scheduled = _renderSchedule.ShouldRender(
                 playing || FrameDebugger.IsEnabled || !EditorSettings.Instance.OnDemandRendering,
@@ -364,6 +364,9 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
             if (!playing && _clearEveryFrameInEditMode && (dueForRender || (!hasCameras && _targetContainsFrame)))
                 ClearGameTarget();
 
+            if (FrameDebugger.IsEnabled)
+                FrameDebugger.RegisterScopeFallbackTarget(FrameDebuggerScopeKind.GameView, _rt);
+
             if (dueForRender)
             {
                 using var profilerScope = EditorProfiler.BeginCpuScope("GameView");
@@ -380,6 +383,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                 _gamePaperRenderer!.UpdateProjection(rtW, rtH);
                 _gamePaperRenderer.SetRenderTarget(_rt.frameBuffer);
 
+                FrameDebugger.RegisterScopeFallbackTarget(FrameDebuggerScopeKind.GameView, _rt);
                 FrameDebugger.BeginTargetScope(FrameDebuggerScopeKind.GameView);
                 FrameDebugger.BeginGroup("UI Overlays (Game)");
                 bool paperFrameStarted = false;
@@ -421,11 +425,11 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                 }
             }
 
-            // Frame Debugger display model (Unity parity): the panel preview shows the state at
-            // the selected event (live truncated RTs); THIS view always shows the frame's FINAL
-            // image. The capture frame executes every op, so its end-of-frame content IS the
-            // final image — snapshot it; replay frames (whose FinalBlit may be truncated away)
-            // restore it. Submissions are scope-None, so never captured or truncated.
+            // Frame Debugger display model: the panel preview shows the event-boundary snapshot
+            // captured at the selected event; THIS view always shows the frame's FINAL image.
+            // The capture frame executes every op, so its end-of-frame content IS the final image —
+            // snapshot it; replay frames (whose FinalBlit may be truncated away) restore it.
+            // Submissions are scope-None, so never captured or truncated.
             if (_rt != null && hasCameras && FrameDebugger.IsEnabled
                 && FrameDebugger.CaptureScope == FrameDebuggerCaptureScope.GameRendering)
             {

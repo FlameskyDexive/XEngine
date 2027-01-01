@@ -74,6 +74,7 @@ public static class ShadowAtlas
         size = requestedSize;
 
         atlas = new RenderTexture(size, size, true, []);
+        atlas.SetDebugName("ShadowAtlas");
 
         ConfigureDepthSampler(atlas.InternalDepth);
 
@@ -156,6 +157,7 @@ public static class ShadowAtlas
         {
             staticCacheAtlas?.Dispose();
             staticCacheAtlas = new RenderTexture(size, size, true, []);
+            staticCacheAtlas.SetDebugName("ShadowAtlas.StaticCache");
             ConfigureDepthSampler(staticCacheAtlas.InternalDepth);
             staticCacheValid = false;
         }

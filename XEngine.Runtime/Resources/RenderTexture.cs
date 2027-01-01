@@ -302,6 +302,8 @@ public sealed class RenderTexture : EngineObject, ISerializable
         if (renderTexture.IsDisposed)
             return;
 
+        FrameDebugger.TrySnapshotRenderTextureBeforeRelease(renderTexture);
+
         var key = new RenderTextureKey(
             renderTexture.Width,
             renderTexture.Height,

@@ -845,6 +845,7 @@ internal sealed unsafe class D3D11CommandTranslator
                 {
                     _ = (GpuBarrierKind)ReadU8(stream, ref pos);
                     _ = objects[ReadU16(stream, ref pos)];
+                    if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                     // D3D11 immediate context tracks resource dependencies implicitly; UAV/SRV
                     // hazards are handled explicitly at bind/dispatch boundaries.
                     break;
@@ -852,14 +853,12 @@ internal sealed unsafe class D3D11CommandTranslator
                 case CommandOpcode.BeginOcclusionQuery:
                 {
                     ulong queryId = unchecked((ulong)ReadI64(stream, ref pos));
-                    if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                     _device.BeginOcclusionQuery(queryId);
                     break;
                 }
                 case CommandOpcode.EndOcclusionQuery:
                 {
                     ulong queryId = unchecked((ulong)ReadI64(stream, ref pos));
-                    if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                     _device.EndOcclusionQuery(queryId);
                     break;
                 }

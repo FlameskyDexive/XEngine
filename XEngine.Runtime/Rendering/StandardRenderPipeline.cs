@@ -3417,16 +3417,17 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             // Rect clipping remains per-fragment so it follows rotation, scale and rounded corners.
             // Stencil masks alter only the backend-neutral raster state for this draw; the UI shader
             // and Canvas node remain package-agnostic.
+            string? uiLabel = FrameDebugger.IsCapturing ? $"UI Batch #{i}" : null;
             if (item.Clip.UsesStencil)
             {
                 CanvasClipState itemClip = item.Clip;
                 RasterizerState raster = material.Shader.GetPass(uiPass).State;
                 ConfigureUIStencilState(in itemClip, ref raster);
-                cmd.DrawMesh(mesh, material, uiPass, model, properties, rasterOverride: raster);
+                cmd.DrawMesh(mesh, material, uiPass, model, properties, rasterOverride: raster, debugObjectName: uiLabel);
             }
             else
             {
-                cmd.DrawMesh(mesh, material, uiPass, model, properties);
+                cmd.DrawMesh(mesh, material, uiPass, model, properties, debugObjectName: uiLabel);
             }
             RenderStats.RecordUIDraw(item.VertexCount, item.IndexCount);
             RenderStats.RecordUIBatch();

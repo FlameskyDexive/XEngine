@@ -74,6 +74,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         ReadOnlySpan<byte> stream = commandBuffer._stream.AsSpan(0, commandBuffer._streamPos);
         List<object?> objects = commandBuffer._objects;
         TransientStore store = commandBuffer._store;
+        FrameDebuggerScopeKind fdScope = commandBuffer._fdScopeKind;
         int pos = 0;
         _encoder = 0;
         _pass = 0;
@@ -273,12 +274,14 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         // WebGPU reports a single-sample-only capability mask, so the pipeline
                         // clamps MSAA to 1x and never records this opcode.
                         SkipOpcode(op, stream, ref pos, objects, store);
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         throw new NotSupportedException(
                             "WebGPU multisample resolve is not implemented; this device reports single-sample targets only.");
                     }
                     case CommandOpcode.SetRenderTarget:
                     {
                         var target = objects[ReadU16(stream, ref pos)] as GraphicsFrameBuffer;
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         BindPendingRenderTarget(target);
                         _pendingReadTarget = target;
                         break;
@@ -287,6 +290,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     {
                         var drawTarget = objects[ReadU16(stream, ref pos)] as GraphicsFrameBuffer;
                         var readTarget = objects[ReadU16(stream, ref pos)] as GraphicsFrameBuffer;
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         BindPendingRenderTarget(drawTarget);
                         _pendingReadTarget = readTarget;
                         break;
@@ -327,6 +331,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         float a = ReadF32(stream, ref pos);
                         float depth = ReadF32(stream, ref pos);
                         int stencil = ReadI32(stream, ref pos);
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         RecordClear(flags, r, g, b, a, depth, stencil);
                         break;
                     }
@@ -342,6 +347,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         int dstHeight = ReadI32(stream, ref pos);
                         ClearFlags mask = (ClearFlags)ReadU8(stream, ref pos);
                         _ = ReadU8(stream, ref pos);
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         BlitFramebuffer(
                             srcX, srcY, srcWidth, srcHeight,
                             dstX, dstY, dstWidth, dstHeight,
@@ -427,6 +433,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         uint x = ReadU32(stream, ref pos);
                         uint y = ReadU32(stream, ref pos);
                         uint z = ReadU32(stream, ref pos);
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         DispatchCompute(x, y, z);
                         break;
                     }
@@ -434,6 +441,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     {
                         var args = objects[ReadU16(stream, ref pos)] as GraphicsBuffer;
                         uint offset = ReadU32(stream, ref pos);
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         DispatchCompute(0, 0, 0, RequireIndirectBuffer(args, offset, 3 * sizeof(uint)), offset);
                         break;
                     }
@@ -441,6 +449,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         // WebGPU inserts transitions at pass boundaries. Each dispatch ends its own pass.
                         _ = ReadU8(stream, ref pos);
                         _ = ReadU16(stream, ref pos);
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         EndPass();
                         break;
                     case CommandOpcode.DrawIndexedIndirect:
@@ -450,6 +459,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         var args = objects[ReadU16(stream, ref pos)] as GraphicsBuffer;
                         uint offset = ReadU32(stream, ref pos);
                         bool index32Bit = ReadU8(stream, ref pos) != 0;
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         Draw(vao, topology, true, index32Bit, 0, 0, 0, 0, 0,
                             indirectBuffer: RequireIndirectBuffer(args, offset, 5 * sizeof(uint)), indirectOffset: offset);
                         break;
@@ -460,6 +470,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         Topology topology = (Topology)ReadU8(stream, ref pos);
                         int first = ReadI32(stream, ref pos);
                         uint count = ReadU32(stream, ref pos);
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         Draw(vao, topology, indexed: false, index32Bit: false, count, instanceCount: 1, firstIndex: 0, baseVertex: 0, firstVertex: first);
                         break;
                     }
@@ -471,6 +482,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         uint startIndex = ReadU32(stream, ref pos);
                         int baseVertex = ReadI32(stream, ref pos);
                         bool index32Bit = ReadU8(stream, ref pos) != 0;
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         Draw(vao, topology, indexed: true, index32Bit, indexCount, instanceCount: 1, startIndex, baseVertex, firstVertex: 0);
                         break;
                     }
@@ -484,6 +496,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         int baseVertex = ReadI32(stream, ref pos);
                         bool index32Bit = ReadU8(stream, ref pos) != 0;
                         uint firstInstance = ReadU32(stream, ref pos);
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         Draw(vao, topology, indexed: true, index32Bit, indexCount, instanceCount, startIndex, baseVertex, firstVertex: 0, firstInstance: firstInstance, isInstanced: true);
                         break;
                     }
