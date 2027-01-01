@@ -64,6 +64,8 @@ int i = text.FindIntersectingLink(e.DesignPosition);
 ## Controls
 
 - `Button`, `Toggle`, `ToggleGroup`, `Slider`, `Scrollbar`, `ScrollRect`.
+- `ScrollRect` also raises `OnDragBegan` / `OnDragEnded` / `OnWheelScrolled`, and `MoveContentTo(Float2)` moves the content to an anchored position with the same clamping as user scrolling (for snap and scroll-to-item hosts).
+- `ListView` — virtualized one-dimensional list next to a `ScrollRect`: only the items near the viewport exist, the rest are represented by their sizes, so 100,000 items cost a dozen GameObjects. Bind it with `Init(itemCount, (view, index) => ...)`, take an instance with `NewItem(templateName)` inside the callback (`ListItem.IsNew` tells a fresh instance from a pooled one) and fill it. Items may differ in template (`ItemTemplates`, scene templates or prefabs), size (`SetItemSize` / `NotifyItemSizeChanged`), and gap (`ItemTemplateData.Padding`, `ListItem.Padding`). `Arrange` lays items TopToBottom, BottomToTop, LeftToRight or RightToLeft; `NormalizedPosition` is direction-aware (0 = first item, 1 = last). `SetItemCount(count, resetPosition)`, `RefreshItem`, `RefreshAllShownItems`, `GetShownItem(index)`, `ShownItems`, `FirstShownItemIndex` / `LastShownItemIndex`; `ItemClicked` / `ItemLongPressed` events. Create it from `GameObject/UI/List View`; the shared half lives in `ItemsView`, positions in `ItemPositionManager` (O(log n) Fenwick tree). The per-frame pass allocates nothing in steady state.
 - `InputField` — `ContentType` / `KeyboardType` filter committed text and select the soft keyboard.
 - `Dropdown` — requires the package item template and overlay root. Create it from `GameObject/UI/Dropdown`.
 - `EventTrigger` — pointer, drag, scroll, drop, selection, move, submit, cancel.

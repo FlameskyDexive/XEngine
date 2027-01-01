@@ -1,0 +1,25 @@
+{
+  "root": {
+    "id": "listView",
+    "name": "List View",
+    "rect": { "size": [240, 320] },
+    "components": [ { "type": "Image", "properties": { "Color": [0.14, 0.14, 0.17, 1] } }, { "type": "ScrollRect", "properties": { "Horizontal": false } }, { "type": "ListView" } ],
+    "children": [
+      { "id": "viewport", "name": "Viewport", "rect": { "stretch": true, "size": [-12, -12], "position": [-6, 6] }, "components": [ { "type": "RectMask2D" } ], "children": [
+        { "id": "content", "name": "Content", "rect": { "anchorMin": [0, 1], "anchorMax": [0, 1], "pivot": [0, 1], "size": [228, 0] } }
+      ] },
+      { "id": "vertical", "name": "Scrollbar Vertical", "rect": { "anchorMin": [1, 0], "anchorMax": [1, 1], "pivot": [1, 0.5], "size": [12, -12], "position": [0, 6] }, "components": [ { "type": "Image", "properties": { "Color": [0.10, 0.10, 0.13, 1] } }, { "type": "Scrollbar", "properties": { "Direction": "TopToBottom", "Size": 0.3 } } ], "children": [ { "id": "verticalHandle", "name": "Handle", "rect": { "stretch": true }, "components": [ { "type": "Image", "properties": { "Color": [0.42, 0.42, 0.48, 1], "RaycastTarget": false } } ] } ] },
+      { "id": "itemTemplate", "name": "Item Template", "enabled": false, "rect": { "anchorMin": [0, 1], "anchorMax": [1, 1], "pivot": [0.5, 1], "size": [0, 48] }, "components": [ { "type": "Image", "properties": { "Color": [0.20, 0.20, 0.24, 1], "RaycastTarget": true } } ], "children": [
+        { "id": "itemLabel", "name": "Label", "rect": { "stretch": true, "size": [-16, -8] }, "components": [ { "type": "Text", "properties": { "Text": "Item", "Alignment": "CenterLeft", "TextColor": [0.90, 0.90, 0.92, 1] } } ] }
+      ] }
+    ]
+  },
+  "bindings": [
+    { "node": "listView", "component": "ScrollRect", "property": "Viewport", "targetNode": "viewport", "targetComponent": "RectTransform" },
+    { "node": "listView", "component": "ScrollRect", "property": "Content", "targetNode": "content", "targetComponent": "RectTransform" },
+    { "node": "listView", "component": "ScrollRect", "property": "VerticalScrollbar", "targetNode": "vertical", "targetComponent": "Scrollbar" },
+    { "node": "vertical", "component": "Scrollbar", "property": "TargetGraphicComponent", "targetNode": "vertical", "targetComponent": "Image" },
+    { "node": "vertical", "component": "Scrollbar", "property": "HandleRect", "targetNode": "verticalHandle", "targetComponent": "RectTransform" },
+    { "node": "listView", "component": "ListView", "property": "ItemTemplates[0].Template", "targetNode": "itemTemplate", "targetComponent": "RectTransform" }
+  ]
+}

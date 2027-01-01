@@ -811,6 +811,24 @@ public class MultiValueDictionary<TKey, TValue> :
     }
 
     /// <summary>
+    /// Gets the first value stored under <paramref name="key"/> without enumerating its collection
+    /// (enumerating an <see cref="IReadOnlyCollection{TValue}"/> boxes the underlying list's
+    /// enumerator, which per-frame lookups such as <c>GameObject.GetComponent</c> must not pay).
+    /// </summary>
+    /// <returns>True when the key exists and holds at least one value.</returns>
+    public bool TryGetFirst(TKey key, out TValue value)
+    {
+        if (key != null && _dictionary.TryGetValue(key, out InnerCollectionView? collection) && collection.Count > 0)
+        {
+            value = collection.First;
+            return true;
+        }
+
+        value = default!;
+        return false;
+    }
+
+    /// <summary>
     /// Gets an enumerable of <see cref="IReadOnlyCollection{TValue}"/> from this <see cref="MultiValueDictionary{TKey,TValue}"/>,
     /// where each <see cref="IReadOnlyCollection{TValue}" /> is the collection of every <typeparamref name="TValue"/> associated
     /// with a <typeparamref name="TKey"/> present in the <see cref="MultiValueDictionary{TKey,TValue}"/>. 
@@ -987,6 +1005,15 @@ public class MultiValueDictionary<TKey, TValue> :
         ======================================================================*/
 
         public bool Contains(TValue item) => _collection.Contains(item);
+
+        /// <summary>The first value; the collection must not be empty.</summary>
+        public TValue First => _collection is List<TValue> list ? list[0] : FirstByEnumeration();
+
+        private TValue FirstByEnumeration()
+        {
+            foreach (TValue item in _collection) return item;
+            throw new InvalidOperationException("The collection is empty.");
+        }
 
         public void CopyTo(TValue[] array, int arrayIndex)
         {

@@ -802,13 +802,17 @@ public class GameObject : EngineObject, ISerializable
         if (type == null) return null;
         if (_componentCache.TryGetValue(type, out IReadOnlyCollection<MonoBehaviour>? components))
         {
-            foreach (MonoBehaviour component in components)
-                return component;
+            // Cache hit: read the first entry directly. Enumerating the collection boxes the
+            // list's enumerator, a per-call allocation on one of the engine's hottest lookups.
+            return components.Count > 0 && _componentCache.TryGetFirst(type, out MonoBehaviour? first) ? first : null;
         }
-        else
-            foreach (MonoBehaviour comp in _components)
-                if (comp.GetType().IsAssignableTo(type))
-                    return comp;
+
+        for (int i = 0; i < _components.Count; i++)
+        {
+            MonoBehaviour comp = _components[i];
+            if (comp.GetType().IsAssignableTo(type))
+                return comp;
+        }
         return null;
     }
 
@@ -1175,12 +1179,14 @@ public class GameObject : EngineObject, ISerializable
         {
             _enabledInHierarchy = newState;
             Scene?.BumpRenderStateVersion();
-            foreach (MonoBehaviour component in GetComponents<MonoBehaviour>())
-                component.HierarchyStateChanged();
+            // Every component is a MonoBehaviour; walk the list directly so a toggle (UI pooling,
+            // scene activation) does not allocate two enumerators per object.
+            for (int i = 0; i < _components.Count; i++)
+                _components[i].HierarchyStateChanged();
         }
 
-        foreach (GameObject child in Children)
-            child.HierarchyStateChanged();
+        for (int i = 0; i < Children.Count; i++)
+            Children[i].HierarchyStateChanged();
     }
 
     /// <summary>

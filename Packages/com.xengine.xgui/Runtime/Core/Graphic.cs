@@ -19,8 +19,9 @@ public abstract class Graphic : UIBehaviour, ISelectableGraphic
 
     [SerializeIgnore] private CanvasRenderer? _renderer;
     [SerializeIgnore] private UIContext _populateContext;
-    [SerializeIgnore] private IMeshModifier[]? _meshModifiers;
-    [SerializeIgnore] private IMaterialModifier[]? _materialModifiers;
+    [SerializeIgnore] private readonly List<IMeshModifier> _meshModifiers = new(2);
+    [SerializeIgnore] private readonly List<IMaterialModifier> _materialModifiers = new(1);
+    [SerializeIgnore] private readonly List<UIBehaviour> _behaviourBuffer = new(4);
 
     public Color Color
     {
@@ -66,8 +67,8 @@ public abstract class Graphic : UIBehaviour, ISelectableGraphic
     {
         Material? material = _material.IsExplicitNull ? base.GetMaterial() : _material.Res;
         if (material == null) return null;
-        IMaterialModifier[] modifiers = _materialModifiers ??= Array.Empty<IMaterialModifier>();
-        for (int i = 0; i < modifiers.Length; i++)
+        List<IMaterialModifier> modifiers = _materialModifiers;
+        for (int i = 0; i < modifiers.Count; i++)
         {
             if (modifiers[i] is MonoBehaviour mb && !mb.EnabledInHierarchy) continue;
             material = modifiers[i].GetModifiedMaterial(material) ?? material;
@@ -127,9 +128,9 @@ public abstract class Graphic : UIBehaviour, ISelectableGraphic
         _populateContext = context;
         OnPopulateMesh(new VertexHelper(builder));
 
-        IMeshModifier[] modifiers = _meshModifiers ??= Array.Empty<IMeshModifier>();
+        List<IMeshModifier> modifiers = _meshModifiers;
         VertexHelper vertices = new(builder);
-        for (int i = 0; i < modifiers.Length; i++)
+        for (int i = 0; i < modifiers.Count; i++)
         {
             if (modifiers[i] is MonoBehaviour mb && !mb.EnabledInHierarchy) continue;
             modifiers[i].ModifyMesh(vertices);
@@ -140,19 +141,19 @@ public abstract class Graphic : UIBehaviour, ISelectableGraphic
 
     internal long RaycastSortKey => _renderer?.RaycastSortKey ?? long.MinValue;
 
+    // Modifier caches are retained lists refilled in place: a pooled item toggles Enabled on every
+    // recycling, and OnEnable must not allocate for it.
     private void RefreshModifierCache()
     {
-        List<IMeshModifier>? meshes = null;
-        List<IMaterialModifier>? materials = null;
-        foreach (UIBehaviour component in GameObject.GetComponents<UIBehaviour>())
+        GameObject.GetComponents(_behaviourBuffer);
+        _meshModifiers.Clear();
+        _materialModifiers.Clear();
+        for (int i = 0; i < _behaviourBuffer.Count; i++)
         {
-            if (component is IMeshModifier mesh)
-                (meshes ??= new List<IMeshModifier>(2)).Add(mesh);
-            if (component is IMaterialModifier material)
-                (materials ??= new List<IMaterialModifier>(1)).Add(material);
+            UIBehaviour component = _behaviourBuffer[i];
+            if (component is IMeshModifier mesh) _meshModifiers.Add(mesh);
+            if (component is IMaterialModifier material) _materialModifiers.Add(material);
         }
-        _meshModifiers = meshes?.ToArray() ?? Array.Empty<IMeshModifier>();
-        _materialModifiers = materials?.ToArray() ?? Array.Empty<IMaterialModifier>();
     }
 
     protected void PublishMesh(UIMeshBuilder builder, in UIContext context)
