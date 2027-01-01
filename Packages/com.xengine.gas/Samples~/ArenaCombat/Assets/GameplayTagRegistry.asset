@@ -1,0 +1,152 @@
+{
+  "$id": 1,
+  "$type": "XEngine.GAS.GameplayTagRegistryAsset, XEngine.GAS.Runtime",
+  "Tags": {
+    "$id": 2,
+    "$values": [
+      {
+        "$id": 3,
+        "Name": "Team.Hero",
+        "Description": "Player hero faction"
+      },
+      {
+        "$id": 4,
+        "Name": "Team.Enemy",
+        "Description": "Arena enemy faction"
+      },
+      {
+        "$id": 5,
+        "Name": "State.Dead",
+        "Description": "Actor defeated; blocks actions"
+      },
+      {
+        "$id": 6,
+        "Name": "State.Action.Casting",
+        "Description": "Channeling or casting an ability"
+      },
+      {
+        "$id": 7,
+        "Name": "State.Action.Charging",
+        "Description": "Holding input to charge an ability"
+      },
+      {
+        "$id": 8,
+        "Name": "State.Buff.HyperArmor",
+        "Description": "Interrupt immunity during slash window"
+      },
+      {
+        "$id": 9,
+        "Name": "State.Buff.Unstoppable",
+        "Description": "Immune to crowd control / stun"
+      },
+      {
+        "$id": 10,
+        "Name": "State.Buff.Berserk",
+        "Description": "Bonus attack power when enraged"
+      },
+      {
+        "$id": 11,
+        "Name": "State.Debuff.Stun",
+        "Description": "Stunned; cancels active casts"
+      },
+      {
+        "$id": 12,
+        "Name": "State.Debuff.Burn",
+        "Description": "Periodic fire burn; overflows at 3 stacks"
+      },
+      {
+        "$id": 13,
+        "Name": "State.Debuff.TimeBomb",
+        "Description": "Delayed detonation on routine expiration"
+      },
+      {
+        "$id": 14,
+        "Name": "Ability.Combat.MeleeSlash",
+        "Description": "3-hit TimelineAbility combo slash"
+      },
+      {
+        "$id": 15,
+        "Name": "Ability.Combat.Fireball",
+        "Description": "Ranged projectile applying Burning"
+      },
+      {
+        "$id": 16,
+        "Name": "Ability.Combat.ChargedSlam",
+        "Description": "Hold-to-charge shockwave stun"
+      },
+      {
+        "$id": 17,
+        "Name": "Ability.Combat.BattleCry",
+        "Description": "Dispel + Shield + ATK buff"
+      },
+      {
+        "$id": 18,
+        "Name": "Ability.Combat.TimeBomb",
+        "Description": "Delayed bomb debuff"
+      },
+      {
+        "$id": 19,
+        "Name": "Ability.Combat.BerserkerPassive",
+        "Description": "Event-driven rage gain on damage taken"
+      },
+      {
+        "$id": 20,
+        "Name": "Ability.Boss.ChannelCast",
+        "Description": "Interruptible boss nova channel"
+      },
+      {
+        "$id": 21,
+        "Name": "Cooldown.Fireball",
+        "Description": "Fireball cooldown tag"
+      },
+      {
+        "$id": 22,
+        "Name": "Cooldown.ChargedSlam",
+        "Description": "Charged Slam cooldown tag"
+      },
+      {
+        "$id": 23,
+        "Name": "Cooldown.BattleCry",
+        "Description": "Battle Cry cooldown tag"
+      },
+      {
+        "$id": 24,
+        "Name": "Cooldown.TimeBomb",
+        "Description": "Time Bomb cooldown tag"
+      },
+      {
+        "$id": 25,
+        "Name": "Event.Combat.Damaged",
+        "Description": "GameplayEvent sent when an actor receives damage"
+      },
+      {
+        "$id": 26,
+        "Name": "Cue.Combat.HitFlash",
+        "Description": "Target hit scale flash cue"
+      },
+      {
+        "$id": 27,
+        "Name": "Cue.Combat.CritHit",
+        "Description": "Critical hit highlight cue"
+      },
+      {
+        "$id": 28,
+        "Name": "Cue.Combat.IgniteExplosion",
+        "Description": "Burning stack overflow explosion cue"
+      },
+      {
+        "$id": 29,
+        "Name": "Cue.Combat.BattleCry",
+        "Description": "Battle Cry activation cue"
+      },
+      {
+        "$id": 30,
+        "Name": "Cue.Combat.BombDetonate",
+        "Description": "Time Bomb detonation cue"
+      }
+    ]
+  },
+  "AssetPath": "",
+  "AssetID": "00000000-0000-0000-0000-000000000000",
+  "Name": "GameplayTagRegistry"
+}

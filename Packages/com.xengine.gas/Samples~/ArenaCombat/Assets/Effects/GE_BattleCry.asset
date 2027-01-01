@@ -1,0 +1,303 @@
+{
+  "$id": 1,
+  "$type": "XEngine.GAS.GameplayEffectAsset, XEngine.GAS.Runtime",
+  "EffectName": "BattleCryBuff",
+  "Description": "Dispels all debuffs, grants Unstoppable, +30% ATK, and +60 Shield for 6 seconds.",
+  "DurationPolicy": 1L,
+  "Duration": {
+    "Value": 6F,
+    "UseCurve": false,
+    "ScalingCurve": NULL,
+    "MultiplyByCurve": true
+  },
+  "DurationCalculation": NULL,
+  "Period": 0F,
+  "ExecutePeriodicEffectOnApplication": false,
+  "PeriodExecutionEffect": {
+    "AssetID": "00000000-0000-0000-0000-000000000000"
+  },
+  "Modifiers": {
+    "$id": 2,
+    "$values": [
+      {
+        "$id": 3,
+        "Attribute": {
+          "Set": "Combat",
+          "Attr": "ATK"
+        },
+        "Operation": 1L,
+        "Magnitude": {
+          "Value": 0.3F,
+          "UseCurve": false,
+          "ScalingCurve": NULL,
+          "MultiplyByCurve": true
+        },
+        "Calculation": NULL,
+        "CalculationAsset": {
+          "AssetID": "00000000-0000-0000-0000-000000000000"
+        },
+        "SourceTagRequirements": {
+          "RequireTags": {
+            "Tags": [
+
+            ]
+          },
+          "IgnoreTags": {
+            "Tags": [
+
+            ]
+          },
+          "TagQuery": NULL
+        },
+        "TargetTagRequirements": {
+          "RequireTags": {
+            "Tags": [
+
+            ]
+          },
+          "IgnoreTags": {
+            "Tags": [
+
+            ]
+          },
+          "TagQuery": NULL
+        }
+      },
+      {
+        "$id": 4,
+        "Attribute": {
+          "Set": "Combat",
+          "Attr": "Shield"
+        },
+        "Operation": 0L,
+        "Magnitude": {
+          "Value": 60F,
+          "UseCurve": false,
+          "ScalingCurve": NULL,
+          "MultiplyByCurve": true
+        },
+        "Calculation": NULL,
+        "CalculationAsset": {
+          "AssetID": "00000000-0000-0000-0000-000000000000"
+        },
+        "SourceTagRequirements": {
+          "RequireTags": {
+            "Tags": [
+
+            ]
+          },
+          "IgnoreTags": {
+            "Tags": [
+
+            ]
+          },
+          "TagQuery": NULL
+        },
+        "TargetTagRequirements": {
+          "RequireTags": {
+            "Tags": [
+
+            ]
+          },
+          "IgnoreTags": {
+            "Tags": [
+
+            ]
+          },
+          "TagQuery": NULL
+        }
+      }
+    ]
+  },
+  "Executions": {
+    "$id": 5,
+    "$values": [
+
+    ]
+  },
+  "ExecutionAssets": {
+    "$id": 6,
+    "$values": [
+
+    ]
+  },
+  "Tags": {
+    "$id": 7,
+    "AssetTags": {
+      "Tags": [
+
+      ]
+    },
+    "GrantedTags": {
+      "Tags": [
+        "State.Buff.Unstoppable"
+      ]
+    },
+    "ApplicationSourceTags": {
+      "RequireTags": {
+        "Tags": [
+
+        ]
+      },
+      "IgnoreTags": {
+        "Tags": [
+
+        ]
+      },
+      "TagQuery": NULL
+    },
+    "ApplicationTargetTags": {
+      "RequireTags": {
+        "Tags": [
+
+        ]
+      },
+      "IgnoreTags": {
+        "Tags": [
+
+        ]
+      },
+      "TagQuery": NULL
+    },
+    "OngoingSourceTags": {
+      "RequireTags": {
+        "Tags": [
+
+        ]
+      },
+      "IgnoreTags": {
+        "Tags": [
+
+        ]
+      },
+      "TagQuery": NULL
+    },
+    "OngoingTargetTags": {
+      "RequireTags": {
+        "Tags": [
+
+        ]
+      },
+      "IgnoreTags": {
+        "Tags": [
+
+        ]
+      },
+      "TagQuery": NULL
+    },
+    "RemovalTargetTags": {
+      "RequireTags": {
+        "Tags": [
+
+        ]
+      },
+      "IgnoreTags": {
+        "Tags": [
+
+        ]
+      },
+      "TagQuery": NULL
+    },
+    "RemoveEffectsWithTags": {
+      "Tags": [
+        "State.Debuff"
+      ]
+    },
+    "ApplicationImmunityTags": {
+      "Tags": [
+
+      ]
+    }
+  },
+  "Stacking": {
+    "$id": 8,
+    "StackingType": 0L,
+    "StackCode": "",
+    "LimitCount": 1,
+    "DurationRefreshPolicy": 1L,
+    "PeriodResetPolicy": 0L,
+    "ExpirationPolicy": 0L,
+    "DenyOverflowApplication": false,
+    "ClearStackOnOverflow": false,
+    "OverflowEffectAssets": {
+      "$id": 9,
+      "$values": [
+
+      ]
+    },
+    "RuntimeOverflowEffects": {
+      "$id": 10,
+      "$values": [
+
+      ]
+    }
+  },
+  "CueTags": {
+    "Tags": [
+      "GameplayCue.Combat.BattleCry"
+    ]
+  },
+  "CueOnExecute": {
+    "$id": 11,
+    "$values": [
+
+    ]
+  },
+  "CueDurational": {
+    "$id": 12,
+    "$values": [
+
+    ]
+  },
+  "CueOnAdd": {
+    "$id": 13,
+    "$values": [
+
+    ]
+  },
+  "CueOnRemove": {
+    "$id": 14,
+    "$values": [
+
+    ]
+  },
+  "CueOnActivate": {
+    "$id": 15,
+    "$values": [
+
+    ]
+  },
+  "CueOnDeactivate": {
+    "$id": 16,
+    "$values": [
+
+    ]
+  },
+  "CueOnImmunity": {
+    "$id": 17,
+    "$values": [
+
+    ]
+  },
+  "RoutineExpirationEffects": {
+    "$id": 18,
+    "$values": [
+
+    ]
+  },
+  "PrematureExpirationEffects": {
+    "$id": 19,
+    "$values": [
+
+    ]
+  },
+  "GrantedAbilities": {
+    "$id": 20,
+    "$values": [
+
+    ]
+  },
+  "AssetPath": "",
+  "AssetID": "00000000-0000-0000-0000-000000000000",
+  "Name": "GE_BattleCry"
+}

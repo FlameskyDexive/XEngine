@@ -1,0 +1,24 @@
+{
+  "$id": 1,
+  "$type": "XEngine.GAS.CueVisualPulseAsset, XEngine.GAS.Runtime",
+  "ScaleMultiplier": {
+    "X": 1.22F,
+    "Y": 1.22F,
+    "Z": 1.22F
+  },
+  "PulseFrequencyHz": 8F,
+  "Description": "",
+  "RequiredTags": {
+    "Tags": [
+
+    ]
+  },
+  "ImmunityTags": {
+    "Tags": [
+
+    ]
+  },
+  "AssetPath": "",
+  "AssetID": "00000000-0000-0000-0000-000000000000",
+  "Name": "Cue_HitPulse"
+}

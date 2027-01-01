@@ -1,0 +1,399 @@
+{
+  "$id": 1,
+  "$type": "XEngine.GAS.TimelineAbilityAsset, XEngine.GAS.Runtime",
+  "FrameRate": 30,
+  "TotalFrames": 24,
+  "ManualEndAbility": false,
+  "SpeedScaleAttribute": {
+    "Set": "",
+    "Attr": ""
+  },
+  "Tracks": {
+    "$id": 2,
+    "$values": [
+      {
+        "$id": 3,
+        "$type": "XEngine.GAS.ReleaseEffectTrack, XEngine.GAS.Runtime",
+        "Marks": {
+          "$id": 4,
+          "$values": [
+            {
+              "$id": 5,
+              "Frame": 6,
+              "Label": "Hit 1 (Light)",
+              "TargetCatcher": {
+                "$id": 6,
+                "$type": "XEngine.GAS.CatchCone3D, XEngine.GAS.Runtime",
+                "LocalOriginOffset": {
+                  "X": 0F,
+                  "Y": 0F,
+                  "Z": 0F
+                },
+                "Range": 3.8F,
+                "AngleDegrees": 130F,
+                "PlanarXZ": true,
+                "UsePhysicsWhenAvailable": true,
+                "Filter": {
+                  "$id": 7,
+                  "ExcludeSelf": true,
+                  "LayerMask": {
+                    "mask": 4294967295U
+                  },
+                  "TargetTagRequirements": {
+                    "RequireTags": {
+                      "Tags": [
+
+                      ]
+                    },
+                    "IgnoreTags": {
+                      "Tags": [
+
+                      ]
+                    },
+                    "TagQuery": NULL
+                  },
+                  "MaxTargets": 0,
+                  "SortByDistance": true
+                }
+              },
+              "EffectAssets": {
+                "$id": 8,
+                "$values": [
+
+                ]
+              },
+              "RuntimeEffects": {
+                "$id": 9,
+                "$values": [
+
+                ]
+              },
+              "SetByCallerValues": {
+                "$id": 10,
+                "$values": [
+
+                ]
+              }
+            },
+            {
+              "$id": 11,
+              "Frame": 14,
+              "Label": "Hit 2 (Cross)",
+              "TargetCatcher": {
+                "$id": 12,
+                "$type": "XEngine.GAS.CatchCone3D, XEngine.GAS.Runtime",
+                "LocalOriginOffset": {
+                  "X": 0F,
+                  "Y": 0F,
+                  "Z": 0F
+                },
+                "Range": 4F,
+                "AngleDegrees": 140F,
+                "PlanarXZ": true,
+                "UsePhysicsWhenAvailable": true,
+                "Filter": {
+                  "$id": 13,
+                  "ExcludeSelf": true,
+                  "LayerMask": {
+                    "mask": 4294967295U
+                  },
+                  "TargetTagRequirements": {
+                    "RequireTags": {
+                      "Tags": [
+
+                      ]
+                    },
+                    "IgnoreTags": {
+                      "Tags": [
+
+                      ]
+                    },
+                    "TagQuery": NULL
+                  },
+                  "MaxTargets": 0,
+                  "SortByDistance": true
+                }
+              },
+              "EffectAssets": {
+                "$id": 14,
+                "$values": [
+
+                ]
+              },
+              "RuntimeEffects": {
+                "$id": 15,
+                "$values": [
+
+                ]
+              },
+              "SetByCallerValues": {
+                "$id": 16,
+                "$values": [
+
+                ]
+              }
+            },
+            {
+              "$id": 17,
+              "Frame": 20,
+              "Label": "Hit 3 (Finisher)",
+              "TargetCatcher": {
+                "$id": 18,
+                "$type": "XEngine.GAS.CatchSphere3D, XEngine.GAS.Runtime",
+                "LocalOffset": {
+                  "X": 0F,
+                  "Y": 0F,
+                  "Z": 0F
+                },
+                "Radius": 4.5F,
+                "UsePhysicsWhenAvailable": true,
+                "Filter": {
+                  "$id": 19,
+                  "ExcludeSelf": true,
+                  "LayerMask": {
+                    "mask": 4294967295U
+                  },
+                  "TargetTagRequirements": {
+                    "RequireTags": {
+                      "Tags": [
+
+                      ]
+                    },
+                    "IgnoreTags": {
+                      "Tags": [
+
+                      ]
+                    },
+                    "TagQuery": NULL
+                  },
+                  "MaxTargets": 0,
+                  "SortByDistance": true
+                }
+              },
+              "EffectAssets": {
+                "$id": 20,
+                "$values": [
+
+                ]
+              },
+              "RuntimeEffects": {
+                "$id": 21,
+                "$values": [
+
+                ]
+              },
+              "SetByCallerValues": {
+                "$id": 22,
+                "$values": [
+
+                ]
+              }
+            }
+          ]
+        },
+        "Name": "Slash Hitboxes",
+        "Muted": false
+      },
+      {
+        "$id": 23,
+        "$type": "XEngine.GAS.SelfBuffTrack, XEngine.GAS.Runtime",
+        "Clips": {
+          "$id": 24,
+          "$values": [
+            {
+              "$id": 25,
+              "StartFrame": 2,
+              "EndFrame": 18,
+              "Label": "HyperArmor Window",
+              "BuffAsset": {
+                "AssetID": "00000000-0000-0000-0000-000000000000"
+              },
+              "RuntimeBuff": NULL
+            }
+          ]
+        },
+        "Name": "HyperArmor",
+        "Muted": false
+      },
+      {
+        "$id": 26,
+        "$type": "XEngine.GAS.InstantCueTrack, XEngine.GAS.Runtime",
+        "Marks": {
+          "$id": 27,
+          "$values": [
+            {
+              "$id": 28,
+              "Frame": 5,
+              "Label": "Slash Cue 1",
+              "CueTags": {
+                "Tags": [
+                  "GameplayCue.Combat.HitFlash"
+                ]
+              },
+              "CueAssets": {
+                "$id": 29,
+                "$values": [
+
+                ]
+              }
+            },
+            {
+              "$id": 30,
+              "Frame": 13,
+              "Label": "Slash Cue 2",
+              "CueTags": {
+                "Tags": [
+                  "GameplayCue.Combat.HitFlash"
+                ]
+              },
+              "CueAssets": {
+                "$id": 31,
+                "$values": [
+
+                ]
+              }
+            },
+            {
+              "$id": 32,
+              "Frame": 19,
+              "Label": "Finisher Crit Cue",
+              "CueTags": {
+                "Tags": [
+                  "GameplayCue.Combat.CriticalHit"
+                ]
+              },
+              "CueAssets": {
+                "$id": 33,
+                "$values": [
+
+                ]
+              }
+            }
+          ]
+        },
+        "Name": "Swing Cues",
+        "Muted": false
+      },
+      {
+        "$id": 34,
+        "$type": "XEngine.GAS.DurationalCueTrack, XEngine.GAS.Runtime",
+        "Clips": {
+          "$id": 35,
+          "$values": [
+            {
+              "$id": 36,
+              "StartFrame": 1,
+              "EndFrame": 21,
+              "Label": "Slash Aura",
+              "CueTag": {
+                "Name": "GameplayCue.Combat.HitFlash"
+              },
+              "CueAsset": {
+                "AssetID": "00000000-0000-0000-0000-000000000000"
+              }
+            }
+          ]
+        },
+        "Name": "Weapon Aura",
+        "Muted": false
+      },
+      {
+        "$id": 37,
+        "$type": "XEngine.GAS.OngoingTaskTrack, XEngine.GAS.Runtime",
+        "Clips": {
+          "$id": 38,
+          "$values": [
+            {
+              "$id": 39,
+              "StartFrame": 4,
+              "EndFrame": 16,
+              "Label": "Lunge Forward",
+              "Task": NULL
+            }
+          ]
+        },
+        "Name": "Combo Motion",
+        "Muted": false
+      }
+    ]
+  },
+  "UniqueName": "ComboSlash",
+  "Description": "3-hit frame-accurate melee combo slash with HyperArmor window, hitboxes, and visual cues.",
+  "ActivationPolicy": 0L,
+  "CostEffect": {
+    "AssetID": "00000000-0000-0000-0000-000000000000"
+  },
+  "CooldownEffect": {
+    "AssetID": "00000000-0000-0000-0000-000000000000"
+  },
+  "CooldownDurationOverride": 0F,
+  "Tags": {
+    "$id": 40,
+    "AssetTags": {
+      "Tags": [
+        "Ability.Melee.Slash"
+      ]
+    },
+    "CancelAbilitiesWithTags": {
+      "Tags": [
+
+      ]
+    },
+    "BlockAbilitiesWithTags": {
+      "Tags": [
+
+      ]
+    },
+    "ActivationOwnedTags": {
+      "Tags": [
+        "State.Action.Casting"
+      ]
+    },
+    "ActivationRequiredTags": {
+      "Tags": [
+
+      ]
+    },
+    "ActivationBlockedTags": {
+      "Tags": [
+        "State.Debuff.Stun",
+        "State.Dead"
+      ]
+    },
+    "SourceTags": {
+      "RequireTags": {
+        "Tags": [
+
+        ]
+      },
+      "IgnoreTags": {
+        "Tags": [
+
+        ]
+      },
+      "TagQuery": NULL
+    },
+    "TargetTags": {
+      "RequireTags": {
+        "Tags": [
+
+        ]
+      },
+      "IgnoreTags": {
+        "Tags": [
+
+        ]
+      },
+      "TagQuery": NULL
+    }
+  },
+  "Triggers": {
+    "$id": 41,
+    "$values": [
+
+    ]
+  },
+  "AssetPath": "",
+  "AssetID": "00000000-0000-0000-0000-000000000000",
+  "Name": "Timeline_ComboSlash"
+}

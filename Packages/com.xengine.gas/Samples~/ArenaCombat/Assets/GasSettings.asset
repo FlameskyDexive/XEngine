@@ -1,0 +1,12 @@
+{
+  "$id": 1,
+  "$type": "XEngine.GAS.GasSettingsAsset, XEngine.GAS.Runtime",
+  "ConfigRootPath": "Assets/GAS",
+  "DefaultTimelineFrameRate": 30,
+  "GeneratedScriptsPath": "Assets/Scripts/GAS/Generated",
+  "GeneratedNamespace": "XEngine.GAS.Samples.ArenaCombat.Generated",
+  "DebugLogCapacity": 512,
+  "AssetPath": "",
+  "AssetID": "00000000-0000-0000-0000-000000000000",
+  "Name": "GasSettings"
+}

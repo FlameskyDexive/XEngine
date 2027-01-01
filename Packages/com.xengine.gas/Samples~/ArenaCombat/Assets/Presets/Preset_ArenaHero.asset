@@ -1,0 +1,67 @@
+{
+  "$id": 1,
+  "$type": "XEngine.GAS.AbilitySystemComponentPreset, XEngine.GAS.Runtime",
+  "PresetName": "Arena Hero",
+  "DefaultLevel": 1,
+  "AttributeSetDefinitions": {
+    "$id": 2,
+    "$values": [
+
+    ]
+  },
+  "AttributeSetTypeNames": {
+    "$id": 3,
+    "$values": [
+      "XEngine.GAS.Samples.ArenaCombat.ArenaCombatAttributeSet"
+    ]
+  },
+  "InitialAttributeOverrides": {
+    "$id": 4,
+    "$values": [
+      {
+        "$id": 5,
+        "Attribute": {
+          "Set": "Combat",
+          "Attr": "MaxHP"
+        },
+        "Value": 500F
+      },
+      {
+        "$id": 6,
+        "Attribute": {
+          "Set": "Combat",
+          "Attr": "HP"
+        },
+        "Value": 500F
+      },
+      {
+        "$id": 7,
+        "Attribute": {
+          "Set": "Combat",
+          "Attr": "ATK"
+        },
+        "Value": 45F
+      }
+    ]
+  },
+  "BaseTags": {
+    "Tags": [
+      "Team.Hero"
+    ]
+  },
+  "StartupEffects": {
+    "$id": 8,
+    "$values": [
+
+    ]
+  },
+  "BaseAbilities": {
+    "$id": 9,
+    "$values": [
+
+    ]
+  },
+  "AssetPath": "",
+  "AssetID": "00000000-0000-0000-0000-000000000000",
+  "Name": "Preset_ArenaHero"
+}

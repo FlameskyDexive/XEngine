@@ -1,0 +1,170 @@
+{
+  "$id": 1,
+  "$type": "XEngine.GAS.AttributeSetDefinitionAsset, XEngine.GAS.Runtime",
+  "SetName": "Combat",
+  "Description": "Core Arena Combat vitals, offense/defense stats, and Meta damage/heal channels.",
+  "Attributes": {
+    "$id": 2,
+    "$values": [
+      {
+        "$id": 3,
+        "Name": "MaxHP",
+        "DefaultValue": 500F,
+        "ClampMin": true,
+        "MinValue": 1F,
+        "ClampMax": false,
+        "MaxValue": 100F,
+        "CalculateMode": 0L,
+        "SupportedOps": 63L,
+        "IsMetaAttribute": false
+      },
+      {
+        "$id": 4,
+        "Name": "HP",
+        "DefaultValue": 500F,
+        "ClampMin": true,
+        "MinValue": 0F,
+        "ClampMax": false,
+        "MaxValue": 100F,
+        "CalculateMode": 0L,
+        "SupportedOps": 63L,
+        "IsMetaAttribute": false
+      },
+      {
+        "$id": 5,
+        "Name": "MaxMP",
+        "DefaultValue": 120F,
+        "ClampMin": true,
+        "MinValue": 0F,
+        "ClampMax": false,
+        "MaxValue": 100F,
+        "CalculateMode": 0L,
+        "SupportedOps": 63L,
+        "IsMetaAttribute": false
+      },
+      {
+        "$id": 6,
+        "Name": "MP",
+        "DefaultValue": 120F,
+        "ClampMin": true,
+        "MinValue": 0F,
+        "ClampMax": false,
+        "MaxValue": 100F,
+        "CalculateMode": 0L,
+        "SupportedOps": 63L,
+        "IsMetaAttribute": false
+      },
+      {
+        "$id": 7,
+        "Name": "Rage",
+        "DefaultValue": 0F,
+        "ClampMin": true,
+        "MinValue": 0F,
+        "ClampMax": true,
+        "MaxValue": 100F,
+        "CalculateMode": 0L,
+        "SupportedOps": 63L,
+        "IsMetaAttribute": false
+      },
+      {
+        "$id": 8,
+        "Name": "ATK",
+        "DefaultValue": 45F,
+        "ClampMin": true,
+        "MinValue": 0F,
+        "ClampMax": false,
+        "MaxValue": 100F,
+        "CalculateMode": 0L,
+        "SupportedOps": 63L,
+        "IsMetaAttribute": false
+      },
+      {
+        "$id": 9,
+        "Name": "DEF",
+        "DefaultValue": 15F,
+        "ClampMin": true,
+        "MinValue": 0F,
+        "ClampMax": false,
+        "MaxValue": 100F,
+        "CalculateMode": 0L,
+        "SupportedOps": 63L,
+        "IsMetaAttribute": false
+      },
+      {
+        "$id": 10,
+        "Name": "CritRate",
+        "DefaultValue": 0.25F,
+        "ClampMin": true,
+        "MinValue": 0F,
+        "ClampMax": true,
+        "MaxValue": 1F,
+        "CalculateMode": 0L,
+        "SupportedOps": 63L,
+        "IsMetaAttribute": false
+      },
+      {
+        "$id": 11,
+        "Name": "CritDamage",
+        "DefaultValue": 1.75F,
+        "ClampMin": true,
+        "MinValue": 1F,
+        "ClampMax": false,
+        "MaxValue": 100F,
+        "CalculateMode": 0L,
+        "SupportedOps": 63L,
+        "IsMetaAttribute": false
+      },
+      {
+        "$id": 12,
+        "Name": "Shield",
+        "DefaultValue": 0F,
+        "ClampMin": true,
+        "MinValue": 0F,
+        "ClampMax": false,
+        "MaxValue": 100F,
+        "CalculateMode": 0L,
+        "SupportedOps": 63L,
+        "IsMetaAttribute": false
+      },
+      {
+        "$id": 13,
+        "Name": "MoveSpeed",
+        "DefaultValue": 6.5F,
+        "ClampMin": true,
+        "MinValue": 0F,
+        "ClampMax": false,
+        "MaxValue": 100F,
+        "CalculateMode": 0L,
+        "SupportedOps": 63L,
+        "IsMetaAttribute": false
+      },
+      {
+        "$id": 14,
+        "Name": "IncomingDamage",
+        "DefaultValue": 0F,
+        "ClampMin": false,
+        "MinValue": 0F,
+        "ClampMax": false,
+        "MaxValue": 100F,
+        "CalculateMode": 0L,
+        "SupportedOps": 63L,
+        "IsMetaAttribute": true
+      },
+      {
+        "$id": 15,
+        "Name": "IncomingHeal",
+        "DefaultValue": 0F,
+        "ClampMin": false,
+        "MinValue": 0F,
+        "ClampMax": false,
+        "MaxValue": 100F,
+        "CalculateMode": 0L,
+        "SupportedOps": 63L,
+        "IsMetaAttribute": true
+      }
+    ]
+  },
+  "AssetPath": "",
+  "AssetID": "00000000-0000-0000-0000-000000000000",
+  "Name": "AS_Combat"
+}

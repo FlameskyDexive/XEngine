@@ -1,0 +1,11 @@
+{
+  "name": "XEngine.GAS.Samples.ArenaCombat",
+  "rootNamespace": "XEngine.GAS.Samples.ArenaCombat",
+  "references": [
+    "XEngine.GAS.Runtime"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "autoReferenced": true
+}
