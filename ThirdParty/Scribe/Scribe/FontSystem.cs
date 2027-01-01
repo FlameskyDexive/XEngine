@@ -217,6 +217,26 @@ namespace XEngine.Scribe
             AtlasVersion++;
         }
 
+        /// <summary>Atomically replaces the ordered fallback font chain (no-op if unchanged).</summary>
+        public void SetFallbackFonts(IReadOnlyList<FontFile> fonts)
+        {
+            int nextCount = fonts?.Count ?? 0;
+            bool equal = fallbackFonts.Count == nextCount;
+            for (int i = 0; equal && i < nextCount; i++)
+                equal = ReferenceEquals(fallbackFonts[i], fonts[i]);
+            if (equal) return;
+
+            fallbackFonts.Clear();
+            for (int i = 0; i < nextCount; i++)
+            {
+                if (fonts[i] != null)
+                    fallbackFonts.Add(fonts[i]);
+            }
+            glyphCache.Clear();
+            layoutCache.Clear();
+            AtlasVersion++;
+        }
+
         /// <summary>Adopt another font system's ordered fallback configuration without
         /// sharing its atlas. Font files remain borrowed, as with AddFallbackFont.</summary>
         public void SynchronizeFallbackFonts(FontSystem source)
@@ -804,7 +824,7 @@ namespace XEngine.Scribe
         LayoutCacheKey GenerateLayoutCacheKey(string text, TextLayoutSettings s)
             => new LayoutCacheKey(text, s.PixelSize, s.LetterSpacing, s.WordSpacing, s.LineHeight,
                    s.TabSize, s.WrapMode, s.Alignment, s.MaxWidth, s.Font, s.Quality,
-                   s.FontSelector, s.FontSelectorRevision);
+                   s.FontSelector, s.FontSelectorRevision, s.RightToLeft);
 
         #endregion
 

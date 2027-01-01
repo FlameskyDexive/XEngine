@@ -19,10 +19,11 @@ readonly struct LayoutCacheKey : IEquatable<LayoutCacheKey>
     // Quality selects a distinct atlas rasterization, so two layouts differing only in quality
     // must not share a cache entry (their glyphs resolve to different atlas regions).
     public readonly FontQuality Quality;
+    public readonly bool RightToLeft;
     public LayoutCacheKey(
         string text, float pixelSize, float letterSpacing, float wordSpacing, float lineHeight,
         int tabSize, TextWrapMode wrap, TextAlignment align, float maxWidth, FontFile? font,
-        FontQuality quality, Func<int, FontFile>? selector, long? selectorRevision)
+        FontQuality quality, Func<int, FontFile>? selector, long? selectorRevision, bool rightToLeft = false)
     {
         Text = text ?? string.Empty;
         PxQ = BitConverter.SingleToInt32Bits(pixelSize);
@@ -33,13 +34,14 @@ readonly struct LayoutCacheKey : IEquatable<LayoutCacheKey>
         TabSize = tabSize; Wrap = wrap; Align = align; Font = font;
         Quality = quality;
         Selector = selector; SelectorRevision = selectorRevision;
+        RightToLeft = rightToLeft;
     }
 
     public bool Equals(LayoutCacheKey o) =>
         (ReferenceEquals(Text, o.Text) || (Text?.Equals(o.Text) ?? o.Text is null))
         && PxQ == o.PxQ && LsQ == o.LsQ && WsQ == o.WsQ && LhQ == o.LhQ && MwQ == o.MwQ
         && TabSize == o.TabSize && Wrap == o.Wrap && Align == o.Align && ReferenceEquals(Font, o.Font)
-        && Quality == o.Quality && ReferenceEquals(Selector, o.Selector) && SelectorRevision == o.SelectorRevision;
+        && Quality == o.Quality && RightToLeft == o.RightToLeft && ReferenceEquals(Selector, o.Selector) && SelectorRevision == o.SelectorRevision;
 
     public override bool Equals(object obj) => obj is LayoutCacheKey o && Equals(o);
 
@@ -52,6 +54,7 @@ readonly struct LayoutCacheKey : IEquatable<LayoutCacheKey>
             h = (h * 397) ^ TabSize; h = (h * 397) ^ (int)Wrap; h = (h * 397) ^ (int)Align;
             h = (h * 397) ^ (Font is null ? 0 : RuntimeHelpers.GetHashCode(Font));
             h = (h * 397) ^ (int)Quality;
+            h = (h * 397) ^ (RightToLeft ? 1 : 0);
             h = (h * 397) ^ (Selector is null ? 0 : RuntimeHelpers.GetHashCode(Selector));
             h = (h * 397) ^ SelectorRevision.GetHashCode();
             return h;

@@ -89,6 +89,29 @@ internal sealed class UIFontSystem : IFontRenderer
             Default.System.AddFallbackFont(font.FontFile);
     }
 
+    /// <summary>
+    /// Atomically replaces the active locale fallback font chain ahead of the platform CJK fallback.
+    /// </summary>
+    public static void ApplyLocaleFallbackFonts(System.Collections.Generic.IReadOnlyList<FontAsset> localeFallbacks)
+    {
+        var ordered = new System.Collections.Generic.List<FontFile>((localeFallbacks?.Count ?? 0) + 1);
+        if (localeFallbacks != null)
+        {
+            for (int i = 0; i < localeFallbacks.Count; i++)
+            {
+                FontFile? f = localeFallbacks[i]?.FontFile;
+                if (f != null && !ordered.Contains(f))
+                    ordered.Add(f);
+            }
+        }
+
+        FontAsset? sysCjk = FontAsset.TryLoadSystemCjkFallback();
+        if (sysCjk?.FontFile != null && !ordered.Contains(sysCjk.FontFile))
+            ordered.Add(sysCjk.FontFile);
+
+        Default.System.SetFallbackFonts(ordered);
+    }
+
     // ============================================================
     // IFontRenderer implementation
     // ============================================================
