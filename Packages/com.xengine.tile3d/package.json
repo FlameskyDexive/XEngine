@@ -1,0 +1,24 @@
+{
+  "name": "com.xengine.tile3d",
+  "version": "0.1.0",
+  "displayName": "Tile3D Procedural Grid",
+  "description": "Clean-room MIT procedural 3D tile world generator for XEngine: layered 2D occupancy masks (cellular caves, FBM height masks, shape stamps, tunnel walks), boolean/morphology/island/outline modifiers, 16-case dual-grid and 4-neighbor autotile classification, chunked extruded 3D mesh generation with coplanar run merging and cliff skirts, deterministic prop scattering, and live brush painting.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "documentationUrl": "Documentation~/index.md",
+  "changelogUrl": "CHANGELOG.md",
+  "licensesUrl": "LICENSE.md",
+  "supportedPlatforms": ["Windows", "Linux", "MacOS", "Android", "iOS", "Web", "HarmonyOS"],
+  "license": "MIT",
+  "keywords": ["xengine", "tile3d", "procedural", "tilemap", "grid", "mesh", "dungeon", "island"],
+  "samples": [
+    {
+      "displayName": "Procedural Island Demo",
+      "description": "Generates a seeded procedural archipelago with smoothed landmass, cliff skirts, and scattered props.",
+      "path": "Samples~/ProceduralIslandDemo"
+    }
+  ],
+  "dependencies": {}
+}
