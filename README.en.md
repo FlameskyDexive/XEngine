@@ -70,10 +70,18 @@ of the start and win states, and results for each check. Explain any gaps.
 
 ---
 
+### 🎬 Demo Video
+
+> 📺 **[Watch the full demo video on Bilibili (BV1Ky2SzJEVA)](https://www.bilibili.com/video/BV1Ky2SzJEVA/)**
+>
+> <sub>Note: GitHub README strips external <code>&lt;iframe&gt;</code> embeds, so Bilibili links cannot play inline directly on GitHub; click through to watch on Bilibili (static HTML/DocFX pages can embed the player directly).</sub>
+
+---
+
 ## 🎮 What is XEngine
 
 XEngine is an **open source, MIT-licensed real-time 2D/3D engine** — runtime, editor and toolchain —
-written entirely in modern C# on .NET 11 / CoreCLR. See **[README.md](README.md)** for the full Chinese documentation and **[docs/features.md](docs/features.md)** for the module inventory.
+written entirely in modern C# on .NET 11 / CoreCLR. See **[README.md](README.md)** for the full Chinese documentation, **[docs/features.md](docs/features.md)** for the module inventory, and **[docs/packages.md](docs/packages.md)** for all 58 built-in & public optional packages with Unity ecosystem mappings.
 
 ## 🌍 Platform support
 

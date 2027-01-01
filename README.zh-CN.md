@@ -67,6 +67,14 @@
 
 ---
 
+### 🎬 实机演示视频
+
+> 📺 **[前往 Bilibili 观看完整实机演示视频（BV1Ky2SzJEVA）](https://www.bilibili.com/video/BV1Ky2SzJEVA/)**
+>
+> <sub>说明：GitHub README 出于安全策略会过滤外部 <code>&lt;iframe&gt;</code>，Bilibili 外链无法直接在 GitHub 主页内嵌播放，需点击跳转观看；文档站点等支持 HTML iframe 的页面可直接嵌入播放器。</sub>
+
+---
+
 ## 🎮 XEngine 是什么
 
 XEngine 是一个**开源（MIT 协议）的实时 2D/3D 引擎** —— 运行时、编辑器与工具链 —— 全部以现代 C#
@@ -96,8 +104,8 @@ public class Spinner : MonoBehaviour
 }
 ```
 
-**规模：** 约 63 万行第一方 C#（含内置 `ThirdParty/` 共约 95 万行）、4,200 个 C# 文件与 38 个内置包。
-完整模块清单见 **[docs/features.zh-CN.md](docs/features.zh-CN.md)**。
+**规模：** 约 63 万行第一方 C#（含内置 `ThirdParty/` 共约 95 万行）、4,200 个 C# 文件与 58 个内置/公开可选包（4 个默认内置 + 54 个按需安装）。
+完整模块清单见 **[docs/features.zh-CN.md](docs/features.zh-CN.md)**，全部包介绍与 Unity 生态映射见 **[docs/packages.md](docs/packages.md)**。
 
 ## ✨ 核心亮点
 
@@ -114,23 +122,6 @@ public class Spinner : MonoBehaviour
   （PR0001–PR0011）、性能基准工程、字节级截图回归。
 - 🧱 **自包含的第三方依赖** —— 配套库以源码内置 `ThirdParty/`；NuGet 依赖仅来自
   nuget.org，无私有包源。
-
-## 📸 画廊
-
-| 帧调试器 | Game 视图 + 渲染统计 |
-|:-:|:-:|
-| <img src="docs/readme/frame-debugger.png" width="100%" alt="帧调试器" /> | <img src="docs/readme/game-view-stats.png" width="100%" alt="带渲染统计的 Game 视图" /> |
-| 事件树、渲染目标通道预览、逐事件渲染状态。 | 全高清 Game 视图，含 draws / batches / tris / 灯光 / 阴影 Pass 分解。 |
-
-| Spine 运行时 | Timeline · 包管理器 |
-|:-:|:-:|
-| <img src="docs/readme/spine-demo.png" width="100%" alt="编辑器中运行的 Spine 骨骼动画" /> | <img src="docs/readme/timeline-packages.jpg" width="100%" alt="Timeline 与包管理器窗口" /> |
-| 编辑器中播放的 Spine 骨骼 2D 动画。 | 带信号的多轨过场编辑，旁边是包管理器。 |
-
-| Animator + 动画工作流 | 设备模拟器 · 后端切换 |
-|:-:|:-:|
-| <img src="docs/readme/animator-window.jpg" width="100%" alt="Animator 窗口与场景、Game、Inspector 停靠" /> | <img src="docs/readme/device-simulator.png" width="100%" alt="编辑器内设备模拟器" /> |
-| Animator 状态机与 Scene、Game、Hierarchy、Inspector 停靠。 | 真机分辨率预览带安全区；在偏好设置或 `--graphics=vulkan\|d3d12\|d3d11\|opengl` 切换后端。 |
 
 ## 🌍 平台支持
 
@@ -150,10 +141,6 @@ Linux 使用 Vulkan，macOS 可选 Metal 或 Vulkan。选择 **自动检测** �
 使用 Metal，其余情况使用 Vulkan。如果既找不到匹配的预编译运行库，也找不到引擎源码，构建日志会提示
 播放器将使用编辑器的完整运行库，可能包含额外的图形后端。
 
-| 鸿蒙 6.1 真机 | Android arm64 | 微信开发者工具（早期基线） |
-|:-:|:-:|:-:|
-| <img src="docs/readme/harmonyos-device.jpg" width="100%" alt="XEngine 应用运行于鸿蒙 6.1 设备" /> | <img src="docs/readme/android-run.png" width="100%" alt="XEngine 运行于 Android（Vulkan + 实时阴影）" /> | <img src="docs/readme/wechat-cube.png" width="100%" alt="微信开发者工具中的 XEngine 渲染" /> |
-
 ## 🧱 架构
 
 ```
@@ -164,7 +151,7 @@ XEngine.sln                            # 缩略图 —— 打开可见完整工�
 ├── Installer/                         # Windows 安装器脚本
 ├── Tools/                             # Analyzers · Ai.Host (MCP CLI) · Ai.Server · Ai.Gateway ·
 │                                      # Data.Provenance · PackageRegistry · Benchmarks · ffmpeg · 平台工具链
-├── Packages/                          # 38 个第一方包（com.xengine.*）
+├── Packages/                          # 58 个内置与公开可选包（详见 docs/packages.md）
 ├── ThirdParty/                        # 内置源码：Echo · Vector · Paper/Origami · Quill/Scribe ·
 │                                      # Clay · Photonic/Unwrapper · Jitter2 · Slang · Rosetta · DotRecast
 ├── Libraries/                         # 按 RID 的原生库（FFmpeg、miniaudio）
