@@ -211,6 +211,12 @@ public sealed class ShaderPass
     /// <summary>True when this pass has HLSL graphics or compute sources.</summary>
     public bool HasHlsl => HasHlslGraphics || HasCompute;
 
+    // Offline desktop builds retain the authored program kind, but skip expansion
+    // of stage sources. Keep source inspection and artifact eligibility separate.
+    internal bool CanResolveHlsl => HasHlsl ||
+        (OperatingSystem.IsWindows() && ModernSourceKind != ShaderModernSourceKind.None &&
+         ShaderArtifactRuntimeLibrary.IsConfigured);
+
     /// <summary>Authoring marker used for this pass's modern-backend sources.</summary>
     public ShaderModernSourceKind ModernSourceKind => _modernSourceKind == ShaderModernSourceKind.None && HasHlsl
         ? ShaderModernSourceKind.LegacyHlsl
@@ -458,14 +464,14 @@ public sealed class ShaderPass
         IReadOnlyDictionary<string, bool>? keywordID,
         string keywords)
     {
-        if (!HasHlsl)
+        if (!CanResolveHlsl)
         {
             Debug.LogWarning(
                 $"Shader pass '{Name}' has no SLANGPROGRAM or legacy HLSLPROGRAM for backend {backend}. " +
                 "Falling back to Invalid shader. Add a SLANGPROGRAM block for Vulkan/D3D12.");
 
             var fallbackShader = Resources.Shader.LoadDefault(Resources.DefaultShader.Invalid);
-            if (fallbackShader.IsValid() && fallbackShader.GetPass(0).HasHlsl)
+            if (fallbackShader.IsValid() && fallbackShader.GetPass(0).CanResolveHlsl)
             {
                 if (fallbackShader.GetPass(0).TryGetVariant(null, out ShaderVariant? fb) && fb != null)
                     return fb;
