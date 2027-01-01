@@ -3,14 +3,16 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
-using System.Runtime.CompilerServices;
+using System.IO;
+using System.Text.Json.Nodes;
 using XEngine.Editor.Core;
+using XEngine.Editor.Projects;
 using XEngine.Editor.Theming;
 using XEngine.Editor.UI;
 using XEngine.Editor.UI.Rendering;
 using XEngine.OrigamiUI;
-using XEngine.OrigamiUI.Charts;
 using XEngine.PaperUI;
 using XEngine.PaperUI.LayoutEngine;
 using XEngine.Quill;
@@ -25,29 +27,21 @@ using PaperTextAlignment = XEngine.PaperUI.TextAlignment;
 namespace XEngine.Editor.GUI.Panels;
 
 /// <summary>
-/// Unity-shaped profiler: a recorded ring of frame samples plotted as CPU / Rendering / Memory
-/// chart strips with click-to-select frame inspection, plus the live sampler readouts below.
-/// Recording samples the editor-side counters (RenderStats + EditorProfiler) once per rendered
-/// frame into preallocated arrays — a steady profiling session allocates nothing per frame.
+/// Multi-module Engine Profiler: toggleable stacked CPU category, GPU pass, Rendering, Memory,
+/// and Subsystem chart strips with frame selection, true time-aligned multi-thread Timeline,
+/// collapsible sortable Hierarchy with GC Alloc &amp; search, <c>.xprof</c> archive save/load,
+/// and remote TCP/ADB/UDP player streaming.
 /// </summary>
-public sealed class ProfilerPanel : DockPanel, IScriptReloadCleanup
+public sealed partial class ProfilerPanel : DockPanel, IScriptReloadCleanup
 {
     [MenuItem("Window/Analysis/Profiler", priority: 20)]
     private static void Open() => EditorApplication.Instance?.OpenPanel(typeof(ProfilerPanel));
 
     public override string Title => "Profiler";
     public override string Icon => EditorIconBindings.PanelProfiler;
-
-    // Unity 7000.0.0a8 ProfilerWindow.Initialize sets minSize to 900x216.
-    // Keep docked and floating Profiler hosts within the same supported workspace extent.
     public override Float2 MinimumSize => new(900f, 216f);
 
-    // ── Incremental paint (Program.ProfilerPaintIncremental) ─────────────────────────────
-    // Two compared subtree regions sharing one geometry/atlas budget pair: the three chart
-    // strips (already one custom-painted box; the painter now declares an exact key) and the
-    // details scroll. The toolbar stays on the host — record/clear chips and the frame label
-    // change while a session is live. Regions recreate when the panel changes host Paper and
-    // release on close / before a script reload.
+    // ── Incremental paint (Program.ProfilerPaintIncremental) ─────────────────
     private UiPaperSubtreeRegion? _chartPaintRegion;
     private UiPaperSubtreeRegion? _detailPaintRegion;
     private Paper? _paintRegionPaper;
@@ -76,16 +70,16 @@ public sealed class ProfilerPanel : DockPanel, IScriptReloadCleanup
     public ProfilerPanel()
     {
         _drawChartsAction = DrawChartsDeferred;
+        _drawTimelineAction = DrawTimelineCanvasDeferred;
     }
 
     public void OnScriptReloadCleanup()
     {
         DisposePaintRegions();
         WantsContinuousPresent = false;
+        ProfilerFrames.CaptureGpuPassTimings = false;
     }
 
-    /// <summary>Attach (creating on demand) one of the panel's paint regions to the current parent.
-    /// No-op unless the incremental flag is set and the renderer can paint to a separate layer.</summary>
     private void AttachPaintRegion(Paper paper, ref UiPaperSubtreeRegion? region)
     {
         if (!Program.ProfilerPaintIncremental || !paper.Renderer.SupportsRenderLayers) return;
@@ -113,81 +107,142 @@ public sealed class ProfilerPanel : DockPanel, IScriptReloadCleanup
 
     internal void RecordTestSample(float frameMs, int draws, int batches, long tris, float heapMb)
     {
-        _history[_historyHead] = new FrameSample
+        ref FrameSample dst = ref _history[_historyHead];
+        dst = new FrameSample
         {
+            FrameIndex = _historyCount + 1,
             FrameMs = frameMs,
+            GpuFrameMs = frameMs * 0.5f,
             Draws = draws,
             Batches = batches,
             Tris = tris,
             HeapMb = heapMb,
+            WorkingSetMb = heapMb * 2f,
+            GcAllocBytes = 0,
+            CatRenderMs = frameMs * 0.45f,
+            CatScriptsMs = frameMs * 0.30f,
+            CatPhysicsMs = frameMs * 0.10f,
+            CatGuiMs = frameMs * 0.08f,
+            CatOtherMs = frameMs * 0.07f,
         };
-        _scopeCounts[_historyHead] = 0;
+        _scopeHistory[_historyHead] = Array.Empty<ProfilerFrames.Entry>();
+        _gpuPassHistory[_historyHead] = Array.Empty<ProfilerGpuPassTiming>();
         _historyHead = (_historyHead + 1) % HistoryLength;
         if (_historyCount < HistoryLength) _historyCount++;
     }
 
-    // ── Recorded history ────────────────────────────────────────────────────
+    // ── Recorded ring buffer ────────────────────────────────────────────────
     private const int HistoryLength = 300;
 
-    private struct FrameSample
+    internal struct FrameSample
     {
+        public long FrameIndex;
+        public long StartTicks;
+        public long EndTicks;
         public float FrameMs;
+        public float GpuFrameMs;
         public int Draws;
         public int Batches;
         public long Tris;
+        public long Verts;
+        public int ShadowDraws;
+        public int UiDraws;
+        public int UiGraphics;
+        public int Sprites;
+        public int Bodies3D;
+        public int Bodies2D;
+        public int RenderGraphCulled;
+        public int RenderGraphAliased;
         public float HeapMb;
-        public float GcDeltaKb;
+        public float WorkingSetMb;
+        public long GcAllocBytes;
+        public int Gen0;
+        public int Gen1;
+        public int Gen2;
+        public int ThreadCount;
+
+        // Per-category stacked CPU breakdown (ms)
+        public float CatRenderMs;
+        public float CatScriptsMs;
+        public float CatPhysicsMs;
+        public float CatAnimMs;
+        public float CatAudioMs;
+        public float CatGuiMs;
+        public float CatLoadingMs;
+        public float CatEditorMs;
+        public float CatOtherMs;
     }
 
     private readonly FrameSample[] _history = new FrameSample[HistoryLength];
-    // Marker scopes per recorded frame (jagged, fully preallocated: ~300 × 512 × 24 B ≈ 3.7 MB).
-    private readonly ProfilerFrames.Entry[][] _scopeHistory = new ProfilerFrames.Entry[HistoryLength][];
-    private readonly int[] _scopeCounts = new int[HistoryLength];
-    private int _historyHead;   // next write slot
-    private int _historyCount;  // filled entries (<= HistoryLength)
+    private readonly ProfilerFrames.Entry[]?[] _scopeHistory = new ProfilerFrames.Entry[HistoryLength][];
+    private readonly ProfilerGpuPassTiming[]?[] _gpuPassHistory = new ProfilerGpuPassTiming[HistoryLength][];
+    private readonly ProfilerFrames.Entry[] _scopeCopyScratch = new ProfilerFrames.Entry[ProfilerFrames.MaxAllThreadsScopesPerFrame];
+    private readonly ProfilerGpuPassTiming[] _gpuCopyScratch = new ProfilerGpuPassTiming[ProfilerFrames.MaxGpuPassesPerFrame];
+    private readonly float[] _categoryMsScratch = new float[ProfilerCategory.MaxCategories];
+
+    // Loaded archive marker/thread overrides (null when viewing live local session).
+    private Dictionary<int, string>? _archiveMarkerNames;
+    private Dictionary<int, string>? _archiveThreadNames;
+    private double _activeMsPerTick = ProfilerFrames.MsPerTick;
+
+    private int _historyHead;
+    private int _historyCount;
     private bool _recording = true;
     private bool _clearOnPlay = true;
+    private bool _gpuPassTimings = true;
     private bool _wasPlaying;
     private int _lastFrameTimeIndex = -1;
-    private long _lastHeapBytes;
+    private long _lastCompletedProfilerFrame = -1;
 
     /// <summary>Frames back from the newest recorded sample; -1 = live (no selection).</summary>
     private int _selectedOffset = -1;
 
-    // ── Selected-frame scope views (built once per selection, not per UI frame) ──
-    private int _scopeView;          // 0 = Hierarchy, 1 = Timeline, 2 = Raw
-    private int _builtSlot = -1;     // history slot the trees below were built from
-    private int _builtCount = -1;
-    private readonly List<ScopeTreeNode> _treeRoots = new();
-    private readonly List<FlameScope> _flameRoots = new();
-    private readonly List<(ScopeTreeNode node, int depth)> _treeRows = new();
-
-    private sealed class ScopeTreeNode
+    // ── Module chart toggles ────────────────────────────────────────────────
+    [Flags]
+    private enum ModuleFlags : byte
     {
-        public int Id;
-        public long TotalTicks;
-        public long ChildTicks;
-        public int Calls;
-        public readonly List<ScopeTreeNode> Children = new();
+        Cpu = 1 << 0,
+        Gpu = 1 << 1,
+        Rendering = 1 << 2,
+        Memory = 1 << 3,
+        Subsystems = 1 << 4,
     }
 
-    /// <summary>Flame-view node for the v3.3.0 Origami Charts subsystem (Name/Value/Children selectors).</summary>
-    private sealed class FlameScope
-    {
-        public string Name = "";
-        public double Ms;
-        public readonly List<FlameScope> Kids = new();
-    }
+    private ModuleFlags _visibleModules = ModuleFlags.Cpu | ModuleFlags.Gpu | ModuleFlags.Rendering | ModuleFlags.Memory;
+
+    // ── Selected-frame view state ───────────────────────────────────────────
+    private int _scopeView;          // 0 = Hierarchy, 1 = Timeline, 2 = Module Details & Raw
+    private int _builtSlot = -1;
+    private long _builtFrameIndex = -1;
+    private string _searchFilter = string.Empty;
+    private int _sortColumn = 1;     // 0=Name, 1=TotalMs, 2=SelfMs, 3=Calls, 4=GcAlloc
+    private bool _sortDescending = true;
+    private readonly HashSet<string> _collapsedPaths = new(StringComparer.Ordinal);
+    private string _builtSearch = string.Empty;
+    private int _builtSortColumn = -1;
+    private bool _builtSortDesc = true;
+
+    // Timeline interaction state
+    private float _timelineZoom = 1f;
+    private float _timelinePan;      // normalized [0..1] left edge of visible window
+    private int _selectedTimelineIndex = -1;
+    private readonly Action<Canvas, Rect> _drawTimelineAction;
+    private float _timelineCanvasW;
+    private float _timelineCanvasH;
 
     private ProfilerSample _sample;
     private ProfilerTelemetryFrame _telemetry;
     private readonly EditorProfilerCapture _remoteCapture = new();
-    private string _listenPort = "49494";
+    private string _remoteHost = "127.0.0.1";
+    private string _listenPort = "49495";
+    private bool _useTcpMode = true;
     private string _captureStatus = "Local Editor";
+    private string _archiveStatus = string.Empty;
 
     private const float ToolbarH = 26f;
-    private const float ChartH = 84f;
-    private const float ChartLabelW = 88f;
+    private const float ModuleBarH = 22f;
+    private const float ChartH = 66f;
+    private const float ChartLabelW = 104f;
 
     public override void OnGUI(Paper paper, float width, float height)
     {
@@ -195,37 +250,40 @@ public sealed class ProfilerPanel : DockPanel, IScriptReloadCleanup
         if (font == null) return;
         using var profilerScope = EditorProfiler.BeginCpuScope("Profiler");
 
+        ProfilerFrames.CaptureGpuPassTimings = _recording && _gpuPassTimings;
         _sample = EditorProfiler.SampleNow();
         _telemetry = EditorProfiler.SampleTelemetryNow();
-        if (_remoteCapture.Poll())
-            _captureStatus = $"Remote {_remoteCapture.LastFrame.Target}";
 
+        PollRemoteTransport();
         RecordFrameIfNew();
         WantsContinuousPresent = _recording || _selectedOffset < 0 || _remoteCapture.IsListening;
 
-        using (paper.Column("prof_root").Size(width, height).Padding(8, 8, 8, 8).Clip().Enter())
+        using (paper.Column("prof_root").Size(width, height).Padding(6, 6, 6, 6).Clip().Enter())
         {
-            DrawToolbar(paper, font, width - 16);
+            float contentW = width - 12f;
+            DrawToolbar(paper, font, contentW);
+            paper.Box("prof_tb_gap1").Height(3).IsNotInteractable();
+            DrawModuleBar(paper, font, contentW);
+
             bool showSlowFrame = FrameStutterDiagnostics.Count > 0;
             if (showSlowFrame)
             {
                 var slow = FrameStutterDiagnostics.Get();
                 string script = slow.Script != null && slow.ScriptMilliseconds >= 1
                     ? $"    {slow.Script}  {slow.ScriptMilliseconds:0.0} ms" : string.Empty;
-                paper.Box("prof_slow").Width(width - 16).Height(20).Clip().IsNotInteractable()
+                paper.Box("prof_slow").Width(contentW).Height(18).Clip().IsNotInteractable()
                     .Text($"Slow CPU frame #{slow.Frame}    {slow.CpuMilliseconds:0.0} ms    {slow.Operation}  {slow.SelfMilliseconds:0.0} ms self{script}", font)
-                    .FontSize(EditorTheme.FontSizeSmall).TextColor(EditorTheme.Ink400);
+                    .FontSize(EditorTheme.FontSizeSmall).TextColor(EditorTheme.Amber400);
             }
-            paper.Box("prof_tb_gap").Height(4).IsNotInteractable();
+            paper.Box("prof_tb_gap2").Height(3).IsNotInteractable();
 
-            // Toolbar stays on the host (live frame label / chips). Charts and the details
-            // scroll are the compared paint regions.
-            using (paper.Box("prof_charts_paint").Width(width - 16).Height(ChartRowsHeight()).Enter())
+            float chartsH = ChartRowsHeight();
+            using (paper.Box("prof_charts_paint").Width(contentW).Height(chartsH).Enter())
             {
                 AttachPaintRegion(paper, ref _chartPaintRegion);
-                DrawCharts(paper, font, width - 16);
+                DrawCharts(paper, font, contentW);
             }
-            paper.Box("prof_chart_gap").Height(6).IsNotInteractable();
+            paper.Box("prof_chart_gap").Height(5).IsNotInteractable();
 
             FrameSample selectedSample = default;
             int selectedFrame = 0;
@@ -234,71 +292,236 @@ public sealed class ProfilerPanel : DockPanel, IScriptReloadCleanup
             {
                 int slot = (_historyHead - 1 - _selectedOffset + HistoryLength * 2) % HistoryLength;
                 EnsureScopeViews(slot);
-                using (paper.Row("prof_scope_tabs").Height(24).RowBetween(4).Enter())
-                {
-                    DrawViewTab(paper, font, "prof_view_h", "Hierarchy", 0);
-                    DrawViewTab(paper, font, "prof_view_t", "Timeline", 1);
-                    DrawViewTab(paper, font, "prof_view_r", "Raw", 2);
-                }
-                paper.Box("prof_tabs_gap").Height(4).IsNotInteractable();
+                DrawScopeViewHeader(paper, font, contentW, selectedSample, selectedFrame);
+                paper.Box("prof_tabs_gap").Height(3).IsNotInteractable();
             }
 
-            float used = ToolbarH + 4 + ChartRowsHeight() + 6 + (selected ? 28f : 0f) + (showSlowFrame ? 20f : 0f);
-            float detailsH = MathF.Max(60f, height - 16 - used);
-            using (paper.Column("prof_details_paint").Size(width - 16, detailsH).Enter())
+            float used = ToolbarH + 3 + ModuleBarH + 3 + chartsH + 5
+                + (selected ? 27f : 0f) + (showSlowFrame ? 18f : 0f);
+            float detailsH = MathF.Max(60f, height - 12f - used);
+            using (paper.Column("prof_details_paint").Size(contentW, detailsH).Enter())
             {
                 AttachPaintRegion(paper, ref _detailPaintRegion);
-                Origami.ScrollView(paper, "prof_details", width - 16, detailsH).Body(() =>
+                if (selected && _scopeView == 1)
                 {
-                    if (selected)
-                        DrawSelectedFrame(paper, font, selectedSample, selectedFrame);
-                    else
-                        DrawLiveSections(paper, font);
-                });
+                    // Timeline manages its own interactive zoomed canvas without ScrollView clipping its drag.
+                    DrawMultiThreadTimeline(paper, font, contentW, detailsH, selectedSample);
+                }
+                else
+                {
+                    Origami.ScrollView(paper, "prof_details", contentW, detailsH).Body(() =>
+                    {
+                        if (selected)
+                            DrawSelectedFrameDetails(paper, font, contentW - 12f, selectedSample, selectedFrame);
+                        else
+                            DrawLiveSections(paper, font, contentW - 12f);
+                    });
+                }
             }
         }
     }
 
-    // ── Recording ───────────────────────────────────────────────────────────
+    // ── Recording & Remote Ingestion ────────────────────────────────────────
+
+    private void PollRemoteTransport()
+    {
+        if (_remoteCapture.IsTcpConnected)
+        {
+            while (_remoteCapture.TryPollTcpFrame(out ProfilerCapturedFrame rf))
+            {
+                _captureStatus = $"TCP {_remoteCapture.RemoteTargetName}";
+                _archiveMarkerNames = null;
+                _archiveThreadNames = null;
+                _activeMsPerTick = _remoteCapture.RemoteStopwatchFrequency > 0
+                    ? 1000.0 / _remoteCapture.RemoteStopwatchFrequency
+                    : ProfilerFrames.MsPerTick;
+                IngestCapturedFrame(rf);
+            }
+        }
+        else if (_remoteCapture.Poll())
+        {
+            ProfilerTelemetryFrame tf = _remoteCapture.LastFrame;
+            _captureStatus = $"UDP {tf.Target}";
+            if (_recording)
+            {
+                _history[_historyHead] = new FrameSample
+                {
+                    FrameIndex = (long)tf.FrameIndex,
+                    FrameMs = tf.ProcessCpuPercent > 0 ? tf.ProcessCpuPercent * 0.1667f : 16.67f,
+                    GpuFrameMs = tf.HasGpuFrameTime ? tf.GpuFrameTimeMs : -1f,
+                    HeapMb = tf.ManagedHeapBytes / (1024f * 1024f),
+                    WorkingSetMb = tf.WorkingSetBytes / (1024f * 1024f),
+                    ThreadCount = 1,
+                };
+                _scopeHistory[_historyHead] = Array.Empty<ProfilerFrames.Entry>();
+                _gpuPassHistory[_historyHead] = Array.Empty<ProfilerGpuPassTiming>();
+                _historyHead = (_historyHead + 1) % HistoryLength;
+                if (_historyCount < HistoryLength) _historyCount++;
+            }
+        }
+    }
 
     private void RecordFrameIfNew()
     {
-        // Clear on entering play mode (edge-triggered so it works with any entry path).
         bool playing = Runtime.Application.IsPlaying;
         if (playing && !_wasPlaying && _clearOnPlay)
             ClearHistory();
         _wasPlaying = playing;
 
-        if (!_recording) return;
+        if (!_recording || _remoteCapture.IsTcpConnected) return;
 
         int frameIndex = RenderStats.FrameTimeIndex;
-        if (frameIndex == _lastFrameTimeIndex) return; // no new rendered frame since last GUI tick
+        long completedProf = ProfilerFrames.CompletedFrameIndex;
+        if (frameIndex == _lastFrameTimeIndex && completedProf == _lastCompletedProfilerFrame)
+            return;
         _lastFrameTimeIndex = frameIndex;
+        _lastCompletedProfilerFrame = completedProf;
 
-        // Frames are flowing (play mode / active edits): keep the editor UI ticking so the next
-        // sample lands too. Goes quiet automatically once no new frame shows up.
         EditorApplication.Instance?.RequestContinuousRedraw(this);
+
+        _archiveMarkerNames = null;
+        _archiveThreadNames = null;
+        _activeMsPerTick = ProfilerFrames.MsPerTick;
 
         var last = RenderStats.Last;
         float[] ring = RenderStats.FrameTimeHistory;
         int newest = (frameIndex - 1 + ring.Length) % ring.Length;
+        var summary = ProfilerFrames.CompletedSummary;
+        ProfilerFrames.CopyCompletedCategoryMs(_categoryMsScratch);
+
         long heap = GC.GetTotalMemory(false);
-        float gcDeltaKb = _lastHeapBytes == 0 ? 0f : (heap - _lastHeapBytes) / 1024f;
-        _lastHeapBytes = heap;
+        float renderMs = _categoryMsScratch[ProfilerCategory.Render.Id] + _categoryMsScratch[ProfilerCategory.Lighting.Id];
+        float scriptsMs = _categoryMsScratch[ProfilerCategory.Scripts.Id];
+        float physicsMs = _categoryMsScratch[ProfilerCategory.Physics.Id];
+        float animMs = _categoryMsScratch[ProfilerCategory.Animation.Id];
+        float audioMs = _categoryMsScratch[ProfilerCategory.Audio.Id];
+        float guiMs = _categoryMsScratch[ProfilerCategory.Gui.Id];
+        float loadingMs = _categoryMsScratch[ProfilerCategory.Loading.Id];
+        float editorMs = _categoryMsScratch[ProfilerCategory.Editor.Id];
+        float otherMs = _categoryMsScratch[ProfilerCategory.Vfx.Id]
+            + _categoryMsScratch[ProfilerCategory.Memory.Id]
+            + _categoryMsScratch[ProfilerCategory.Internal.Id]
+            + _categoryMsScratch[ProfilerCategory.Network.Id]
+            + _categoryMsScratch[ProfilerCategory.Input.Id]
+            + _categoryMsScratch[ProfilerCategory.Other.Id];
+
+        float wallMs = summary.EndTicks > summary.StartTicks
+            ? (float)((summary.EndTicks - summary.StartTicks) * ProfilerFrames.MsPerTick)
+            : ring[newest];
+        float frameMs = ring[newest] > 0.001f ? ring[newest] : wallMs;
 
         _history[_historyHead] = new FrameSample
         {
-            FrameMs = ring[newest],
+            FrameIndex = summary.FrameIndex >= 0 ? summary.FrameIndex : _historyCount + 1,
+            StartTicks = summary.StartTicks,
+            EndTicks = summary.EndTicks,
+            FrameMs = frameMs,
+            GpuFrameMs = summary.GpuFrameTimeMs,
             Draws = last.DrawCalls,
             Batches = last.Batches,
             Tris = last.Triangles,
+            Verts = last.Vertices,
+            ShadowDraws = last.ShadowDrawCalls,
+            UiDraws = last.UIDrawCalls,
+            UiGraphics = last.ActiveGraphics,
+            Sprites = last.SpriteDraws,
+            Bodies3D = (int)ProfilerCounters.GetCompletedLong(ProfilerCounters.FindId("Physics3D.Bodies")),
+            Bodies2D = (int)ProfilerCounters.GetCompletedLong(ProfilerCounters.FindId("Physics2D.Bodies")),
+            RenderGraphCulled = last.CulledGraphPasses,
+            RenderGraphAliased = last.RenderGraphAliasedTargets,
             HeapMb = heap / (1024f * 1024f),
-            GcDeltaKb = MathF.Max(0f, gcDeltaKb),
+            WorkingSetMb = _sample.WorkingSetBytes / (1024f * 1024f),
+            GcAllocBytes = summary.MainThreadAllocBytes,
+            Gen0 = summary.Gen0Collections,
+            Gen1 = summary.Gen1Collections,
+            Gen2 = summary.Gen2Collections,
+            ThreadCount = Math.Max(1, summary.ThreadCount),
+            CatRenderMs = renderMs,
+            CatScriptsMs = scriptsMs,
+            CatPhysicsMs = physicsMs,
+            CatAnimMs = animMs,
+            CatAudioMs = audioMs,
+            CatGuiMs = guiMs,
+            CatLoadingMs = loadingMs,
+            CatEditorMs = editorMs,
+            CatOtherMs = otherMs,
         };
 
-        _scopeHistory[_historyHead] ??= new ProfilerFrames.Entry[ProfilerFrames.MaxScopesPerFrame];
-        _scopeCounts[_historyHead] = ProfilerFrames.CopyCompletedFrame(_scopeHistory[_historyHead], out _);
+        int sc = ProfilerFrames.CopyCompletedFrameAllThreads(_scopeCopyScratch, out _, out _);
+        if (sc > 0)
+        {
+            var copy = new ProfilerFrames.Entry[sc];
+            Array.Copy(_scopeCopyScratch, copy, sc);
+            _scopeHistory[_historyHead] = copy;
+        }
+        else
+        {
+            _scopeHistory[_historyHead] = Array.Empty<ProfilerFrames.Entry>();
+        }
 
+        int gc = ProfilerFrames.CopyCompletedGpuTimings(_gpuCopyScratch);
+        if (gc > 0)
+        {
+            var gcopy = new ProfilerGpuPassTiming[gc];
+            Array.Copy(_gpuCopyScratch, gcopy, gc);
+            _gpuPassHistory[_historyHead] = gcopy;
+        }
+        else
+        {
+            _gpuPassHistory[_historyHead] = Array.Empty<ProfilerGpuPassTiming>();
+        }
+
+        _historyHead = (_historyHead + 1) % HistoryLength;
+        if (_historyCount < HistoryLength) _historyCount++;
+    }
+
+    private void IngestCapturedFrame(ProfilerCapturedFrame rf)
+    {
+        float otherMs = 0f;
+        for (int c = 0; c < ProfilerCategory.MaxCategories && c < rf.CategoryMs.Length; c++)
+        {
+            if (c != ProfilerCategory.Render.Id && c != ProfilerCategory.Lighting.Id
+                && c != ProfilerCategory.Scripts.Id && c != ProfilerCategory.Physics.Id
+                && c != ProfilerCategory.Animation.Id && c != ProfilerCategory.Audio.Id
+                && c != ProfilerCategory.Gui.Id && c != ProfilerCategory.Loading.Id
+                && c != ProfilerCategory.Editor.Id)
+                otherMs += rf.CategoryMs[c];
+        }
+
+        _history[_historyHead] = new FrameSample
+        {
+            FrameIndex = rf.FrameIndex,
+            StartTicks = rf.StartTicks,
+            EndTicks = rf.EndTicks,
+            FrameMs = rf.CpuFrameMs,
+            GpuFrameMs = rf.GpuFrameMs,
+            Draws = rf.DrawCalls,
+            Batches = rf.Batches,
+            Tris = rf.Triangles,
+            Verts = rf.Vertices,
+            ShadowDraws = rf.ShadowDrawCalls,
+            UiDraws = rf.UIDrawCalls,
+            Bodies3D = rf.ActiveBodies3D,
+            Bodies2D = rf.ActiveBodies2D,
+            HeapMb = rf.ManagedHeapBytes / (1024f * 1024f),
+            WorkingSetMb = rf.WorkingSetBytes / (1024f * 1024f),
+            GcAllocBytes = rf.MainThreadAllocBytes,
+            Gen0 = rf.Gen0Collections,
+            Gen1 = rf.Gen1Collections,
+            Gen2 = rf.Gen2Collections,
+            ThreadCount = 1,
+            CatRenderMs = rf.CategoryMs[ProfilerCategory.Render.Id] + rf.CategoryMs[ProfilerCategory.Lighting.Id],
+            CatScriptsMs = rf.CategoryMs[ProfilerCategory.Scripts.Id],
+            CatPhysicsMs = rf.CategoryMs[ProfilerCategory.Physics.Id],
+            CatAnimMs = rf.CategoryMs[ProfilerCategory.Animation.Id],
+            CatAudioMs = rf.CategoryMs[ProfilerCategory.Audio.Id],
+            CatGuiMs = rf.CategoryMs[ProfilerCategory.Gui.Id],
+            CatLoadingMs = rf.CategoryMs[ProfilerCategory.Loading.Id],
+            CatEditorMs = rf.CategoryMs[ProfilerCategory.Editor.Id],
+            CatOtherMs = otherMs,
+        };
+        _scopeHistory[_historyHead] = rf.Scopes ?? Array.Empty<ProfilerFrames.Entry>();
+        _gpuPassHistory[_historyHead] = rf.GpuPasses ?? Array.Empty<ProfilerGpuPassTiming>();
         _historyHead = (_historyHead + 1) % HistoryLength;
         if (_historyCount < HistoryLength) _historyCount++;
     }
@@ -309,10 +532,13 @@ public sealed class ProfilerPanel : DockPanel, IScriptReloadCleanup
         _historyHead = 0;
         _historyCount = 0;
         _selectedOffset = -1;
+        _builtSlot = -1;
+        _archiveMarkerNames = null;
+        _archiveThreadNames = null;
+        _archiveStatus = string.Empty;
     }
 
-    /// <summary>Sample <paramref name="offset"/> frames back from the newest recorded one.</summary>
-    private bool TryGetSample(int offset, out FrameSample sample, out int frameNumber)
+    internal bool TryGetSample(int offset, out FrameSample sample, out int frameNumber)
     {
         sample = default;
         frameNumber = 0;
@@ -323,14 +549,158 @@ public sealed class ProfilerPanel : DockPanel, IScriptReloadCleanup
         return true;
     }
 
-    // ── Toolbar ─────────────────────────────────────────────────────────────
+    internal string ResolveMarkerName(int id)
+    {
+        if (_archiveMarkerNames != null && _archiveMarkerNames.TryGetValue(id, out string? n))
+            return n;
+        if (_remoteCapture.IsTcpConnected)
+            return _remoteCapture.ResolveRemoteMarkerName(id);
+        return ProfilerFrames.NameOf(id);
+    }
+
+    internal string ResolveThreadName(int threadId)
+    {
+        if (_archiveThreadNames != null && _archiveThreadNames.TryGetValue(threadId, out string? n))
+            return n;
+        if (_remoteCapture.IsTcpConnected)
+            return _remoteCapture.ResolveRemoteThreadName(threadId);
+        return ProfilerFrames.GetThreadName(threadId);
+    }
+
+    // ── .xprof Archive Save / Load ──────────────────────────────────────────
+
+    internal ProfilerCaptureSession BuildArchiveSession()
+    {
+        var session = new ProfilerCaptureSession
+        {
+            TargetName = _captureStatus,
+            StopwatchFrequency = Stopwatch.Frequency,
+        };
+
+        int interned = ProfilerFrames.InternedCount;
+        for (int id = 0; id < interned; id++)
+            session.Markers.Add(new ProfilerCapturedMarker(id, ProfilerFrames.NameOf(id), ProfilerFrames.CategoryOf(id)));
+        ProfilerFrames.CopyThreads(session.Threads);
+
+        // Export oldest -> newest
+        for (int offset = _historyCount - 1; offset >= 0; offset--)
+        {
+            int slot = (_historyHead - 1 - offset + HistoryLength * 2) % HistoryLength;
+            ref readonly FrameSample s = ref _history[slot];
+            var cf = new ProfilerCapturedFrame
+            {
+                FrameIndex = s.FrameIndex,
+                StartTicks = s.StartTicks,
+                EndTicks = s.EndTicks,
+                CpuFrameMs = s.FrameMs,
+                GpuFrameMs = s.GpuFrameMs,
+                MainThreadAllocBytes = s.GcAllocBytes,
+                WorkingSetBytes = (long)(s.WorkingSetMb * 1024f * 1024f),
+                ManagedHeapBytes = (long)(s.HeapMb * 1024f * 1024f),
+                Gen0Collections = s.Gen0,
+                Gen1Collections = s.Gen1,
+                Gen2Collections = s.Gen2,
+                DrawCalls = s.Draws,
+                Batches = s.Batches,
+                Triangles = s.Tris,
+                Vertices = s.Verts,
+                ShadowDrawCalls = s.ShadowDraws,
+                UIDrawCalls = s.UiDraws,
+                ActiveBodies3D = s.Bodies3D,
+                ActiveBodies2D = s.Bodies2D,
+                Scopes = _scopeHistory[slot] ?? Array.Empty<ProfilerFrames.Entry>(),
+                GpuPasses = _gpuPassHistory[slot] ?? Array.Empty<ProfilerGpuPassTiming>(),
+            };
+            cf.CategoryMs[ProfilerCategory.Render.Id] = s.CatRenderMs;
+            cf.CategoryMs[ProfilerCategory.Scripts.Id] = s.CatScriptsMs;
+            cf.CategoryMs[ProfilerCategory.Physics.Id] = s.CatPhysicsMs;
+            cf.CategoryMs[ProfilerCategory.Animation.Id] = s.CatAnimMs;
+            cf.CategoryMs[ProfilerCategory.Audio.Id] = s.CatAudioMs;
+            cf.CategoryMs[ProfilerCategory.Gui.Id] = s.CatGuiMs;
+            cf.CategoryMs[ProfilerCategory.Loading.Id] = s.CatLoadingMs;
+            cf.CategoryMs[ProfilerCategory.Editor.Id] = s.CatEditorMs;
+            cf.CategoryMs[ProfilerCategory.Other.Id] = s.CatOtherMs;
+            session.Frames.Add(cf);
+        }
+        return session;
+    }
+
+    internal void LoadArchiveSession(ProfilerCaptureSession session)
+    {
+        ClearHistory();
+        _recording = false;
+        _captureStatus = $"Loaded: {session.TargetName}";
+        _activeMsPerTick = session.StopwatchFrequency > 0 ? 1000.0 / session.StopwatchFrequency : ProfilerFrames.MsPerTick;
+
+        _archiveMarkerNames = new Dictionary<int, string>(session.Markers.Count);
+        for (int i = 0; i < session.Markers.Count; i++)
+            _archiveMarkerNames[session.Markers[i].Id] = session.Markers[i].Name;
+
+        _archiveThreadNames = new Dictionary<int, string>(session.Threads.Count);
+        for (int i = 0; i < session.Threads.Count; i++)
+            _archiveThreadNames[session.Threads[i].ThreadId] = session.Threads[i].Name;
+
+        int start = Math.Max(0, session.Frames.Count - HistoryLength);
+        for (int i = start; i < session.Frames.Count; i++)
+            IngestCapturedFrame(session.Frames[i]);
+
+        if (_historyCount > 0)
+            _selectedOffset = 0;
+    }
+
+    private string DefaultCapturePath()
+    {
+        string root = Project.Current?.RootPath ?? Directory.GetCurrentDirectory();
+        return Path.Combine(root, "Temp", "ProfilerCapture.xprof");
+    }
+
+    private void SaveCaptureToDisk()
+    {
+        if (_historyCount == 0)
+        {
+            _archiveStatus = "Nothing to save";
+            return;
+        }
+        try
+        {
+            string path = DefaultCapturePath();
+            ProfilerCaptureArchive.Save(path, BuildArchiveSession());
+            _archiveStatus = $"Saved {Path.GetFileName(path)} ({_historyCount}f)";
+        }
+        catch (Exception ex)
+        {
+            _archiveStatus = $"Save failed: {ex.Message}";
+        }
+    }
+
+    private void LoadCaptureFromDisk()
+    {
+        try
+        {
+            string path = DefaultCapturePath();
+            if (!File.Exists(path))
+            {
+                _archiveStatus = "No saved capture found";
+                return;
+            }
+            ProfilerCaptureSession loaded = ProfilerCaptureArchive.Load(path);
+            LoadArchiveSession(loaded);
+            _archiveStatus = $"Loaded {loaded.Frames.Count}f";
+        }
+        catch (Exception ex)
+        {
+            _archiveStatus = $"Load failed: {ex.Message}";
+        }
+    }
+
+    // ── Toolbar & Module Toggle Strip ───────────────────────────────────────
 
     private void DrawToolbar(Paper paper, FontFile font, float width)
     {
         using (paper.Row("prof_tb").Width(width).Height(ToolbarH).RowBetween(4).Enter())
         {
             var rec = Origami.IconButton(paper, "prof_rec", EditorIcons.Circle_I,
-                () => _recording = !_recording).Style(ButtonStyle.Ghost);
+                () => _recording = !_recording).Style(ButtonStyle.Ghost).Tooltip("Toggle Recording");
             if (_recording) rec.Danger();
             rec.Show();
 
@@ -340,6 +710,16 @@ public sealed class ProfilerPanel : DockPanel, IScriptReloadCleanup
                 () => _clearOnPlay = !_clearOnPlay).Height(22);
             if (_clearOnPlay) cop.Primary();
             cop.Show();
+
+            var gpuBtn = Origami.Button(paper, "prof_gpu_pass", "GPU",
+                () => _gpuPassTimings = !_gpuPassTimings).Height(22).Tooltip("Capture Per-Pass GPU Timings");
+            if (_gpuPassTimings) gpuBtn.Primary();
+            gpuBtn.Show();
+
+            Origami.Button(paper, "prof_save", "Save", SaveCaptureToDisk).Height(22)
+                .Tooltip("Save capture to Temp/ProfilerCapture.xprof").Show();
+            Origami.Button(paper, "prof_load", "Load", LoadCaptureFromDisk).Height(22)
+                .Tooltip("Load Temp/ProfilerCapture.xprof").Show();
 
             paper.Box("prof_tb_div").Width(1).Height(18)
                 .Margin(2, 2, UnitValue.StretchOne, UnitValue.StretchOne)
@@ -353,8 +733,8 @@ public sealed class ProfilerPanel : DockPanel, IScriptReloadCleanup
 
             string frameLabel = _selectedOffset >= 0 && TryGetSample(_selectedOffset, out _, out int fn)
                 ? $"Frame {fn}/{_historyCount}"
-                : $"Current ({_historyCount})";
-            paper.Box("prof_frame_lbl").Width(110).Height(ToolbarH).IsNotInteractable()
+                : $"Live ({_historyCount})";
+            paper.Box("prof_frame_lbl").Width(92).Height(ToolbarH).IsNotInteractable()
                 .Text(frameLabel, font).TextColor(EditorTheme.Ink400)
                 .FontSize(EditorTheme.FontSizeSmall).Alignment(PaperTextAlignment.MiddleCenter);
 
@@ -368,408 +748,90 @@ public sealed class ProfilerPanel : DockPanel, IScriptReloadCleanup
 
             paper.Box("prof_tb_sp");
 
-            // Player UDP capture (unchanged behaviour, moved into the toolbar).
-            paper.Box("prof_capture_label").Width(40).Height(ToolbarH).IsNotInteractable()
-                .Text("Listen", font).TextColor(EditorTheme.Ink300)
-                .FontSize(EditorTheme.FontSizeSmall).Alignment(PaperTextAlignment.MiddleLeft);
-            Origami.TextField(paper, "prof_capture_port", _listenPort, value => _listenPort = value).Width(64).Show();
+            // Remote Transport (TCP v2 / ADB / UDP v1)
+            Origami.Button(paper, "prof_proto", _useTcpMode ? "TCP" : "UDP",
+                () => _useTcpMode = !_useTcpMode).Height(22).Width(38).Tooltip("Switch Remote Protocol (TCP v2 / UDP v1)").Show();
+            if (_useTcpMode)
+                Origami.TextField(paper, "prof_capture_host", _remoteHost, v => _remoteHost = v).Width(86).Show();
+            Origami.TextField(paper, "prof_capture_port", _listenPort, value => _listenPort = value).Width(54).Show();
             string icon = _remoteCapture.IsListening ? EditorIcons.Stop : EditorIcons.Play;
-            Origami.Button(paper, "prof_capture_toggle", icon, ToggleCapture).Width(26).Show();
-            paper.Box("prof_capture_status").Width(150).Height(ToolbarH).IsNotInteractable()
-                .Text(_captureStatus, font).TextColor(EditorTheme.InkDim)
+            Origami.Button(paper, "prof_capture_toggle", icon, ToggleCapture).Width(24).Height(22)
+                .Tooltip(_useTcpMode ? "Connect to Remote Player (TCP)" : "Listen for Remote Player (UDP)").Show();
+            if (_useTcpMode)
+            {
+                Origami.Button(paper, "prof_adb", "ADB", () =>
+                {
+                    if (int.TryParse(_listenPort, NumberStyles.None, CultureInfo.InvariantCulture, out int p) && p > 0)
+                    {
+                        EditorProfilerCapture.TrySetupAdbForward(p, p, out string msg);
+                        _captureStatus = msg;
+                    }
+                }).Height(22).Width(38).Tooltip("Run adb forward tcp:<port> tcp:<port>").Show();
+            }
+
+            string statusTxt = string.IsNullOrEmpty(_archiveStatus) ? _captureStatus : _archiveStatus;
+            paper.Box("prof_capture_status").Width(120).Height(ToolbarH).IsNotInteractable()
+                .Text(statusTxt, font).TextColor(EditorTheme.InkDim)
                 .FontSize(EditorTheme.FontSizeSmall).Alignment(PaperTextAlignment.MiddleRight).TextTruncate();
         }
     }
 
-    // ── Charts ──────────────────────────────────────────────────────────────
-
-    private static float ChartRowsHeight() => ChartH * 3 + 8;
-
-    private void DrawCharts(Paper paper, FontFile font, float width)
+    private void DrawModuleBar(Paper paper, FontFile font, float width)
     {
-        _drawChartWidth = width;
-        paper.Box("prof_charts").Width(width).Height(ChartRowsHeight())
-            .BackgroundColor(EditorTheme.Neutral100)
-            .Rounded(6)
-            .OnClick(0, (_, e) => SelectFrameAtX((float)e.RelativePosition.X, width))
-            .OnDragging(e => SelectFrameAtX((float)e.RelativePosition.X, width))
-            .OnPostLayout((handle, layoutRect) =>
-            {
-                _ = layoutRect;
-                if (!Program.ProfilerPaintIncremental)
-                {
-                    paper.Draw(ref handle, _drawChartsAction);
-                    return;
-                }
-                uint style = unchecked((uint)HashCode.Combine(
-                    EditorTheme.Ink500.ToArgb(), EditorTheme.InkDim.ToArgb(),
-                    EditorTheme.BorderSoft.ToArgb(), EditorTheme.FontSize, EditorTheme.FontSizeSmall,
-                    RuntimeHelpers.GetHashCode(EditorTheme.DefaultFont)));
-                uint content = 0;
-                if (_historyCount > 0 && TryGetSample(0, out FrameSample newest, out int frameNumber))
-                {
-                    _ = frameNumber;
-                    content = (uint)BitConverter.SingleToInt32Bits(newest.FrameMs)
-                        ^ (uint)newest.Batches
-                        ^ (uint)BitConverter.SingleToInt32Bits(newest.HeapMb);
-                }
-                ulong version = ((ulong)style << 32) | ((uint)_historyCount ^ content
-                    ^ (uint)BitConverter.SingleToInt32Bits(_drawChartWidth));
-                ulong detail = ((ulong)(uint)_historyHead << 32) | (uint)(_selectedOffset + 1);
-                paper.DrawVersioned(ref handle, "profiler.charts", version, detail,
-                    s_chartPaintSource, EditorTheme.DefaultFont, _drawChartsAction);
-            });
-    }
-
-    private void DrawChartsDeferred(Canvas canvas, Rect r)
-        => DrawChartsContent(canvas, r, _drawChartWidth);
-
-    private void SelectFrameAtX(float relX, float width)
-    {
-        if (_historyCount == 0) return;
-        float plotX = ChartLabelW;
-        float plotW = width - ChartLabelW - 6;
-        if (relX < plotX) return;
-        float t = Math.Clamp((relX - plotX) / MathF.Max(1f, plotW), 0f, 1f);
-        // Newest sample sits at the right edge.
-        int offsetFromNewest = (int)MathF.Round((1f - t) * (_historyCount - 1));
-        _selectedOffset = Math.Clamp(offsetFromNewest, 0, _historyCount - 1);
-    }
-
-    private void DrawChartsContent(Canvas canvas, Rect r, float width)
-    {
-        float left = (float)r.Min.X, top = (float)r.Min.Y;
-        float plotX = left + ChartLabelW;
-        float plotW = width - ChartLabelW - 6;
-
-        DrawChartStrip(canvas, plotX, top + 2, plotW, ChartH - 4, ChartChannel.Cpu);
-        DrawChartStrip(canvas, plotX, top + ChartH + 2, plotW, ChartH - 4, ChartChannel.Rendering);
-        DrawChartStrip(canvas, plotX, top + ChartH * 2 + 2, plotW, ChartH - 4, ChartChannel.Memory);
-
-        DrawChartLabel(canvas, left + 8, top + 6, "CPU", "frame ms");
-        DrawChartLabel(canvas, left + 8, top + ChartH + 6, "Rendering", "batches");
-        DrawChartLabel(canvas, left + 8, top + ChartH * 2 + 6, "Memory", "heap MB");
-
-        // Selected-frame vertical marker across all strips.
-        if (_selectedOffset >= 0 && _historyCount > 1)
+        using (paper.Row("prof_mod_bar").Width(width).Height(ModuleBarH).RowBetween(4).Enter())
         {
-            float t = 1f - _selectedOffset / (float)(_historyCount - 1);
-            float x = plotX + t * plotW;
-            canvas.RectFilled(x, top + 2, 1.5f, ChartRowsHeight() - 4, Color.FromArgb(230, 255, 255, 255));
-        }
+            paper.Box("prof_mod_lbl").Width(54).Height(ModuleBarH).IsNotInteractable()
+                .Text("Modules:", font).TextColor(EditorTheme.InkDim)
+                .FontSize(EditorTheme.FontSizeSmall).Alignment(PaperTextAlignment.MiddleLeft);
 
-        // Strip separators.
-        canvas.RectFilled(left, top + ChartH, width, 1, EditorTheme.BorderSoft);
-        canvas.RectFilled(left, top + ChartH * 2, width, 1, EditorTheme.BorderSoft);
-    }
+            DrawModuleToggle(paper, "prof_m_cpu", "CPU", ModuleFlags.Cpu);
+            DrawModuleToggle(paper, "prof_m_gpu", "GPU", ModuleFlags.Gpu);
+            DrawModuleToggle(paper, "prof_m_ren", "Rendering", ModuleFlags.Rendering);
+            DrawModuleToggle(paper, "prof_m_mem", "Memory", ModuleFlags.Memory);
+            DrawModuleToggle(paper, "prof_m_sub", "Physics / UI", ModuleFlags.Subsystems);
 
-    private enum ChartChannel { Cpu, Rendering, Memory }
+            paper.Box("prof_mod_sp");
 
-    private float ChannelValue(in FrameSample s, ChartChannel channel) => channel switch
-    {
-        ChartChannel.Cpu => s.FrameMs,
-        ChartChannel.Rendering => s.Batches,
-        _ => s.HeapMb,
-    };
-
-    private static Color32 ChannelColor(ChartChannel channel) => channel switch
-    {
-        ChartChannel.Cpu => new Color32(96, 165, 250, 255),   // blue
-        ChartChannel.Rendering => new Color32(251, 146, 60, 255), // orange
-        _ => new Color32(74, 222, 128, 255),                  // green
-    };
-
-    private void DrawChartStrip(Canvas canvas, float x, float y, float w, float h, ChartChannel channel)
-    {
-        if (_historyCount == 0) return;
-
-        float max = 1e-5f;
-        for (int i = 0; i < _historyCount; i++)
-        {
-            if (!TryGetSample(i, out FrameSample s, out _)) continue;
-            max = MathF.Max(max, ChannelValue(in s, channel));
-        }
-        // CPU strip: fixed 33.3ms ceiling when frames are fast, so 60/30fps lines stay meaningful.
-        if (channel == ChartChannel.Cpu) max = MathF.Max(max, 33.4f);
-
-        Color32 color = ChannelColor(channel);
-        float barW = w / _historyCount;
-        for (int i = 0; i < _historyCount; i++)
-        {
-            if (!TryGetSample(i, out FrameSample s, out _)) continue;
-            float v = ChannelValue(in s, channel) / max;
-            float bh = MathF.Max(1f, v * (h - 12));
-            // offset i counts back from the newest → newest bar at the right edge.
-            float bx = x + w - (i + 1) * barW;
-            canvas.RectFilled(bx, y + h - bh, MathF.Max(1f, barW - 0.5f), bh,
-                new Color32(color.R, color.G, color.B, 170));
-        }
-
-        if (channel == ChartChannel.Cpu)
-        {
-            float y60 = y + h - 12 - (16.667f / max) * (h - 12);
-            float y30 = y + h - 12 - (33.333f / max) * (h - 12);
-            canvas.RectFilled(x, y60 + 12, w, 1, new Color32(74, 222, 128, 90));
-            canvas.RectFilled(x, y30 + 12, w, 1, new Color32(251, 113, 133, 90));
+            // Category legend dots for CPU stacked chart
+            DrawLegendChip(paper, font, "lg_ren", "Render", ProfilerCategory.Render, 54);
+            DrawLegendChip(paper, font, "lg_scr", "Scripts", ProfilerCategory.Scripts, 54);
+            DrawLegendChip(paper, font, "lg_phy", "Physics", ProfilerCategory.Physics, 56);
+            DrawLegendChip(paper, font, "lg_ui", "UI", ProfilerCategory.Gui, 30);
+            DrawLegendChip(paper, font, "lg_ed", "Editor", ProfilerCategory.Editor, 50);
         }
     }
 
-    private void DrawChartLabel(Canvas canvas, float x, float y, string title, string unit)
+    private void DrawModuleToggle(Paper paper, string id, string label, ModuleFlags flag)
     {
-        var font = EditorTheme.DefaultFont;
-        if (font == null) return;
-        var titleLayout = canvas.CreateLayout(title, new TextLayoutSettings
-        { Font = font, PixelSize = EditorTheme.FontSize, LineHeight = 1f, Quality = FontQuality.Normal });
-        canvas.DrawLayout(titleLayout, x, y, EditorTheme.Ink500);
-        var unitLayout = canvas.CreateLayout(unit, new TextLayoutSettings
-        { Font = font, PixelSize = EditorTheme.FontSizeSmall, LineHeight = 1f, Quality = FontQuality.Normal });
-        canvas.DrawLayout(unitLayout, x, y + 18, EditorTheme.InkDim);
-    }
-
-    // ── Details ─────────────────────────────────────────────────────────────
-
-    private void DrawSelectedFrame(Paper paper, FontFile font, FrameSample s, int frameNumber)
-    {
-        DrawSection(paper, font, $"Frame {frameNumber}", new[]
+        bool active = (_visibleModules & flag) != 0;
+        var btn = Origami.Button(paper, id, label, () =>
         {
-            $"CPU frame   {s.FrameMs,7:F2} ms",
-            $"Draw calls  {s.Draws}   Batches {s.Batches}   Tris {s.Tris:N0}",
-            $"Managed heap {s.HeapMb,7:F1} MB   GC delta {s.GcDeltaKb,7:F1} KB",
-        });
-
-        switch (_scopeView)
-        {
-            case 0: DrawScopeTree(paper, font); break;
-            case 1: DrawScopeTimeline(paper); break;
-            default: DrawSelectedFrameScopes(paper, font); break;
-        }
-    }
-
-    private void DrawViewTab(Paper paper, FontFile font, string id, string label, int index)
-    {
-        var btn = Origami.Button(paper, id, label, () => _scopeView = index).Height(22);
-        if (_scopeView == index) btn.Primary();
+            ModuleFlags next = _visibleModules ^ flag;
+            if (next != 0) _visibleModules = next; // Always keep at least one chart visible
+        }).Height(20);
+        if (active) btn.Primary();
         btn.Show();
     }
 
-    /// <summary>Rebuild the aggregated call tree and flame nodes when the selection points at a
-    /// different recorded frame. Allocation happens here only, never while merely rendering.</summary>
-    private void EnsureScopeViews(int slot)
+    private static void DrawLegendChip(Paper paper, FontFile font, string id, string label, ProfilerCategory category, float chipWidth)
     {
-        int count = _scopeHistory[slot] != null ? _scopeCounts[slot] : 0;
-        if (slot == _builtSlot && count == _builtCount) return;
-        _builtSlot = slot;
-        _builtCount = count;
-        _treeRoots.Clear();
-        _flameRoots.Clear();
-        _treeRows.Clear();
-        if (count == 0) return;
-
-        var scopes = _scopeHistory[slot];
-
-        // Reconstruct nesting from the depth-ordered entry list with explicit parent stacks;
-        // the tree aggregates equal-path scopes while the flame view keeps every occurrence.
-        var nodeStack = new ScopeTreeNode?[64];
-        var flameStack = new FlameScope?[64];
-
-        for (int i = 0; i < count; i++)
+        Color dotColor = FromRgba(category.ColorRgba);
+        using (paper.Row(id).Width(chipWidth).Height(ModuleBarH).RowBetween(4).Enter())
         {
-            ref ProfilerFrames.Entry e = ref scopes[i];
-            int depth = Math.Min(e.Depth, (byte)63);
-            long span = Math.Max(0, e.EndTicks - e.StartTicks);
-            string name = ProfilerFrames.NameOf(e.Id);
-
-            // Tree: find-or-add the child with this id under the parent at depth-1.
-            List<ScopeTreeNode> siblings = depth == 0 ? _treeRoots
-                : (nodeStack[depth - 1]?.Children ?? _treeRoots);
-            ScopeTreeNode? node = null;
-            for (int c = 0; c < siblings.Count; c++)
-                if (siblings[c].Id == e.Id) { node = siblings[c]; break; }
-            if (node == null)
-            {
-                node = new ScopeTreeNode { Id = e.Id };
-                siblings.Add(node);
-            }
-            node.Calls++;
-            node.TotalTicks += span;
-            if (depth > 0 && nodeStack[depth - 1] is { } parent)
-                parent.ChildTicks += span;
-            nodeStack[depth] = node;
-
-            // Flame: every occurrence is its own bar, one depth row below its parent. The v3.3.0
-            // Charts subsystem places rows by depth, so only the span value matters (no start).
-            var flame = new FlameScope { Name = name, Ms = span * ProfilerFrames.MsPerTick };
-            if (depth == 0) _flameRoots.Add(flame);
-            else (flameStack[depth - 1]?.Kids ?? _flameRoots).Add(flame);
-            flameStack[depth] = flame;
-        }
-
-        SortAndFlatten(_treeRoots, 0);
-    }
-
-    private void SortAndFlatten(List<ScopeTreeNode> nodes, int depth)
-    {
-        nodes.Sort(static (a, b) => b.TotalTicks.CompareTo(a.TotalTicks));
-        for (int i = 0; i < nodes.Count; i++)
-        {
-            _treeRows.Add((nodes[i], depth));
-            SortAndFlatten(nodes[i].Children, depth + 1);
+            paper.Box(id + "_dot").Width(8).Height(8)
+                .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
+                .BackgroundColor(dotColor).Rounded(2).IsNotInteractable();
+            paper.Box(id + "_t").Width(UnitValue.StretchOne).Height(ModuleBarH).IsNotInteractable()
+                .Text(label, font).FontSize(EditorTheme.FontSizeSmall)
+                .TextColor(EditorTheme.Ink400).Alignment(PaperTextAlignment.MiddleLeft);
         }
     }
 
-    private void DrawScopeTree(Paper paper, FontFile font)
-    {
-        if (_treeRows.Count == 0)
-        {
-            paper.Box("prof_tree_empty").Height(18).IsNotInteractable()
-                .Text("No marker scopes recorded for this frame.", font)
-                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
-                .Alignment(PaperTextAlignment.MiddleLeft);
-            return;
-        }
+    internal static Color FromRgba(uint rgba, byte? alphaOverride = null) =>
+        Color.FromArgb(alphaOverride ?? (int)(rgba & 0xFF), (int)((rgba >> 24) & 0xFF), (int)((rgba >> 16) & 0xFF), (int)((rgba >> 8) & 0xFF));
 
-        double frameTicks = 0;
-        for (int i = 0; i < _treeRoots.Count; i++) frameTicks += _treeRoots[i].TotalTicks;
-        if (frameTicks <= 0) frameTicks = 1;
-
-        using (paper.Row("prof_tree_hdr").Height(20).Enter())
-        {
-            TreeCell(paper, font, "prof_th_n", "Name", UnitValue.Stretch(), EditorTheme.Ink500);
-            TreeCell(paper, font, "prof_th_t", "Total ms", 70, EditorTheme.Ink500);
-            TreeCell(paper, font, "prof_th_s", "Self ms", 70, EditorTheme.Ink500);
-            TreeCell(paper, font, "prof_th_c", "Calls", 50, EditorTheme.Ink500);
-            TreeCell(paper, font, "prof_th_p", "Total %", 55, EditorTheme.Ink500);
-        }
-
-        int shown = Math.Min(_treeRows.Count, 64);
-        for (int i = 0; i < shown; i++)
-        {
-            var (node, depth) = _treeRows[i];
-            double totalMs = node.TotalTicks * ProfilerFrames.MsPerTick;
-            double selfMs = Math.Max(0, node.TotalTicks - node.ChildTicks) * ProfilerFrames.MsPerTick;
-            double percent = node.TotalTicks / frameTicks * 100.0;
-            string indent = depth switch { 0 => "", 1 => "   ", 2 => "      ", _ => "         " };
-
-            using (paper.Row("prof_tr" + i).Height(18).Enter())
-            {
-                TreeCell(paper, font, "prof_tc_n" + i, $"{indent}{ProfilerFrames.NameOf(node.Id)}",
-                    UnitValue.Stretch(), EditorTheme.Ink300);
-                TreeCell(paper, font, "prof_tc_t" + i, $"{totalMs:F3}", 70, EditorTheme.Ink400);
-                TreeCell(paper, font, "prof_tc_s" + i, $"{selfMs:F3}", 70, EditorTheme.Ink400);
-                TreeCell(paper, font, "prof_tc_c" + i, node.Calls.ToString(), 50, EditorTheme.Ink400);
-                TreeCell(paper, font, "prof_tc_p" + i, $"{percent:F1}%", 55, EditorTheme.Ink400);
-            }
-        }
-        if (_treeRows.Count > shown)
-            paper.Box("prof_tree_more").Height(17).IsNotInteractable()
-                .Text($"… {_treeRows.Count - shown} more rows", font)
-                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
-                .Alignment(PaperTextAlignment.MiddleLeft);
-    }
-
-    private static void TreeCell(Paper paper, FontFile font, string id, string text, UnitValue width, Color color)
-    {
-        paper.Box(id).Width(width).Height(18).IsNotInteractable()
-            .Text(text, font).TextColor(color)
-            .FontSize(EditorTheme.FontSizeSmall).Alignment(PaperTextAlignment.MiddleLeft);
-    }
-
-    private static void TreeCell(Paper paper, FontFile font, string id, string text, float width, Color color)
-        => TreeCell(paper, font, id, text, UnitValue.Pixels(width), color);
-
-    private void DrawScopeTimeline(Paper paper)
-    {
-        if (_flameRoots.Count == 0)
-        {
-            var font = EditorTheme.DefaultFont;
-            if (font != null)
-                paper.Box("prof_flame_empty").Height(18).IsNotInteractable()
-                    .Text("No marker scopes recorded for this frame.", font)
-                    .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
-                    .Alignment(PaperTextAlignment.MiddleLeft);
-            return;
-        }
-
-        Chart.FlameGraph(paper, "prof_flame", _flameRoots)
-            .Name(static n => n.Name)
-            .Value(static n => n.Ms)
-            .Children(static n => n.Kids)
-            .Width(UnitValue.Stretch())
-            .Height(200)
-            .ValueFormatter(static ms => $"{ms:F3} ms")
-            .Show();
-    }
-
-    /// <summary>Marker scopes of the selected frame, depth-indented (the M8-③ table/flame views
-    /// replace this flat listing later).</summary>
-    private void DrawSelectedFrameScopes(Paper paper, FontFile font)
-    {
-        int slot = (_historyHead - 1 - _selectedOffset + HistoryLength * 2) % HistoryLength;
-        var scopes = _scopeHistory[slot];
-        int count = _scopeCounts[slot];
-        if (scopes == null || count == 0)
-        {
-            paper.Box("prof_noscopes").Height(18).IsNotInteractable()
-                .Text("No marker scopes recorded for this frame.", font)
-                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
-                .Alignment(PaperTextAlignment.MiddleLeft);
-            return;
-        }
-
-        paper.Box("prof_scopes_hdr").Height(22).IsNotInteractable()
-            .Text("CPU Scopes", font).TextColor(EditorTheme.AccentText)
-            .FontSize(EditorTheme.FontSize).Alignment(PaperTextAlignment.MiddleLeft);
-
-        const int maxRows = 48;
-        int shown = Math.Min(count, maxRows);
-        for (int i = 0; i < shown; i++)
-        {
-            ref ProfilerFrames.Entry e = ref scopes[i];
-            double ms = (e.EndTicks - e.StartTicks) * ProfilerFrames.MsPerTick;
-            string indent = e.Depth switch { 0 => "", 1 => "  ", 2 => "    ", _ => "      " };
-            paper.Box("prof_scope" + i).Height(17).IsNotInteractable()
-                .Text($"{indent}{ProfilerFrames.NameOf(e.Id)}  {ms:F3} ms", font)
-                .TextColor(EditorTheme.Ink300).FontSize(EditorTheme.FontSizeSmall)
-                .Alignment(PaperTextAlignment.MiddleLeft);
-        }
-        if (count > maxRows)
-            paper.Box("prof_scope_more").Height(17).IsNotInteractable()
-                .Text($"… {count - maxRows} more scopes", font)
-                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
-                .Alignment(PaperTextAlignment.MiddleLeft);
-    }
-
-    private void DrawLiveSections(Paper paper, FontFile font)
-    {
-        bool isRemote = _remoteCapture.HasFrame;
-        ProfilerTelemetryFrame displayTelemetry = isRemote ? _remoteCapture.LastFrame : _telemetry;
-
-        DrawSection(paper, font, "Process", new[]
-        {
-            $"CPU   {FormatCpuMetric(displayTelemetry.ProcessCpuPercent, displayTelemetry.ProcessCpuSource)}",
-            $"RAM   {FormatMetric(displayTelemetry.WorkingSetBytes, displayTelemetry.WorkingSetSource)} working set",
-            $"Heap  {FormatMetric(displayTelemetry.ManagedHeapBytes, displayTelemetry.ManagedHeapSource)} managed"
-        });
-        DrawSection(paper, font, "Rendering", isRemote ? new[]
-        {
-            $"Player frame {displayTelemetry.FrameIndex}",
-            "Pass counters unavailable in profiler transport"
-        } : new[]
-        {
-            $"Frame {_sample.FrameTimeMs,6:F2} ms (CPU frame delta)",
-            $"Color {_sample.ColorPassMs,6:F2} ms   Shadow {_sample.ShadowPassMs,6:F2} ms   FX {_sample.PostFxMs,6:F2} ms",
-            $"Draws {_sample.Render.DrawCalls}   Tris {_sample.Render.Triangles:N0}   Batches {_sample.Render.Batches}",
-        });
-        DrawSection(paper, font, "GPU", isRemote ? new[]
-        {
-            FormatGpuMetric(displayTelemetry),
-            $"Hardware timestamps: {HasCapability(displayTelemetry.Capabilities, ProfilerTelemetryCapabilities.GpuTimestampQueries)}",
-        } : new[]
-        {
-            _sample.GpuStatus,
-            $"Render-thread wait {_sample.RenderThreadWaitMs:F2} ms (proxy, not GPU execution time)",
-        });
-    }
+    internal static Color32 FromRgba32(uint rgba, byte alpha = 255) =>
+        new((byte)((rgba >> 24) & 0xFF), (byte)((rgba >> 16) & 0xFF), (byte)((rgba >> 8) & 0xFF), alpha);
 
     public override void OnClosed()
     {
@@ -789,65 +851,48 @@ public sealed class ProfilerPanel : DockPanel, IScriptReloadCleanup
         if (!int.TryParse(_listenPort, NumberStyles.None, CultureInfo.InvariantCulture, out int port)
             || port is < 1 or > 65535)
         {
-            _captureStatus = "Invalid UDP port";
+            _captureStatus = "Invalid port";
             return;
         }
 
-        _captureStatus = _remoteCapture.TryStart(port)
-            ? $"Listening on UDP {port}"
-            : $"Unable to listen on UDP {port}";
-    }
-
-    private static void DrawSection(Paper paper, FontFile font, string title, string[] lines)
-    {
-        using (paper.Column("prof_" + title.ToLowerInvariant()).Height(30 + lines.Length * 18).Padding(0, 8, 0, 0).Enter())
+        if (_useTcpMode)
         {
-            paper.Box("header").Height(22).Text(title, font).TextColor(EditorTheme.AccentText)
-                .FontSize(EditorTheme.FontSize).Alignment(PaperTextAlignment.MiddleLeft);
-            for (int i = 0; i < lines.Length; i++)
-                paper.Box("line" + i).Height(18).Text(lines[i], font).TextColor(EditorTheme.Ink300)
-                    .FontSize(EditorTheme.FontSizeSmall).Alignment(PaperTextAlignment.MiddleLeft);
+            _captureStatus = _remoteCapture.TryConnectTcp(_remoteHost, port)
+                ? $"TCP {_remoteHost}:{port}"
+                : $"TCP connect failed ({_remoteHost}:{port})";
+        }
+        else
+        {
+            _captureStatus = _remoteCapture.TryStart(port)
+                ? $"Listening UDP {port}"
+                : $"UDP bind failed ({port})";
         }
     }
 
-    private static string FormatBytes(long bytes)
-    {
-        if (bytes < 1024) return bytes + " B";
-        if (bytes < 1024 * 1024) return $"{bytes / 1024f:F1} KB";
-        if (bytes < 1024L * 1024 * 1024) return $"{bytes / (1024f * 1024f):F1} MB";
-        return $"{bytes / (1024f * 1024f * 1024f):F2} GB";
-    }
-
-    private static string FormatMetric(long bytes, ProfilerMetricSource source) => source == ProfilerMetricSource.Unavailable
-        ? "unavailable"
-        : $"{FormatBytes(bytes)} ({source})";
-
-    private static string FormatCpuMetric(float percent, ProfilerMetricSource source) => source == ProfilerMetricSource.Unavailable
-        ? "unavailable"
-        : $"{percent,6:F1}% ({source})";
-
-    private static string FormatGpuMetric(ProfilerTelemetryFrame frame) => frame.HasGpuFrameTime
-        ? $"GPU frame {frame.GpuFrameTimeMs:F2} ms (asynchronous timestamp query)"
-        : "GPU execution time unavailable";
-
-    private static bool HasCapability(ProfilerTelemetryCapabilities capabilities,
-        ProfilerTelemetryCapabilities capability) => (capabilities & capability) != 0;
-
-    public override bool SerializeState(System.Text.Json.Nodes.JsonObject state)
+    public override bool SerializeState(JsonObject state)
     {
         state["listenPort"] = _listenPort;
+        state["remoteHost"] = _remoteHost;
+        state["useTcpMode"] = _useTcpMode;
         state["clearOnPlay"] = _clearOnPlay;
         state["recording"] = _recording;
+        state["gpuPassTimings"] = _gpuPassTimings;
         state["scopeView"] = _scopeView;
+        state["visibleModules"] = (int)_visibleModules;
         return true;
     }
 
-    public override void RestoreState(System.Text.Json.Nodes.JsonObject state)
+    public override void RestoreState(JsonObject state)
     {
         _listenPort = state["listenPort"]?.GetValue<string>() ?? _listenPort;
+        _remoteHost = state["remoteHost"]?.GetValue<string>() ?? _remoteHost;
+        _useTcpMode = state["useTcpMode"]?.GetValue<bool>() ?? _useTcpMode;
         _clearOnPlay = state["clearOnPlay"]?.GetValue<bool>() ?? _clearOnPlay;
         _recording = state["recording"]?.GetValue<bool>() ?? _recording;
+        _gpuPassTimings = state["gpuPassTimings"]?.GetValue<bool>() ?? _gpuPassTimings;
         if (state["scopeView"]?.GetValue<int>() is int scope && scope is >= 0 and <= 2)
             _scopeView = scope;
+        if (state["visibleModules"]?.GetValue<int>() is int mods && mods > 0)
+            _visibleModules = (ModuleFlags)mods;
     }
 }

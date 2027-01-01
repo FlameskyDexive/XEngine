@@ -484,6 +484,133 @@ public static partial class EditorRuntimeTools
                 snap.PassEvents, snap.Features, snap.VolumeStack, volumes, rt);
         });
 
+    [McpServerTool(Name = "runtime_profiler", UseStructuredContent = true)]
+    [Description("Profiler 2.0 control + snapshot. action=status|snapshot|counters|save|load. Returns CPU/GPU frame timing, per-category breakdown, top CPU scopes with GC Alloc, per-pass GPU timings, thread list, and live counter values. Requires --serve. Panel: XEngine.Editor.GUI.Panels.ProfilerPanel.")]
+    public static Task<ProfilerSnapshotResult> ProfilerOp(
+        MainThreadDispatcher dispatcher,
+        [Description("status | snapshot | counters | save | load")] string action = "snapshot",
+        [Description("File path for action=save|load (.xprof)")] string? path = null,
+        [Description("Enable or disable per-pass GPU timing capture when specified")] bool? gpuPassTimings = null)
+        => dispatcher.InvokeOnMainThreadAsync(() =>
+        {
+            if (gpuPassTimings.HasValue)
+                Runtime.Profiling.ProfilerFrames.CaptureGpuPassTimings = gpuPassTimings.Value;
+
+            string act = (action ?? "snapshot").Trim().ToLowerInvariant();
+            if (act == "save")
+            {
+                string outPath = string.IsNullOrWhiteSpace(path)
+                    ? Path.Combine(Project.Current?.RootPath ?? Directory.GetCurrentDirectory(), "Temp", "ProfilerCapture.xprof")
+                    : path!;
+                var panel = EditorApplication.Instance?.FindOpenPanel(typeof(GUI.Panels.ProfilerPanel)) as GUI.Panels.ProfilerPanel;
+                if (panel == null || panel.HistoryCount == 0)
+                    return new ProfilerSnapshotResult(false, 0, 0f, -1f, 0, 0, 0, 0, null, null, null, null, null, "No recorded profiler history to save.");
+                Runtime.Profiling.ProfilerCaptureArchive.Save(outPath, panel.BuildArchiveSession());
+                return new ProfilerSnapshotResult(true, panel.HistoryCount, 0f, -1f, 0, 0, 0, 0, null, null, null, null, null, null, outPath);
+            }
+            if (act == "load")
+            {
+                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                    return new ProfilerSnapshotResult(false, 0, 0f, -1f, 0, 0, 0, 0, null, null, null, null, null, $"Capture file not found: '{path}'.");
+                var loaded = Runtime.Profiling.ProfilerCaptureArchive.Load(path!);
+                var panel = EditorApplication.Instance?.FindOpenPanel(typeof(GUI.Panels.ProfilerPanel)) as GUI.Panels.ProfilerPanel;
+                panel?.LoadArchiveSession(loaded);
+                return new ProfilerSnapshotResult(true, loaded.Frames.Count, 0f, -1f, 0, 0, 0, 0, null, null, null, null, null, null, path);
+            }
+
+            var summary = Runtime.Profiling.ProfilerFrames.CompletedSummary;
+            float cpuMs = summary.EndTicks > summary.StartTicks
+                ? (float)((summary.EndTicks - summary.StartTicks) * Runtime.Profiling.ProfilerFrames.MsPerTick)
+                : RenderStats.Last.FrameTimeMs;
+
+            var catMap = new Dictionary<string, float>();
+            Span<float> catMs = stackalloc float[Runtime.Profiling.ProfilerCategory.MaxCategories];
+            Runtime.Profiling.ProfilerFrames.CopyCompletedCategoryMs(catMs);
+            for (byte c = 0; c < Runtime.Profiling.ProfilerCategory.MaxCategories; c++)
+            {
+                if (catMs[c] > 0.0001f)
+                    catMap[Runtime.Profiling.ProfilerCategory.NameOf(c)] = MathF.Round(catMs[c], 3);
+            }
+
+            var threads = new List<Runtime.Profiling.ProfilerThreadInfo>();
+            Runtime.Profiling.ProfilerFrames.CopyThreads(threads);
+            var threadNames = new List<string>(threads.Count);
+            for (int i = 0; i < threads.Count; i++)
+                threadNames.Add($"{threads[i].Name} (#{threads[i].ThreadId})");
+
+            var gpuList = new List<ProfilerGpuPassStat>();
+            if (summary.GpuPassCount > 0)
+            {
+                var gpuBuf = new Runtime.Profiling.ProfilerGpuPassTiming[summary.GpuPassCount];
+                int gc = Runtime.Profiling.ProfilerFrames.CopyCompletedGpuTimings(gpuBuf);
+                for (int i = 0; i < gc; i++)
+                    gpuList.Add(new ProfilerGpuPassStat(gpuBuf[i].Name, gpuBuf[i].DurationMs));
+            }
+
+            List<ProfilerScopeStat>? scopeStats = null;
+            if (act is "snapshot" or "status")
+            {
+                var raw = new Runtime.Profiling.ProfilerFrames.Entry[Math.Max(1, summary.TotalScopeCount)];
+                int sc = Runtime.Profiling.ProfilerFrames.CopyCompletedFrameAllThreads(raw, out _, out _);
+                var agg = new Dictionary<int, (long Ticks, long Alloc, int Calls, byte Cat)>();
+                for (int i = 0; i < sc; i++)
+                {
+                    ref readonly var e = ref raw[i];
+                    long span = Math.Max(0, e.EndTicks - e.StartTicks);
+                    if (agg.TryGetValue(e.Id, out var cur))
+                        agg[e.Id] = (cur.Ticks + span, cur.Alloc + e.GcAllocBytes, cur.Calls + 1, cur.Cat);
+                    else
+                        agg[e.Id] = (span, e.GcAllocBytes, 1, e.CategoryId);
+                }
+                scopeStats = new List<ProfilerScopeStat>(agg.Count);
+                foreach (var kv in agg)
+                {
+                    scopeStats.Add(new ProfilerScopeStat(
+                        Runtime.Profiling.ProfilerFrames.NameOf(kv.Key),
+                        Runtime.Profiling.ProfilerCategory.NameOf(kv.Value.Cat),
+                        MathF.Round((float)(kv.Value.Ticks * Runtime.Profiling.ProfilerFrames.MsPerTick), 3),
+                        kv.Value.Calls,
+                        kv.Value.Alloc));
+                }
+                scopeStats.Sort(static (a, b) => b.TotalMs.CompareTo(a.TotalMs));
+                if (scopeStats.Count > 32)
+                    scopeStats.RemoveRange(32, scopeStats.Count - 32);
+            }
+
+            List<ProfilerCounterStat>? counterStats = null;
+            if (act is "counters" or "snapshot")
+            {
+                int cc = Runtime.Profiling.ProfilerCounters.Count;
+                counterStats = new List<ProfilerCounterStat>(cc);
+                for (int i = 0; i < cc; i++)
+                {
+                    if (Runtime.Profiling.ProfilerCounters.TryGetDescriptor(i, out var desc))
+                    {
+                        double val = desc.IsFloatingPoint
+                            ? Runtime.Profiling.ProfilerCounters.GetCurrentDouble(i)
+                            : Runtime.Profiling.ProfilerCounters.GetCurrentLong(i);
+                        counterStats.Add(new ProfilerCounterStat(desc.Name, desc.Category.Name, desc.Unit.ToString(), val));
+                    }
+                }
+            }
+
+            return new ProfilerSnapshotResult(
+                true,
+                summary.FrameIndex,
+                MathF.Round(cpuMs, 3),
+                summary.GpuFrameTimeMs,
+                summary.MainThreadAllocBytes,
+                summary.Gen0Collections,
+                summary.Gen1Collections,
+                summary.Gen2Collections,
+                catMap,
+                threadNames,
+                scopeStats,
+                gpuList,
+                counterStats,
+                null);
+        });
+
     [McpServerTool(Name = "runtime_frame_debug", UseStructuredContent = true)]
     [Description("Frame Debugger control + snapshot. action=status|enable|disable|refresh|select|set_scope. select requires eventIndex; set_scope requires scope=game|full (game = game-view rendering only, full = whole frame incl. editor UI). Returns event tree summary and selected event GPU state. Requires --serve. Panel: XEngine.Editor.GUI.Panels.FrameDebuggerPanel.")]
     public static Task<FrameDebugResult> FrameDebug(
@@ -790,6 +917,11 @@ public static partial class EditorRuntimeTools
                 // The scene viewport is retained: without an invalidation signal a repeat capture at
                 // the same size replays the previously cached render texture.
                 (panel as GUI.Panels.SceneViewPanel)?.InvalidateRender();
+                if (panel is GUI.Panels.ProfilerPanel profPanel && profPanel.HistoryCount > 0 && profPanel.SelectedOffset < 0)
+                {
+                    profPanel.SelectedOffset = 0;
+                    profPanel.ScopeView = panelType.EndsWith(":hierarchy", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+                }
 
                 // The editor's Origami theme is only pushed around its own draw, so a tool handler sees
                 // the default theme — which carries no font, and every font-dependent Origami widget
@@ -911,6 +1043,8 @@ public static partial class EditorRuntimeTools
             app.OpenPanel(type);
         if (type == typeof(FrameDebuggerPanel) && !FrameDebugger.IsEnabled)
             FrameDebugger.Enable();
+        if (type == typeof(GUI.Panels.ProfilerPanel))
+            Runtime.Profiling.ProfilerFrames.CaptureGpuPassTimings = true;
     }
 
     private static Type? ResolvePanelType(string panelType)
@@ -1483,6 +1617,27 @@ public static partial class EditorRuntimeTools
         int PathTraceAccumulatedSamples, string DebugView);
 
     public sealed record RenderDebugVolume(string Name, bool IsGlobal, float Weight, int Priority, bool Enabled);
+
+    public sealed record ProfilerSnapshotResult(
+        bool Succeeded,
+        long FrameIndex,
+        float CpuFrameMs,
+        float GpuFrameMs,
+        long MainThreadAllocBytes,
+        int Gen0Collections,
+        int Gen1Collections,
+        int Gen2Collections,
+        IReadOnlyDictionary<string, float>? CategoryMs,
+        IReadOnlyList<string>? Threads,
+        IReadOnlyList<ProfilerScopeStat>? TopScopes,
+        IReadOnlyList<ProfilerGpuPassStat>? GpuPasses,
+        IReadOnlyList<ProfilerCounterStat>? Counters,
+        string? Error,
+        string? ArchivePath = null);
+
+    public sealed record ProfilerScopeStat(string Name, string Category, float TotalMs, int Calls, long GcAllocBytes);
+    public sealed record ProfilerGpuPassStat(string Name, float DurationMs);
+    public sealed record ProfilerCounterStat(string Name, string Category, string Unit, double Value);
 
     /// <summary>★ runtime_frame_debug — Frame Debugger status / tree / selected state.</summary>
     public sealed record FrameDebugResult(
