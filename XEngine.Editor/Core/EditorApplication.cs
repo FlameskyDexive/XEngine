@@ -1224,7 +1224,7 @@ public partial class EditorApplication : Game
                     (float)paper.PointerPos.X, (float)paper.PointerPos.Y, BuildLayoutMenu));
 
             // Pending Crash Report red-dot system indicator (silent on project open; click to inspect)
-            DrawHeaderCrashBadge(paper, clH, r, font, Core.BugReport.CrashHandler.PendingCrashCount);
+            DrawHeaderCrashBadge(paper, clH, r, Core.BugReport.CrashHandler.PendingCrashCount);
 
             // Help (?) quick button
             paper.Box("hdr_help").Width(24).Height(clH).Rounded(r)
@@ -1239,40 +1239,23 @@ public partial class EditorApplication : Game
         }
     }
 
-    internal static void DrawHeaderCrashBadge(
-        Paper paper, float clH, float r, XEngine.Scribe.FontFile font, int pendingCrashes, Action? onClick = null)
+    internal static void DrawHeaderCrashBadge(Paper paper, float height, float radius, int pendingCrashes)
     {
         if (pendingCrashes <= 0) return;
 
-        string countLabel = pendingCrashes == 1
-            ? Loc.Get("bugreport.badge.single")
-            : Loc.Get("bugreport.badge.multi", new { count = pendingCrashes });
-        string tooltip = $"{countLabel} — {Loc.Get("bugreport.badge.tooltip")}";
-
-        using (paper.Box("hdr_crash_badge").Width(24).Height(clH).Rounded(r)
+        // Keep a full toolbar hit target around the dot, without formatting a count each frame.
+        using (paper.Box("hdr_crash_badge").Width(24).Height(height).Rounded(radius)
             .Hovered.BackgroundColor(EditorTheme.Hover).End()
-            .Tooltip(tooltip)
-            .OnClick(0, (_, _) =>
-            {
-                if (onClick != null) onClick();
-                else GUI.Popups.BugReporterDialog.Open();
-            })
+            .Tooltip(Loc.Get("bugreport.badge.tooltip"))
+            .OnClick(static _ => GUI.Popups.BugReporterDialog.Open())
             .Enter())
         {
-            paper.Box("hdr_crash_ico").Width(24).Height(clH).IsNotInteractable()
-                .Text(EditorIcons.Bell, font)
-                .TextColor(EditorTheme.Ink500)
-                .FontSize(12f).Alignment(TextAlignment.MiddleCenter);
-
-            // Crisp red notification dot at the top-right corner of the icon button.
             paper.Box("hdr_crash_dot")
                 .PositionType(PositionType.SelfDirected)
-                .Position(14f, 3f)
-                .Size(7f, 7f)
-                .Rounded(3.5f)
+                .Position(8f, (height - 8f) * .5f)
+                .Size(8f, 8f)
+                .Rounded(4f)
                 .BackgroundColor(EditorTheme.Red500)
-                .BorderColor(EditorTheme.Toolbar)
-                .BorderWidth(1f)
                 .IsNotInteractable();
         }
     }
@@ -1741,7 +1724,7 @@ public partial class EditorApplication : Game
         // Relocate the active crash sentinel into the opened project's Logs/Crashes/.
         Core.BugReport.CrashSessionSentinel.UpdateProject(Project.Current.RootPath, Project.Current.Name);
 
-        // A crash record from the previous session prompts once the project is up.
+        // Refresh the pending crash indicator without opening a panel.
         Core.BugReport.CrashHandler.PromptUnreportedCrashes();
     }
 
@@ -1749,7 +1732,7 @@ public partial class EditorApplication : Game
     /// Begins the frame-paced project open for a <c>--project</c> launch. No launcher (its static
     /// IsOpen defaults true — close it), no intro animation: the StartupProgressScreen covers the
     /// window until the steps finish, then the completion path in <see cref="TickLauncherProjectOpen"/>
-    /// sets the title and prompts for unreported crashes.
+    /// sets the title and refreshes the pending crash indicator.
     /// </summary>
     private void BeginStartupProjectOpen()
     {
@@ -1837,7 +1820,7 @@ public partial class EditorApplication : Game
                 // Relocate the active crash sentinel into the opened project's Logs/Crashes/.
                 Core.BugReport.CrashSessionSentinel.UpdateProject(Project.Current.RootPath, Project.Current.Name);
 
-                // A crash record from the previous session prompts once the project is up.
+                // Refresh the pending crash indicator without opening a panel.
                 Core.BugReport.CrashHandler.PromptUnreportedCrashes();
             }
         }

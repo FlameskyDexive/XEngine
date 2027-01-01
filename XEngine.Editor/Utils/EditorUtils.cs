@@ -68,7 +68,10 @@ public static class EditorUtils
         return string.Join("/", parts);
     }
 
-    public static void OpenUrl(string url)
+    public static void OpenUrl(string url) => OpenUrl(url, throwOnFailure: false);
+
+    // An Issue draft must stay pending if the URL launcher fails to start.
+    internal static void OpenUrl(string url, bool throwOnFailure)
     {
         try
         {
@@ -79,7 +82,7 @@ public static class EditorUtils
             else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
                 Process.Start("xdg-open", url);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!throwOnFailure)
         {
             Console.WriteLine($"Unable to open link: {ex.Message}");
         }

@@ -386,6 +386,7 @@ public partial class ProjectsViewModel : ViewModelBase
         new(StringComparer.OrdinalIgnoreCase);
 
     [ObservableProperty] private bool _hasCrashNotice;
+    [ObservableProperty] private bool _isCrashNoticeExpanded;
     [ObservableProperty] private string _crashNoticeTitle = "";
     [ObservableProperty] private string _crashNoticeDetail = "";
     private string _crashProjectName = "";
@@ -520,6 +521,7 @@ public partial class ProjectsViewModel : ViewModelBase
         _crashSummary = summary;
         _crashLogPath = textPath;
         _crashFolderPath = crashesFolder;
+        IsCrashNoticeExpanded = false;
         CrashNoticeTitle = string.Format(Loc.Instance["crash.banner.title"], item.Name);
         CrashNoticeDetail = summary;
         HasCrashNotice = true;
@@ -540,21 +542,6 @@ public partial class ProjectsViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    public void SendCrashEmail()
-    {
-        try
-        {
-            string mailto = HubCrashGuard.BuildEditorCrashMailtoUri(_crashProjectName, _crashSummary, _crashLogPath);
-            Platform.Shell.OpenUrl(mailto);
-            if (!string.IsNullOrWhiteSpace(_crashLogPath) && File.Exists(_crashLogPath))
-                Platform.Shell.RevealFile(_crashLogPath);
-            else if (!string.IsNullOrWhiteSpace(_crashFolderPath))
-                Platform.Shell.OpenFolder(_crashFolderPath);
-        }
-        catch (Exception ex) { HubLog.Error("Failed to launch crash email.", ex); }
-    }
-
-    [RelayCommand]
     public void OpenCrashGitHubIssue()
     {
         try
@@ -570,6 +557,7 @@ public partial class ProjectsViewModel : ViewModelBase
     [RelayCommand]
     public void DismissCrashNotice()
     {
+        IsCrashNoticeExpanded = false;
         HasCrashNotice = false;
     }
 

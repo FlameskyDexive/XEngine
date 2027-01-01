@@ -12,14 +12,12 @@ using XHub.Services;
 namespace XHub.Infrastructure;
 
 /// <summary>
-/// Global crash guard for XHub itself and zero-config local reporting helpers for editor crashes
+/// Global crash guard for XHub itself and GitHub Issue helpers for editor crashes
 /// surfaced through <see cref="HubSessionWatcher"/>.
 /// </summary>
 public static class HubCrashGuard
 {
-    public const string DefaultRecipientEmail = "flamesky@live.com";
     public const string DefaultGitHubRepo = "FlameskyDexive/XEngine";
-    public const int MaxMailtoUrlLength = 1800;
     public const int MaxGitHubUrlLength = 3800;
 
     private static bool _installed;
@@ -66,33 +64,6 @@ public static class HubCrashGuard
 
         File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
         return path;
-    }
-
-    public static string BuildEditorCrashMailtoUri(
-        string projectName,
-        string summary,
-        string? logPath,
-        string? recipient = null)
-    {
-        string to = string.IsNullOrWhiteSpace(recipient) ? DefaultRecipientEmail : recipient.Trim();
-        string subject = $"[XEngine][Crash][{projectName}] Editor crashed";
-        string encodedTo = Uri.EscapeDataString(to).Replace("%40", "@", StringComparison.Ordinal);
-        string prefix = $"mailto:{encodedTo}?subject={Uri.EscapeDataString(subject)}&body=";
-        int budget = Math.Max(120, MaxMailtoUrlLength - prefix.Length);
-
-        var body = new StringBuilder();
-        if (!string.IsNullOrWhiteSpace(logPath))
-        {
-            body.AppendLine($"[Attachment reminder] Please attach '{Path.GetFileName(logPath)}' from the opened folder.");
-            body.AppendLine();
-        }
-        body.AppendLine($"Project: {projectName}");
-        body.AppendLine($"XHub:    {VersionInfo.DisplayVersion}");
-        body.AppendLine($"OS:      {RuntimeInformation.OSDescription} ({RuntimeInformation.OSArchitecture})");
-        body.AppendLine();
-        body.AppendLine(summary);
-
-        return prefix + EncodeToBudget(body.ToString(), budget);
     }
 
     public static string BuildEditorCrashGitHubUrl(
