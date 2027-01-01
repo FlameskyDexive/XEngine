@@ -7,5 +7,5 @@ namespace XEngine.Tile3D;
 public static class Tile3DRuntime
 {
     public const string PackageName = "com.xengine.tile3d";
-    public const string Version = "0.1.0";
+    public const string Version = "0.1.1";
 }

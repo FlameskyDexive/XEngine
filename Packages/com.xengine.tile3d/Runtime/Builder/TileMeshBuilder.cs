@@ -18,6 +18,7 @@ public struct TileMeshBuildOptions
     public bool GenerateWalls;
     public bool MergeCoplanarRuns;
     public bool GenerateBottomCap;
+    public bool SkipTopCap;
 
     public static TileMeshBuildOptions Default => new()
     {
@@ -102,6 +103,7 @@ public static class TileMeshBuilder
         float uvScale = options.UvScale > 0f ? options.UvScale : 1f;
 
         // Top (and optional bottom) faces: optionally merge horizontal occupied runs per row.
+        if (!options.SkipTopCap || options.GenerateBottomCap)
         for (int y = startY; y < endY; y++)
         {
             int x = startX;
@@ -124,17 +126,20 @@ public static class TileMeshBuilder
                 float z0 = y * cell;
                 float z1 = (y + 1) * cell;
 
-                AddQuad(
-                    verts, normals, uvs, indices,
-                    new Float3(x0, topY, z0),
-                    new Float3(x0, topY, z1),
-                    new Float3(x1, topY, z1),
-                    new Float3(x1, topY, z0),
-                    new Float3(0f, 1f, 0f),
-                    new Float2(x0 * uvScale, z0 * uvScale),
-                    new Float2(x0 * uvScale, z1 * uvScale),
-                    new Float2(x1 * uvScale, z1 * uvScale),
-                    new Float2(x1 * uvScale, z0 * uvScale));
+                if (!options.SkipTopCap)
+                {
+                    AddQuad(
+                        verts, normals, uvs, indices,
+                        new Float3(x0, topY, z0),
+                        new Float3(x0, topY, z1),
+                        new Float3(x1, topY, z1),
+                        new Float3(x1, topY, z0),
+                        new Float3(0f, 1f, 0f),
+                        new Float2(x0 * uvScale, z0 * uvScale),
+                        new Float2(x0 * uvScale, z1 * uvScale),
+                        new Float2(x1 * uvScale, z1 * uvScale),
+                        new Float2(x1 * uvScale, z0 * uvScale));
+                }
 
                 if (options.GenerateBottomCap)
                 {

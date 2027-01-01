@@ -1,6 +1,6 @@
 {
   "name": "com.xengine.tile3d",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "displayName": "Tile3D Procedural Grid",
   "description": "Clean-room MIT procedural 3D tile world generator for XEngine: layered 2D occupancy masks (cellular caves, FBM height masks, shape stamps, tunnel walks), boolean/morphology/island/outline modifiers, 16-case dual-grid and 4-neighbor autotile classification, chunked extruded 3D mesh generation with coplanar run merging and cliff skirts, deterministic prop scattering, and live brush painting.",
   "installByDefault": false,
@@ -18,6 +18,11 @@
       "displayName": "Procedural Island Demo",
       "description": "Generates a seeded procedural archipelago with smoothed landmass, cliff skirts, and scattered props.",
       "path": "Samples~/ProceduralIslandDemo"
+    },
+    {
+      "displayName": "Landmark Terrain Showcase",
+      "description": "Builds a stylized coastal island diorama with layered AI-generated seamless terrain textures, cliff walls, cobblestone terrace, watchtower, ruin arch, crystal obelisk, and scattered trees and boulders.",
+      "path": "Samples~/LandmarkTerrainShowcase"
     }
   ],
   "dependencies": {}
