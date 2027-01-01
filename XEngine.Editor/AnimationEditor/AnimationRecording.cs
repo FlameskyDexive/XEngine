@@ -97,6 +97,15 @@ public sealed class AnimationRecording
         if (time < 0f) time = 0f;
 
         bool any = false;
+        void EnsurePreMutationSnapshot()
+        {
+            if (!any)
+            {
+                Undo.Snapshot(_clip);
+                any = true;
+            }
+        }
+
         for (int i = 0; i < _bones.Count; i++)
         {
             BoneSnap snap = _bones[i];
@@ -109,21 +118,21 @@ public sealed class AnimationRecording
 
             if (Differs(pos, snap.Position))
             {
+                EnsurePreMutationSnapshot();
                 WriteBoneChannel(_clip, snap.Path, AnimationClipEditorModel.Channel.Position, time, pos.X, pos.Y, pos.Z, 0f);
                 snap.Position = pos;
-                any = true;
             }
             if (Differs(rot, snap.Rotation))
             {
+                EnsurePreMutationSnapshot();
                 WriteBoneChannel(_clip, snap.Path, AnimationClipEditorModel.Channel.Rotation, time, rot.X, rot.Y, rot.Z, rot.W);
                 snap.Rotation = rot;
-                any = true;
             }
             if (Differs(scl, snap.Scale))
             {
+                EnsurePreMutationSnapshot();
                 WriteBoneChannel(_clip, snap.Path, AnimationClipEditorModel.Channel.Scale, time, scl.X, scl.Y, scl.Z, 0f);
                 snap.Scale = scl;
-                any = true;
             }
             _bones[i] = snap;
         }
@@ -135,11 +144,11 @@ public sealed class AnimationRecording
                 continue;
             if (AnimationClipEditorModel.Near(live, g.Value, Epsilon))
                 continue;
+            EnsurePreMutationSnapshot();
             var target = string.IsNullOrEmpty(g.Path) ? _root : _root.Transform.Find(g.Path)?.GameObject;
             WriteGeneric(_clip, g.Path, g.TypeName, g.Property, time, live, AnimationScalarBinding.IsBoolean(target, g.TypeName, g.Property));
             g.Value = live;
             _generic[i] = g;
-            any = true;
         }
 
         for (int i = 0; i < _blendShapes.Count; i++)
@@ -149,14 +158,11 @@ public sealed class AnimationRecording
             float live = bs.Renderer.GetBlendShapeWeight(bs.ShapeIndex);
             if (AnimationClipEditorModel.Near(live, bs.Value, Epsilon))
                 continue;
+            EnsurePreMutationSnapshot();
             WriteBlendShape(_clip, bs.Path, bs.ShapeName, time, live);
             bs.Value = live;
             _blendShapes[i] = bs;
-            any = true;
         }
-
-        if (any)
-            Undo.Snapshot(_clip);
     }
 
     /// <summary>Explicit key write for AI / tests. Works with or without an active Rec session.</summary>
@@ -175,6 +181,7 @@ public sealed class AnimationRecording
 
         if (TryParseBoneChannel(channel, out AnimationClipEditorModel.Channel ch, out int component))
         {
+            Undo.Snapshot(clip);
             AnimationClip.AnimBone bone = GetOrAddBone(clip, path ?? "");
             AnimationClipEditorModel.EnsureCurves(bone, ch);
             var tmp = new AnimationCurve?[4];
@@ -183,7 +190,6 @@ public sealed class AnimationRecording
                 return false;
             WriteCurveKey(tmp[component]!, time, value);
             ExpandDuration(clip, time);
-            Undo.Snapshot(clip);
             Instance.RefreshBoneSnap(path ?? "", root);
             Instance.KeysWritten++;
             return true;
@@ -195,8 +201,8 @@ public sealed class AnimationRecording
             string shapeName = channel.Substring("blendShape.".Length);
             if (string.IsNullOrEmpty(shapeName))
                 return false;
-            WriteBlendShape(clip, path ?? "", shapeName, time, value);
             Undo.Snapshot(clip);
+            WriteBlendShape(clip, path ?? "", shapeName, time, value);
             Instance.RefreshBlendShapeSnap(path ?? "", shapeName, root);
             Instance.KeysWritten++;
             return true;
@@ -206,8 +212,8 @@ public sealed class AnimationRecording
         if (string.IsNullOrEmpty(tn))
             return false;
         var scalarTarget = string.IsNullOrEmpty(path) ? root : root?.Transform.Find(path)?.GameObject;
-        WriteGeneric(clip, path ?? "", tn, channel, time, value, AnimationScalarBinding.IsBoolean(scalarTarget, tn, channel));
         Undo.Snapshot(clip);
+        WriteGeneric(clip, path ?? "", tn, channel, time, value, AnimationScalarBinding.IsBoolean(scalarTarget, tn, channel));
         return true;
     }
 

@@ -817,6 +817,84 @@ public static class EditorSceneManager
         return true;
     }
 
+    /// <summary>
+    /// Moves multiple GameObjects to <paramref name="targetScene"/> as a single grouped Undo step.
+    /// </summary>
+    public static int MoveGameObjectsToScene(IReadOnlyList<GameObject> gos, Scene targetScene, bool recordUndo = true)
+    {
+        if (gos == null || gos.Count == 0 || targetScene == null || targetScene.IsDisposed || !targetScene.IsLoaded)
+            return 0;
+
+        var actions = new List<(Action undo, Action redo)>(gos.Count);
+        int moved = 0;
+        for (int i = 0; i < gos.Count; i++)
+        {
+            GameObject go = gos[i];
+            if (go == null || go.IsDisposed || ReferenceEquals(go.Scene, targetScene)) continue;
+            Scene? sourceScene = go.Scene;
+            Guid goId = go.Identifier;
+            Guid oldParentId = go.Parent?.Identifier ?? Guid.Empty;
+            int oldSiblingIdx = go.GetSiblingIndex() ?? -1;
+            int oldRootIdx = oldParentId == Guid.Empty && sourceScene != null ? sourceScene.GetRootIndex(go) : -1;
+
+            if (go.Parent.IsValid()) go.SetParent(null);
+            SceneManager.MoveGameObjectToScene(go, targetScene);
+            moved++;
+
+            if (!Application.IsPlaying)
+            {
+                if (sourceScene != null && !sourceScene.IsDisposed)
+                    MarkSceneDirty(sourceScene, $"Move '{go.Name}' to '{targetScene.Name}'");
+                MarkSceneDirty(targetScene, $"Move '{go.Name}' from '{sourceScene?.Name ?? "None"}'");
+
+                if (recordUndo && sourceScene != null)
+                {
+                    Scene capturedSource = sourceScene;
+                    Scene capturedTarget = targetScene;
+                    actions.Add((
+                        undo: () =>
+                        {
+                            GameObject? live = Undo.FindGO(goId);
+                            if (live == null || capturedSource.IsDisposed || !capturedSource.IsLoaded) return;
+                            if (live.Parent.IsValid()) live.SetParent(null);
+                            SceneManager.MoveGameObjectToScene(live, capturedSource);
+                            if (oldParentId != Guid.Empty)
+                            {
+                                GameObject? oldParent = Undo.FindGO(oldParentId);
+                                if (oldParent != null && ReferenceEquals(oldParent.Scene, capturedSource))
+                                {
+                                    live.SetParent(oldParent);
+                                    if (oldSiblingIdx >= 0) live.SetSiblingIndex(oldSiblingIdx);
+                                }
+                            }
+                            else if (oldRootIdx >= 0)
+                                capturedSource.SetRootIndex(live, oldRootIdx);
+                            MarkSceneDirty(capturedSource);
+                            if (!capturedTarget.IsDisposed) MarkSceneDirty(capturedTarget);
+                        },
+                        redo: () =>
+                        {
+                            GameObject? live = Undo.FindGO(goId);
+                            if (live == null || capturedTarget.IsDisposed || !capturedTarget.IsLoaded) return;
+                            if (live.Parent.IsValid()) live.SetParent(null);
+                            SceneManager.MoveGameObjectToScene(live, capturedTarget);
+                            if (!capturedSource.IsDisposed) MarkSceneDirty(capturedSource);
+                            MarkSceneDirty(capturedTarget);
+                        }));
+                }
+            }
+        }
+
+        if (actions.Count > 0)
+        {
+            string desc = actions.Count == 1
+                ? $"Move Object to {targetScene.Name}"
+                : $"Move {actions.Count} Objects to {targetScene.Name}";
+            Undo.RegisterActionGroup(desc, actions);
+        }
+        return moved;
+    }
+
     // ---- Save ----
 
     /// <summary>Save the active scene to its existing path. Returns false if no path set (use SaveAs).</summary>

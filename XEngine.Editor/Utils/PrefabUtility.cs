@@ -110,26 +110,35 @@ public static partial class PrefabUtility
     /// </summary>
     public static void BreakPrefabInstance(GameObject go)
     {
-        // Capture prefab state for undo
+        // Capture prefab state for undo by Identifier (survives undo/redo swaps)
         var prefabId = go.PrefabAssetId;
         var overrides = go.PrefabOverrides.ToList();
         var compCount = go.PrefabComponentCount;
         var childCount = go.PrefabChildCount;
-        var goRef = go;
+        var goId = go.Identifier;
+        var ownerScene = go.Scene;
 
         Undo.RegisterAction("Break Prefab Instance",
             undo: () =>
             {
-                // Re-stamp as prefab instance
-                StampAsPrefabInstance(goRef, prefabId);
-                goRef.PrefabOverrides = overrides;
-                goRef.PrefabComponentCount = compCount;
-                goRef.PrefabChildCount = childCount;
+                var live = Undo.FindGO(goId);
+                if (live == null) return;
+                StampAsPrefabInstance(live, prefabId);
+                live.PrefabOverrides = overrides.Select(o => new PropertyOverride { Path = o.Path, Value = o.Value.Clone() }).ToList();
+                live.PrefabComponentCount = compCount;
+                live.PrefabChildCount = childCount;
+                EditorSceneManager.MarkSceneDirty(live.Scene);
             },
-            redo: () => goRef.ClearPrefabDataRecursive());
+            redo: () =>
+            {
+                var live = Undo.FindGO(goId);
+                if (live == null) return;
+                live.ClearPrefabDataRecursive();
+                EditorSceneManager.MarkSceneDirty(live.Scene);
+            });
 
         go.ClearPrefabDataRecursive();
-        EditorSceneManager.MarkDirty();
+        EditorSceneManager.MarkSceneDirty(ownerScene);
     }
 
     /// <summary>
@@ -142,33 +151,41 @@ public static partial class PrefabUtility
         Guid rootPrefabId = go.PrefabAssetId;
         if (rootPrefabId == Guid.Empty) return;
 
+        var ownerScene = go.Scene;
         var affected = new List<GameObject>();
         CollectSamePrefabSubtree(go, rootPrefabId, affected);
 
-        var snapshots = new List<(GameObject go, Guid prefabId, List<PropertyOverride> overrides, int compCount, int childCount)>();
+        var snapshots = new List<(Guid goId, Guid prefabId, List<PropertyOverride> overrides, int compCount, int childCount)>();
         foreach (var g in affected)
-            snapshots.Add((g, g.PrefabAssetId, g.PrefabOverrides.ToList(), g.PrefabComponentCount, g.PrefabChildCount));
+            snapshots.Add((g.Identifier, g.PrefabAssetId, g.PrefabOverrides.Select(o => new PropertyOverride { Path = o.Path, Value = o.Value.Clone() }).ToList(), g.PrefabComponentCount, g.PrefabChildCount));
 
         Undo.RegisterAction("Unpack Prefab",
             undo: () =>
             {
                 foreach (var s in snapshots)
                 {
-                    s.go.PrefabAssetId = s.prefabId;
-                    s.go.PrefabOverrides = s.overrides;
-                    s.go.PrefabComponentCount = s.compCount;
-                    s.go.PrefabChildCount = s.childCount;
+                    var live = Undo.FindGO(s.goId);
+                    if (live == null) continue;
+                    live.PrefabAssetId = s.prefabId;
+                    live.PrefabOverrides = s.overrides.Select(o => new PropertyOverride { Path = o.Path, Value = o.Value.Clone() }).ToList();
+                    live.PrefabComponentCount = s.compCount;
+                    live.PrefabChildCount = s.childCount;
                 }
+                EditorSceneManager.MarkSceneDirty(ownerScene);
             },
             redo: () =>
             {
                 foreach (var s in snapshots)
-                    s.go.ClearPrefabData();
+                {
+                    var live = Undo.FindGO(s.goId);
+                    live?.ClearPrefabData();
+                }
+                EditorSceneManager.MarkSceneDirty(ownerScene);
             });
 
         foreach (var g in affected)
             g.ClearPrefabData();
-        EditorSceneManager.MarkDirty();
+        EditorSceneManager.MarkSceneDirty(ownerScene);
     }
 
     private static void CollectSamePrefabSubtree(GameObject go, Guid prefabId, List<GameObject> result)
@@ -246,55 +263,83 @@ public static partial class PrefabUtility
             }
         }
 
-        // Register undo that swaps fresh back to old
+        // Register undo that swaps fresh back to old, preserving GUIDs, hierarchy order, and scene refs
         var freshId = fresh.Identifier;
+        var oldId = oldSerialized.Get("Identifier")?.StringValue != null
+            && Guid.TryParse(oldSerialized.Get("Identifier")?.StringValue, out var parsedOldId)
+            ? parsedOldId
+            : freshId;
+        var capturedScene = scene;
+        var capturedParentId = parent?.Identifier ?? Guid.Empty;
+        var capturedSiblingIdx = siblingIdx;
+        var capturedRootIdx = rootIdx;
+
         Undo.RegisterAction("Revert Prefab Overrides",
             undo: () =>
             {
-                var s = Scene.Current;
-                if (s == null) return;
-                var current = FindByIdentifier(s, freshId);
-                if (current == null) return;
+                var current = Undo.FindGO(freshId);
+                var s = current?.Scene ?? capturedScene ?? Scene.Current;
+                if (s == null || current == null) return;
 
                 var restored = Serializer.Deserialize<GameObject>(oldSerialized);
                 if (restored == null) return;
                 Undo.RestoreIdentifiers(restored, oldSerialized);
 
-                var p = current.Parent;
+                var p = capturedParentId != Guid.Empty ? Undo.FindGO(capturedParentId) : current.Parent;
                 s.Remove(current);
                 current.Dispose();
                 s.Add(restored);
-                if (p != null) restored.SetParent(p);
+                if (p != null)
+                {
+                    restored.SetParent(p);
+                    if (capturedSiblingIdx >= 0 && capturedSiblingIdx < p.Children.Count)
+                        restored.SetSiblingIndex(capturedSiblingIdx);
+                }
+                else if (capturedRootIdx >= 0)
+                {
+                    s.SetRootIndex(restored, capturedRootIdx);
+                }
+                Undo.RelinkSceneReferences(s);
                 Selection.Select(restored);
+                EditorSceneManager.MarkSceneDirty(s);
             },
             redo: () =>
             {
-                var s = Scene.Current;
-                if (s == null) return;
-                // Re-revert: find by old identifier, replace with fresh prefab
+                var oldGo = Undo.FindGO(oldId);
+                var s = oldGo?.Scene ?? capturedScene ?? Scene.Current;
+                if (s == null || oldGo == null) return;
                 var pf = AssetDatabase.Get(prefabGuid) as PrefabAsset;
                 if (pf == null) return;
-                // Find the old-state GO by its identifier
-                var oldGo = FindByIdentifier(s, oldSerialized.Get("Identifier")?.StringValue != null
-                    && Guid.TryParse(oldSerialized.Get("Identifier")?.StringValue, out var oid) ? oid : Guid.Empty);
-                if (oldGo == null) return;
 
                 var f2 = pf.Instantiate();
                 if (f2 == null) return;
+                CopyIdentifiers(oldGo, f2);
+                f2.SetIdentifier(freshId);
                 f2.Transform.Position = oldGo.Transform.Position;
                 f2.Transform.Rotation = oldGo.Transform.Rotation;
                 f2.Transform.LocalScale = oldGo.Transform.LocalScale;
                 f2.Name = oldGo.Name;
-                var p2 = oldGo.Parent;
+                var p2 = capturedParentId != Guid.Empty ? Undo.FindGO(capturedParentId) : oldGo.Parent;
                 s.Remove(oldGo);
                 oldGo.Dispose();
                 s.Add(f2);
-                if (p2 != null) f2.SetParent(p2);
+                if (p2 != null)
+                {
+                    f2.SetParent(p2);
+                    if (capturedSiblingIdx >= 0 && capturedSiblingIdx < p2.Children.Count)
+                        f2.SetSiblingIndex(capturedSiblingIdx);
+                }
+                else if (capturedRootIdx >= 0)
+                {
+                    s.SetRootIndex(f2, capturedRootIdx);
+                }
+                Undo.RelinkSceneReferences(s);
                 Selection.Select(f2);
+                EditorSceneManager.MarkSceneDirty(s);
             });
 
         Selection.Select(fresh);
-        EditorSceneManager.MarkDirty();
+        EditorSceneManager.MarkSceneDirty(scene);
     }
 
     private static GameObject? FindByIdentifier(Scene scene, Guid id)
@@ -321,6 +366,9 @@ public static partial class PrefabUtility
     /// Revert a single override load the source value and write it back to the instance field.
     /// </summary>
     public static void RevertSingleOverride(GameObject instanceGO, string overridePath)
+        => RevertSingleOverrideCore(instanceGO, overridePath, recordUndo: true);
+
+    private static void RevertSingleOverrideCore(GameObject instanceGO, string overridePath, bool recordUndo)
     {
         if (!instanceGO.IsPrefabInstance) return;
 
@@ -346,8 +394,11 @@ public static partial class PrefabUtility
         // Capture old instance value for undo
         var oldInstanceValue = GetFieldValue(instanceTarget, instanceFieldPath);
         var oldInstanceEcho = Serializer.Serialize(sourceMemberType, oldInstanceValue);
-        var removedOverrides = root.PrefabOverrides.Where(o => o.Path == overridePath).ToList();
-        var goRef = root;
+        var removedOverrides = root.PrefabOverrides
+            .Where(o => o.Path == overridePath)
+            .Select(o => new PropertyOverride { Path = o.Path, Value = o.Value.Clone() })
+            .ToList();
+        var rootId = root.Identifier;
         var path = overridePath;
 
         // Copy source value to instance
@@ -357,22 +408,30 @@ public static partial class PrefabUtility
         // Remove the override entry
         root.PrefabOverrides.RemoveAll(o => o.Path == overridePath);
 
-        Undo.RegisterAction("Revert Single Override",
-            undo: () =>
-            {
-                // Restore old instance value
-                ParseOverridePath(goRef, path, out var undoTarget, out string undoFieldPath);
-                if (undoTarget != null && oldInstanceEcho != null)
-                    ApplyFieldValue(undoTarget, undoFieldPath, oldInstanceEcho);
-                // Re-add removed overrides
-                goRef.PrefabOverrides.AddRange(removedOverrides);
-            },
-            redo: () =>
-            {
-                RevertSingleOverride(goRef, path);
-            });
+        if (recordUndo)
+        {
+            Undo.RegisterAction("Revert Single Override",
+                undo: () =>
+                {
+                    var liveRoot = Undo.FindGO(rootId);
+                    if (liveRoot == null) return;
+                    ParseOverridePath(liveRoot, path, out var undoTarget, out string undoFieldPath);
+                    if (undoTarget != null && oldInstanceEcho != null)
+                        ApplyFieldValue(undoTarget, undoFieldPath, oldInstanceEcho);
+                    liveRoot.PrefabOverrides.RemoveAll(o => o.Path == path);
+                    for (int i = 0; i < removedOverrides.Count; i++)
+                        liveRoot.PrefabOverrides.Add(new PropertyOverride { Path = removedOverrides[i].Path, Value = removedOverrides[i].Value.Clone() });
+                    EditorSceneManager.MarkSceneDirty(liveRoot.Scene);
+                },
+                redo: () =>
+                {
+                    var liveRoot = Undo.FindGO(rootId);
+                    if (liveRoot != null)
+                        RevertSingleOverrideCore(liveRoot, path, recordUndo: false);
+                });
+        }
 
-        EditorSceneManager.MarkDirty();
+        EditorSceneManager.MarkSceneDirty(root.Scene);
     }
 
     private const BindingFlags InstanceMembers = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;

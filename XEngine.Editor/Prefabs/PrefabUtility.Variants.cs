@@ -792,11 +792,15 @@ public static partial class PrefabUtility
     /// asset (Regular or Variant) or a specified editable ancestor prefab in its variant chain.
     /// </summary>
     public static bool ApplyPropertyOverride(GameObject instanceGO, PropertyOverride ov, Guid? targetPrefabAssetId = null)
+        => ApplyPropertyOverrideCore(instanceGO, ov, targetPrefabAssetId, recordUndo: true);
+
+    private static bool ApplyPropertyOverrideCore(GameObject instanceGO, PropertyOverride ov, Guid? targetPrefabAssetId, bool recordUndo)
     {
         if (instanceGO == null || !instanceGO.IsPrefabInstance || ov == null) return false;
         if (!EnsureNotPlaying(nameof(ApplyPropertyOverride))) return false;
 
         GameObject root = GetPrefabInstanceRoot(instanceGO) ?? instanceGO;
+        Guid rootId = root.Identifier;
         Guid targetGuid = targetPrefabAssetId ?? root.PrefabAssetId;
 
         EditorAssetBackend? db = EditorAssetBackend.Instance;
@@ -826,19 +830,33 @@ public static partial class PrefabUtility
 
         root.PrefabOverrides.RemoveAll(o => o.Path == ov.Path);
 
-        Undo.RegisterAction("Apply Single Override",
-            undo: () =>
-            {
-                if (oldFileContent != null) File.WriteAllText(absolutePath, oldFileContent);
-                _sourceCache.Remove(targetGuid);
-                db.Reimport(targetGuid);
-                root.PrefabOverrides.Add(new PropertyOverride { Path = ovPath, Value = ovValue.Clone() });
-                RefreshAllInstances(targetGuid);
-            },
-            redo: () => ApplyPropertyOverride(root, new PropertyOverride { Path = ovPath, Value = ovValue.Clone() }, targetGuid));
+        if (recordUndo)
+        {
+            Undo.RegisterAction("Apply Single Override",
+                undo: () =>
+                {
+                    if (oldFileContent != null) File.WriteAllText(absolutePath, oldFileContent);
+                    _sourceCache.Remove(targetGuid);
+                    db.Reimport(targetGuid);
+                    var liveRoot = Undo.FindGO(rootId);
+                    if (liveRoot != null)
+                    {
+                        liveRoot.PrefabOverrides.RemoveAll(o => o.Path == ovPath);
+                        liveRoot.PrefabOverrides.Add(new PropertyOverride { Path = ovPath, Value = ovValue.Clone() });
+                        EditorSceneManager.MarkSceneDirty(liveRoot.Scene);
+                    }
+                    RefreshAllInstances(targetGuid);
+                },
+                redo: () =>
+                {
+                    var liveRoot = Undo.FindGO(rootId);
+                    if (liveRoot != null)
+                        ApplyPropertyOverrideCore(liveRoot, new PropertyOverride { Path = ovPath, Value = ovValue.Clone() }, targetGuid, recordUndo: false);
+                });
+        }
 
         RefreshAllInstances(targetGuid);
-        EditorSceneManager.MarkDirty();
+        EditorSceneManager.MarkSceneDirty(root.Scene);
         return true;
     }
 
@@ -847,6 +865,9 @@ public static partial class PrefabUtility
     /// direct prefab (Regular or Variant) or to an editable ancestor prefab in its variant chain.
     /// </summary>
     public static bool ApplyPrefabInstance(GameObject instanceRoot, Guid? targetPrefabAssetId = null)
+        => ApplyPrefabInstanceCore(instanceRoot, targetPrefabAssetId, recordUndo: true);
+
+    private static bool ApplyPrefabInstanceCore(GameObject instanceRoot, Guid? targetPrefabAssetId, bool recordUndo)
     {
         if (instanceRoot == null || !instanceRoot.IsPrefabInstance) return false;
         if (!EnsureNotPlaying(nameof(ApplyPrefabInstance))) return false;
@@ -855,6 +876,7 @@ public static partial class PrefabUtility
         if (db == null || Project.Current == null) return false;
 
         GameObject root = GetPrefabInstanceRoot(instanceRoot) ?? instanceRoot;
+        Guid rootId = root.Identifier;
         Guid directGuid = root.PrefabAssetId;
         Guid targetGuid = targetPrefabAssetId ?? directGuid;
 
@@ -937,20 +959,36 @@ public static partial class PrefabUtility
             db.Reimport(directGuid);
         RefreshAllInstances(targetGuid);
 
-        Undo.RegisterAction("Apply Prefab Overrides",
-            undo: () =>
-            {
-                if (oldFileContent != null) File.WriteAllText(absolutePath, oldFileContent);
-                _sourceCache.Remove(targetGuid);
-                db.Reimport(targetGuid);
-                root.PrefabOverrides = oldOverrides;
-                root.PrefabRemovedComponents = oldRemovedComps;
-                root.PrefabRemovedGameObjects = oldRemovedGos;
-                RefreshAllInstances(targetGuid);
-            },
-            redo: () => ApplyPrefabInstance(root, targetGuid));
+        if (recordUndo)
+        {
+            var clonedOldOverrides = oldOverrides.Select(o => new PropertyOverride { Path = o.Path, Value = o.Value.Clone() }).ToList();
+            Undo.RegisterAction("Apply Prefab Overrides",
+                undo: () =>
+                {
+                    if (oldFileContent != null) File.WriteAllText(absolutePath, oldFileContent);
+                    _sourceCache.Remove(targetGuid);
+                    _sourceCache.Remove(directGuid);
+                    db.Reimport(targetGuid);
+                    if (targetGuid != directGuid) db.Reimport(directGuid);
+                    var liveRoot = Undo.FindGO(rootId);
+                    if (liveRoot != null)
+                    {
+                        liveRoot.PrefabOverrides = clonedOldOverrides.Select(o => new PropertyOverride { Path = o.Path, Value = o.Value.Clone() }).ToList();
+                        liveRoot.PrefabRemovedComponents = oldRemovedComps.ToList();
+                        liveRoot.PrefabRemovedGameObjects = oldRemovedGos.ToList();
+                        EditorSceneManager.MarkSceneDirty(liveRoot.Scene);
+                    }
+                    RefreshAllInstances(targetGuid);
+                },
+                redo: () =>
+                {
+                    var liveRoot = Undo.FindGO(rootId);
+                    if (liveRoot != null)
+                        ApplyPrefabInstanceCore(liveRoot, targetGuid, recordUndo: false);
+                });
+        }
 
-        EditorSceneManager.MarkDirty();
+        EditorSceneManager.MarkSceneDirty(root.Scene);
         Runtime.Debug.Log($"[Prefab] Applied overrides to {targetEntry.Path}");
         return true;
     }

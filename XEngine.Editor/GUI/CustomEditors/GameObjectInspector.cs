@@ -745,15 +745,17 @@ public static class GameObjectInspector
         EditorSceneManager.MarkDirty();
     }
 
-    /// <summary>Set <see cref="GameObject.IsStatic"/> on every descendant of <paramref name="go"/> (recorded for undo).</summary>
+    /// <summary>Set <see cref="GameObject.IsStatic"/> on every descendant of <paramref name="go"/> as a single grouped undo step.</summary>
     private static void ApplyStaticToChildren(GameObject go, bool value)
     {
+        var changing = new List<GameObject>();
         foreach (var child in go.GetChildrenDeep())
         {
-            if (child.IsStatic == value) continue;
-            Undo.RecordGameObjectChange(child, "Toggle Static", child.IsStatic, value, (g, x) => g.IsStatic = x);
-            child.IsStatic = value;
+            if (child.IsStatic != value)
+                changing.Add(child);
         }
+        if (changing.Count == 0) return;
+        Undo.ApplyGameObjectChanges(changing, "Toggle Static", g => g.IsStatic, (g, x) => g.IsStatic = x, value);
     }
 
     /// <summary>

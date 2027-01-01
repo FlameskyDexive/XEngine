@@ -475,13 +475,12 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 {
                     if (ShortcutManager.IsPressed("Hierarchy/Delete"))
                     {
-                        foreach (var go in ExcludeNestedSelections(Selection.GetSelected<GameObject>().ToList()))
-                            DeleteGameObject(go);
+                        DeleteGameObjects(ExcludeNestedSelections(Selection.GetSelected<GameObject>().ToList()));
                     }
                     else if (ShortcutManager.IsPressed("Hierarchy/Duplicate"))
                     {
                         var dupes = GameObjectClipboard.Duplicate(Selection.GetSelected<GameObject>().ToList());
-                        foreach (var d in dupes) Undo.RegisterCreatedObject(d, "Duplicate");
+                        if (dupes.Count > 0) Undo.RegisterCreatedObjectGroup(dupes, "Duplicate");
                     }
                     else if (ShortcutManager.IsPressed("Hierarchy/Copy"))
                     {
@@ -1791,7 +1790,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
         }
 
         var pasted = GameObjectClipboard.Paste(parent);
-        foreach (var p in pasted) Undo.RegisterCreatedObject(p, "Paste");
+        if (pasted.Count > 0) Undo.RegisterCreatedObjectGroup(pasted, "Paste");
     }
 
     /// <summary>Cut-paste reparent: same prefab-structure guards and undo record as drag-drop.</summary>
@@ -2272,7 +2271,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 builder.Item($"{Loc.Get("hierarchy.duplicate")} ({selectedGOs.Count})", () =>
                 {
                     var dupes = GameObjectClipboard.Duplicate(selectedGOs);
-                    foreach (var d in dupes) Undo.RegisterCreatedObject(d, "Duplicate");
+                    if (dupes.Count > 0) Undo.RegisterCreatedObjectGroup(dupes, "Duplicate");
                 }, icon: EditorIcons.Copy);
 
                 builder.Item($"{Loc.Get("hierarchy.rename")} ({selectedGOs.Count})", () =>
@@ -2304,7 +2303,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 builder.Item(Loc.Get("hierarchy.duplicate"), () =>
                 {
                     var dupes = GameObjectClipboard.Duplicate([go]);
-                    foreach (var d in dupes) Undo.RegisterCreatedObject(d, "Duplicate");
+                    if (dupes.Count > 0) Undo.RegisterCreatedObjectGroup(dupes, "Duplicate");
                 }, icon: EditorIcons.Copy);
                 builder.Item(Loc.Get("hierarchy.rename"), () =>
                 {
@@ -2350,8 +2349,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                         Scene dest = moveTargets[m];
                         sub.Item(dest.Name, () =>
                         {
-                            foreach (var g in ExcludeNestedSelections(selectedGOs))
-                                EditorSceneManager.MoveGameObjectToScene(g, dest);
+                            EditorSceneManager.MoveGameObjectsToScene(ExcludeNestedSelections(selectedGOs), dest);
                         }, icon: EditorIcons.Shapes);
                     }
                 }, EditorIcons.FolderTree);
@@ -2375,13 +2373,37 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
             {
                 builder.Item(Loc.Get("hierarchy.move_to_view"), () =>
                 {
-                    Quaternion camWorldRot = cam.Camera.GameObject.Transform.Rotation;
+                    Float3 targetPos = cam.Position;
+                    Quaternion targetRot = cam.Camera.GameObject.Transform.Rotation;
+                    var actions = new List<(Action undo, Action redo)>(selectedGOs.Count);
                     foreach (var go in selectedGOs)
                     {
-                        go.Transform.Position = cam.Position;
-                        go.Transform.Rotation = camWorldRot;
+                        Guid id = go.Identifier;
+                        Float3 oldPos = go.Transform.Position;
+                        Quaternion oldRot = go.Transform.Rotation;
+                        actions.Add((
+                            undo: () =>
+                            {
+                                var live = Undo.FindGO(id);
+                                if (live == null) return;
+                                live.Transform.Position = oldPos;
+                                live.Transform.Rotation = oldRot;
+                                EditorSceneManager.MarkSceneDirty(live.Scene);
+                            },
+                            redo: () =>
+                            {
+                                var live = Undo.FindGO(id);
+                                if (live == null) return;
+                                live.Transform.Position = targetPos;
+                                live.Transform.Rotation = targetRot;
+                                EditorSceneManager.MarkSceneDirty(live.Scene);
+                            }));
+                        go.Transform.Position = targetPos;
+                        go.Transform.Rotation = targetRot;
+                        EditorSceneManager.MarkSceneDirty(go.Scene);
                     }
-                    EditorSceneManager.MarkDirty();
+                    if (actions.Count > 0)
+                        Undo.RegisterActionGroup("Move To View", actions);
                 }, icon: EditorIcons.ArrowRight);
 
                 builder.Item(Loc.Get("hierarchy.move_view_to"), () =>
@@ -2432,7 +2454,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
             {
                 builder.Item($"{Loc.Get("hierarchy.delete")} ({selectedGOs.Count})", () =>
                 {
-                    foreach (var go in ExcludeNestedSelections(selectedGOs)) DeleteGameObject(go);
+                    DeleteGameObjects(ExcludeNestedSelections(selectedGOs));
                 }, icon: EditorIcons.Trash, danger: true);
             }
             else
@@ -2620,6 +2642,82 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 go.Name = newName;
             EditorSceneManager.MarkDirty();
         });
+    }
+
+    /// <summary>
+    /// Deletes one or more GameObjects as a single grouped Undo step (preserving prefab structural-child
+    /// overrides and normal scene object destruction).
+    /// </summary>
+    internal static void DeleteGameObjects(IReadOnlyList<GameObject> gos)
+    {
+        if (gos == null || gos.Count == 0) return;
+        if (gos.Count == 1)
+        {
+            DeleteGameObject(gos[0]);
+            return;
+        }
+
+        var actions = new List<(Action undo, Action redo)>(gos.Count);
+        for (int i = 0; i < gos.Count; i++)
+        {
+            GameObject go = gos[i];
+            if (go == null || go.IsDisposed) continue;
+            var scene = go.Scene ?? Scene.Current;
+            if (scene == null) continue;
+
+            if (go.Parent != null && go.IsPrefabInstance && !Prefabs.PrefabUtility.IsInstanceRoot(go) && go.SourceIdentifier != Guid.Empty)
+            {
+                GameObject? instRoot = Prefabs.PrefabUtility.GetPrefabInstanceRoot(go);
+                if (instRoot != null && !ReferenceEquals(instRoot, go))
+                {
+                    Guid rootId = instRoot.Identifier;
+                    Guid removedSourceId = go.SourceIdentifier;
+                    Guid goId = go.Identifier;
+
+                    if (Selection.IsSelected(go))
+                        Selection.RemoveFromSelection(go);
+
+                    actions.Add((
+                        undo: () =>
+                        {
+                            var r = Undo.FindGO(rootId);
+                            if (r != null) Prefabs.PrefabUtility.RevertRemovedGameObject(r, removedSourceId);
+                        },
+                        redo: () =>
+                        {
+                            var r = Undo.FindGO(rootId);
+                            if (r == null) return;
+                            GameObject? target = r.FindChildByIdentifier(goId, deep: true);
+                            if (target == null)
+                            {
+                                foreach (var c in r.GetChildrenDeep())
+                                    if (c.SourceIdentifier == removedSourceId) { target = c; break; }
+                            }
+                            if (target != null) Prefabs.PrefabUtility.RemoveGameObjectFromPrefabInstance(target);
+                        }));
+
+                    Prefabs.PrefabUtility.RemoveGameObjectFromPrefabInstance(go);
+                    continue;
+                }
+            }
+
+            var destroyPair = Undo.CreateDestroyObjectActions(go);
+            if (destroyPair.HasValue)
+                actions.Add(destroyPair.Value);
+
+            if (Selection.IsSelected(go))
+                Selection.RemoveFromSelection(go);
+
+            foreach (var child in go.GetChildrenDeep().ToList())
+                scene.Remove(child);
+
+            scene.Remove(go);
+            go.Dispose();
+            EditorSceneManager.MarkSceneDirty(scene);
+        }
+
+        if (actions.Count > 0)
+            Undo.RegisterActionGroup(actions.Count == 1 ? "Delete GameObject" : $"Delete {actions.Count} GameObjects", actions);
     }
 
     /// <summary>Delete a GameObject, blocking deletion of prefab-structural children (with a toast)

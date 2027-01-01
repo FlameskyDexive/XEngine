@@ -2302,16 +2302,19 @@ public partial class EditorApplication : Game
             Selection.GetSelected(gos);
             if (gos.Count > 0) GameObjectClipboard.Copy(gos);
         }, isEnabled: () => Selection.GetActiveAs<GameObject>() != null, shortcut: "Ctrl+C");
-        MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.paste")}", () => GameObjectClipboard.Paste(),
-            isEnabled: () => GameObjectClipboard.CanPaste, shortcut: "Ctrl+V");
+        MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.paste")}", () =>
+        {
+            var pasted = GameObjectClipboard.Paste();
+            if (pasted.Count > 0) Undo.RegisterCreatedObjectGroup(pasted, "Paste");
+        }, isEnabled: () => GameObjectClipboard.CanPaste, shortcut: "Ctrl+V");
         MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.duplicate")}", () =>
         {
             var gos = new List<GameObject>();
             Selection.GetSelected(gos);
             if (gos.Count > 0)
             {
-                GameObjectClipboard.Copy(gos);
-                GameObjectClipboard.Paste();
+                var dupes = GameObjectClipboard.Duplicate(gos);
+                if (dupes.Count > 0) Undo.RegisterCreatedObjectGroup(dupes, "Duplicate");
             }
         }, isEnabled: () => Selection.GetActiveAs<GameObject>() != null, shortcut: "Ctrl+D");
         MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.select_all")}", () =>

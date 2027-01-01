@@ -26,6 +26,7 @@ public sealed class PrefabStageFrame
     public bool IsVariant { get; internal set; }
     public Guid BasePrefabAssetId { get; internal set; }
     internal EchoObject? SuspendedSceneState;
+    internal Undo.UndoStackSnapshot? SuspendedUndoStack;
     internal GameObject? EditingRoot;
 }
 
@@ -64,6 +65,7 @@ public static class PrefabEditingMode
     }
 
     private static EditorSceneManager.MultiSceneMemorySnapshot? _savedSceneSnapshot;
+    private static Undo.UndoStackSnapshot? _savedSceneUndoStack;
     private static float _autoSaveTimer;
     private const float AutoSaveDebounceSeconds = 0.4f;
 
@@ -75,9 +77,13 @@ public static class PrefabEditingMode
     internal static void ClearForReload()
     {
         for (int i = 0; i < s_stageStack.Count; i++)
+        {
             s_stageStack[i].EditingRoot = null;
+            s_stageStack[i].SuspendedUndoStack = null;
+        }
         s_stageStack.Clear();
         _savedSceneSnapshot = null;
+        _savedSceneUndoStack = null;
         OriginalSceneName = null;
         _autoSaveTimer = 0f;
     }
@@ -228,7 +234,10 @@ public static class PrefabEditingMode
         s_stageStack.Add(frame);
 
         Scene.Load(editScene);
-        Undo.Clear();
+        if (s_stageStack.Count == 1)
+            _savedSceneUndoStack = Undo.CaptureAndClearStack();
+        else
+            s_stageStack[^2].SuspendedUndoStack = Undo.CaptureAndClearStack();
         EditorSceneManager.CurrentScenePath = null;
         EditorSceneManager.IsDirty = false;
         _autoSaveTimer = 0f;
@@ -366,7 +375,8 @@ public static class PrefabEditingMode
                 Scene.Load(restoredStage);
                 parentFrame.EditingRoot = restoredStage.RootObjects
                     .FirstOrDefault(go => !go.HideFlags.HasFlag(HideFlags.HideAndDontSave));
-                Undo.Clear();
+                Undo.RestoreStack(parentFrame.SuspendedUndoStack);
+                parentFrame.SuspendedUndoStack = null;
                 EditorSceneManager.CurrentScenePath = null;
                 EditorSceneManager.IsDirty = false;
 
@@ -387,7 +397,8 @@ public static class PrefabEditingMode
     {
         if (_savedSceneSnapshot != null && EditorSceneManager.RestoreMemorySnapshot(_savedSceneSnapshot))
         {
-            Undo.Clear();
+            Undo.RestoreStack(_savedSceneUndoStack);
+            _savedSceneUndoStack = null;
         }
         else
         {
@@ -401,6 +412,7 @@ public static class PrefabEditingMode
         s_stageStack.Clear();
         OriginalSceneName = null;
         _savedSceneSnapshot = null;
+        _savedSceneUndoStack = null;
         _autoSaveTimer = 0f;
     }
 }

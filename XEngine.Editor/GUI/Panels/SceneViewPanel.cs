@@ -1204,16 +1204,14 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                 if (ShortcutManager.IsPressed("Scene/Delete"))
                 {
                     // Shared with HierarchyPanel so the viewport enforces the same prefab
-                    // structural-child protection and undo registration as the Hierarchy's Delete.
-                    foreach (var go in HierarchyPanel.ExcludeNestedSelections(Selection.GetSelected<GameObject>().ToList()))
-                        HierarchyPanel.DeleteGameObject(go);
+                    // structural-child protection and grouped undo registration as the Hierarchy's Delete.
+                    HierarchyPanel.DeleteGameObjects(HierarchyPanel.ExcludeNestedSelections(Selection.GetSelected<GameObject>().ToList()));
                     Selection.Clear();
-                    EditorSceneManager.MarkDirty();
                 }
                 else if (ShortcutManager.IsPressed("Scene/Duplicate"))
                 {
                     var dupes = GameObjectClipboard.Duplicate(Selection.GetSelected<GameObject>().ToList());
-                    foreach (var d in dupes) Undo.RegisterCreatedObject(d, "Duplicate");
+                    if (dupes.Count > 0) Undo.RegisterCreatedObjectGroup(dupes, "Duplicate");
                 }
                 else if (ShortcutManager.IsPressed("Scene/Copy"))
                 {
@@ -1222,7 +1220,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                 else if (ShortcutManager.IsPressed("Scene/Paste"))
                 {
                     var pasted = GameObjectClipboard.Paste();
-                    foreach (var p in pasted) Undo.RegisterCreatedObject(p, "Paste");
+                    if (pasted.Count > 0) Undo.RegisterCreatedObjectGroup(pasted, "Paste");
                 }
                 else if (ShortcutManager.IsPressed("Scene/AlignWithView"))
                 {

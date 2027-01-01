@@ -434,9 +434,9 @@ public partial class AnimatorWindow : DockPanel, IScriptReloadCleanup
         EnsureLayoutLoaded();
         PublishContinuousPresent(IsPreviewPlaying, ref _countedContinuous);
 
-        // The old embedded inspector supplied this baseline to inline BlendTree editors.
-        // Keep it in the owning window even when the shared Inspector is hidden or locked.
-        if (_controller is { IsDisposed: false }) Undo.Snapshot(_controller);
+        // Snapshot only when actively interacting with the Animator window (avoids double Echo
+        // serialization on every idle repaint frame).
+        if (_controller is { IsDisposed: false }) Undo.SnapshotIfInteracting(_controller, paper);
         var fit = AnimatorWindowChrome.Fit(width, height, _sidebarWidth, _sidebarCollapsed);
         float fittedHeight = fit.Toolbar + fit.Canvas + fit.Bottom;
         using (paper.Row("anim_root").Size(fit.Sidebar + fit.Split + fit.Graph, fittedHeight).Clip().Enter())

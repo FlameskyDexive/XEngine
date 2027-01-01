@@ -172,10 +172,71 @@ public static partial class Undo
     /// <summary>Fires after an undo or redo operation completes.</summary>
     public static event Action? OnUndoRedo;
 
+    private static readonly Dictionary<Type, FieldInfo[]> s_serializableFieldCache = new();
+    private static int s_interactiveGateDepth;
+    private static bool s_interactiveGateAllowed = true;
+
+    internal sealed class UndoStackSnapshot
+    {
+        private readonly List<UndoStep> _undoSteps;
+        private readonly List<UndoStep> _redoSteps;
+        internal UndoStackSnapshot()
+        {
+            _undoSteps = new List<UndoStep>(_undoStack);
+            _redoSteps = new List<UndoStep>(_redoStack);
+        }
+        internal void RestoreToCurrent()
+        {
+            _undoStack.AddRange(_undoSteps);
+            _redoStack.AddRange(_redoSteps);
+        }
+    }
+
+    internal static UndoStackSnapshot CaptureAndClearStack()
+    {
+        FlushPendingRecords();
+        var snap = new UndoStackSnapshot();
+        Clear();
+        return snap;
+    }
+
+    internal static void RestoreStack(UndoStackSnapshot? snapshot)
+    {
+        Clear();
+        snapshot?.RestoreToCurrent();
+    }
+
+    internal readonly struct InteractiveSnapshotGateScope : IDisposable
+    {
+        private readonly bool _prevAllowed;
+        internal InteractiveSnapshotGateScope(bool allowSnapshots)
+        {
+            _prevAllowed = s_interactiveGateAllowed;
+            s_interactiveGateDepth++;
+            s_interactiveGateAllowed = allowSnapshots;
+        }
+        public void Dispose()
+        {
+            s_interactiveGateDepth = Math.Max(0, s_interactiveGateDepth - 1);
+            s_interactiveGateAllowed = _prevAllowed;
+        }
+    }
+
+    /// <summary>
+    /// Scopes <see cref="SnapshotIfInteracting"/> while an Inspector/Properties panel draws, so input
+    /// in other panels sharing the same Paper surface (e.g. orbiting SceneView or dragging Hierarchy)
+    /// does not trigger redundant double Echo serializations on every inspected component.
+    /// </summary>
+    internal static InteractiveSnapshotGateScope PushInteractiveSnapshotGate(bool allowSnapshots)
+        => new(allowSnapshots);
+
     [OnAssemblyUnload]
     internal static void ClearUndoEventsForReload()
     {
         CompleteAssetEdits(cancel: true);
+        s_serializableFieldCache.Clear();
+        s_interactiveGateDepth = 0;
+        s_interactiveGateAllowed = true;
         OnUndoRedo = null;
         _onPropertyChanged = null;
         _onPropertyChangedHasSubscribers = false;
@@ -358,6 +419,9 @@ public static partial class Undo
     /// </summary>
     public static void SnapshotIfInteracting(object target, Paper? paper)
     {
+        // When an Inspector/Properties panel explicitly scoped its input gate and is NOT receiving
+        // pointer or keyboard interaction, skip background snapshots triggered by other panels.
+        if (s_interactiveGateDepth > 0 && !s_interactiveGateAllowed) return;
         // Asset-modal gestures own their own field transaction. Serializing a background
         // renderer would capture its inline runtime Material and duplicate the color edit.
         if (paper != null && HasAssetModalInput(paper)) return;
@@ -607,6 +671,15 @@ public static partial class Undo
         if (Application.IsPlaying) return;
         if (go == null) return;
 
+        var pair = CreateDestroyObjectActions(go);
+        if (pair.HasValue)
+            RegisterAction(description, pair.Value.undo, pair.Value.redo);
+    }
+
+    internal static (Action undo, Action redo)? CreateDestroyObjectActions(GameObject go)
+    {
+        if (go == null) return null;
+
         // Serialize the entire GO tree before destruction
         var serialized = Serializer.Serialize(typeof(object), go);
         var parentId = go.Parent?.Identifier ?? Guid.Empty;
@@ -614,7 +687,7 @@ public static partial class Undo
         var goId = go.Identifier;
         Scene? ownerScene = go.Scene;
 
-        RegisterAction(description,
+        return (
             undo: () =>
             {
                 var scene = ResolveScene(ownerScene);
@@ -633,7 +706,7 @@ public static partial class Undo
                 if (scene == null) return;
 
                 if (Selection.IsSelected(target))
-                    Selection.Clear();
+                    Selection.RemoveFromSelection(target);
 
                 foreach (var child in target.GetChildrenDeep().ToList())
                     scene.Remove(child);
@@ -1148,36 +1221,46 @@ public static partial class Undo
     };
 
     /// <summary>
-    /// Copy serializable fields from an EchoObject onto a live object.
-    /// Deserializes into a temp then copies fields, preserving the live reference.
-    /// Skips identity and internal state fields.
+    /// Copy serializable state from an EchoObject onto a live object, preserving its identity and
+    /// live reference. Uses <see cref="Serializer.DeserializeInto(EchoObject?, object)"/> for custom
+    /// <see cref="ISerializable"/> types (e.g. <see cref="AudioSource"/>, <see cref="AnimationClip"/>,
+    /// <see cref="GameObject"/>) whose private backing fields do not carry <c>[SerializeField]</c>.
     /// </summary>
     private static void CopyFieldsFromEcho(object target, Type type, EchoObject echo, IReadOnlySet<string>? fields = null)
     {
         try
         {
+            if (target is ISerializable)
+            {
+                Guid savedCompId = target is MonoBehaviour mb ? mb.Identifier : Guid.Empty;
+                Guid savedGoId = target is GameObject go ? go.Identifier : Guid.Empty;
+                Guid savedAssetId = target is EngineObject eo ? eo.AssetID : Guid.Empty;
+                string savedAssetPath = target is EngineObject eo2 ? eo2.AssetPath : string.Empty;
+
+                Serializer.DeserializeInto(echo, target);
+
+                if (target is MonoBehaviour mbAfter && savedCompId != Guid.Empty && mbAfter.Identifier != savedCompId)
+                    mbAfter.Identifier = savedCompId;
+                if (target is GameObject goAfter && savedGoId != Guid.Empty && goAfter.Identifier != savedGoId)
+                    goAfter.SetIdentifier(savedGoId);
+                if (target is EngineObject eoAfter)
+                {
+                    if (savedAssetId != Guid.Empty) eoAfter.AssetID = savedAssetId;
+                    if (!string.IsNullOrEmpty(savedAssetPath)) eoAfter.AssetPath = savedAssetPath;
+                    eoAfter.OnValidate();
+                }
+                return;
+            }
+
             var temp = Serializer.Deserialize(echo, type);
             if (temp == null) return;
-
-            // Walk up the hierarchy to get all serializable fields (matching Echo's behavior)
-            var currentType = type;
-            while (currentType != null && currentType != typeof(object))
+            try
             {
-                foreach (var field in currentType.GetFields(
-                    BindingFlags.Public |
-                    BindingFlags.NonPublic |
-                    BindingFlags.Instance |
-                    BindingFlags.DeclaredOnly))
+                FieldInfo[] cachedFields = GetCachedUndoFields(type);
+                for (int i = 0; i < cachedFields.Length; i++)
                 {
-                    // Skip identity/internal fields
-                    if (_undoSkipFields.Contains(field.Name)) continue;
+                    FieldInfo field = cachedFields[i];
                     if (fields != null && !fields.Contains(field.Name)) continue;
-
-                    bool shouldSerialize = field.IsPublic || field.GetCustomAttribute<Echo.SerializeFieldAttribute>() != null;
-                    bool shouldIgnore = field.GetCustomAttribute<Echo.SerializeIgnoreAttribute>() != null
-                                     || field.GetCustomAttribute<NonSerializedAttribute>() != null;
-                    if (!shouldSerialize || shouldIgnore) continue;
-
                     try
                     {
                         var value = field.GetValue(temp);
@@ -1188,13 +1271,49 @@ public static partial class Undo
                         // Skip fields that fail
                     }
                 }
-                currentType = currentType.BaseType;
             }
+            finally
+            {
+                if (temp is EngineObject tempEo && !ReferenceEquals(tempEo, target) && !tempEo.IsDisposed)
+                    tempEo.Dispose();
+            }
+
+            (target as EngineObject)?.OnValidate();
         }
         catch (Exception ex)
         {
             Runtime.Debug.LogWarning($"Failed to restore object state: {ex.Message}");
         }
+    }
+
+    private static FieldInfo[] GetCachedUndoFields(Type type)
+    {
+        if (s_serializableFieldCache.TryGetValue(type, out FieldInfo[]? cached))
+            return cached;
+
+        var list = new List<FieldInfo>();
+        var currentType = type;
+        while (currentType != null && currentType != typeof(object))
+        {
+            foreach (var field in currentType.GetFields(
+                BindingFlags.Public |
+                BindingFlags.NonPublic |
+                BindingFlags.Instance |
+                BindingFlags.DeclaredOnly))
+            {
+                if (_undoSkipFields.Contains(field.Name)) continue;
+                bool shouldSerialize = field.IsPublic || field.GetCustomAttribute<Echo.SerializeFieldAttribute>() != null;
+                bool shouldIgnore = field.GetCustomAttribute<Echo.SerializeIgnoreAttribute>() != null
+                                 || field.GetCustomAttribute<NonSerializedAttribute>() != null;
+                if (!shouldSerialize || shouldIgnore) continue;
+                list.Add(field);
+            }
+            currentType = currentType.BaseType;
+        }
+
+        cached = list.ToArray();
+        s_serializableFieldCache[type] = cached;
+        return cached;
     }
 
     /// <summary>
