@@ -152,21 +152,44 @@ public sealed class ShaderGraphWindow : DockPanel, IScriptReloadCleanup
     public bool TryConnect(string fromNode, string fromPort, string toNode, string toPort)
     {
         if (_graph == null) return false;
-        for (int i = _graph.Edges.Count - 1; i >= 0; i--)
+        var graph = _graph;
+        var removedEdges = new List<ShaderGraphEdge>();
+        for (int i = graph.Edges.Count - 1; i >= 0; i--)
         {
-            ShaderGraphEdge e = _graph.Edges[i];
+            ShaderGraphEdge e = graph.Edges[i];
             if (string.Equals(e.ToNode, toNode, StringComparison.Ordinal)
                 && string.Equals(e.ToPort, toPort, StringComparison.Ordinal))
-                _graph.Edges.RemoveAt(i);
+            {
+                removedEdges.Add(e);
+                graph.Edges.RemoveAt(i);
+            }
         }
-        _graph.Edges.Add(new ShaderGraphEdge
+        var addedEdge = new ShaderGraphEdge
         {
-            Id = "e" + _graph.Edges.Count,
+            Id = "e" + graph.Edges.Count,
             FromNode = fromNode,
             FromPort = fromPort,
             ToNode = toNode,
             ToPort = toPort,
-        });
+        };
+        graph.Edges.Add(addedEdge);
+        Undo.RegisterAssetAction("Connect Shader Graph Wire",
+            undo: () =>
+            {
+                graph.Edges.Remove(addedEdge);
+                for (int i = 0; i < removedEdges.Count; i++)
+                    graph.Edges.Add(removedEdges[i]);
+                _graphDirty = true;
+            },
+            redo: () =>
+            {
+                for (int i = 0; i < removedEdges.Count; i++)
+                    graph.Edges.Remove(removedEdges[i]);
+                if (!graph.Edges.Contains(addedEdge))
+                    graph.Edges.Add(addedEdge);
+                _graphDirty = true;
+            },
+            affectsScene: false);
         _graphDirty = true;
         RebuildGraph();
         return true;
@@ -175,18 +198,34 @@ public sealed class ShaderGraphWindow : DockPanel, IScriptReloadCleanup
     public bool TryDisconnect(string toNode, string toPort)
     {
         if (_graph == null) return false;
-        int removed = 0;
-        for (int i = _graph.Edges.Count - 1; i >= 0; i--)
+        var graph = _graph;
+        var removedEdges = new List<ShaderGraphEdge>();
+        for (int i = graph.Edges.Count - 1; i >= 0; i--)
         {
-            ShaderGraphEdge e = _graph.Edges[i];
+            ShaderGraphEdge e = graph.Edges[i];
             if (string.Equals(e.ToNode, toNode, StringComparison.Ordinal)
                 && string.Equals(e.ToPort, toPort, StringComparison.Ordinal))
             {
-                _graph.Edges.RemoveAt(i);
-                removed++;
+                removedEdges.Add(e);
+                graph.Edges.RemoveAt(i);
             }
         }
-        if (removed == 0) return false;
+        if (removedEdges.Count == 0) return false;
+        Undo.RegisterAssetAction("Disconnect Shader Graph Wire",
+            undo: () =>
+            {
+                for (int i = 0; i < removedEdges.Count; i++)
+                    if (!graph.Edges.Contains(removedEdges[i]))
+                        graph.Edges.Add(removedEdges[i]);
+                _graphDirty = true;
+            },
+            redo: () =>
+            {
+                for (int i = 0; i < removedEdges.Count; i++)
+                    graph.Edges.Remove(removedEdges[i]);
+                _graphDirty = true;
+            },
+            affectsScene: false);
         _graphDirty = true;
         RebuildGraph();
         return true;
@@ -195,12 +234,40 @@ public sealed class ShaderGraphWindow : DockPanel, IScriptReloadCleanup
     public void ApplyNodePosition(string nodeId, float x, float y)
     {
         if (_graph == null) return;
-        for (int i = 0; i < _graph.Nodes.Count; i++)
+        var graph = _graph;
+        for (int i = 0; i < graph.Nodes.Count; i++)
         {
-            if (!string.Equals(_graph.Nodes[i].Id, nodeId, StringComparison.Ordinal))
+            if (!string.Equals(graph.Nodes[i].Id, nodeId, StringComparison.Ordinal))
                 continue;
-            _graph.Nodes[i].PosX = x;
-            _graph.Nodes[i].PosY = y;
+            float oldX = graph.Nodes[i].PosX;
+            float oldY = graph.Nodes[i].PosY;
+            if (oldX == x && oldY == y) return;
+            graph.Nodes[i].PosX = x;
+            graph.Nodes[i].PosY = y;
+            Undo.RegisterCoalescableAction($"Move Shader Node ({nodeId})",
+                undo: () =>
+                {
+                    for (int j = 0; j < graph.Nodes.Count; j++)
+                        if (string.Equals(graph.Nodes[j].Id, nodeId, StringComparison.Ordinal))
+                        {
+                            graph.Nodes[j].PosX = oldX;
+                            graph.Nodes[j].PosY = oldY;
+                            _graphDirty = true;
+                            break;
+                        }
+                },
+                redo: () =>
+                {
+                    for (int j = 0; j < graph.Nodes.Count; j++)
+                        if (string.Equals(graph.Nodes[j].Id, nodeId, StringComparison.Ordinal))
+                        {
+                            graph.Nodes[j].PosX = x;
+                            graph.Nodes[j].PosY = y;
+                            _graphDirty = true;
+                            break;
+                        }
+                },
+                affectsScene: false);
             _graphDirty = true;
             RebuildGraph();
             return;

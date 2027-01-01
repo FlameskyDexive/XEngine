@@ -343,8 +343,14 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
             using (paper.Row($"bp_sc_{sk}_sww").Width(UnitValue.Auto).Height(UnitValue.Auto).Margin(4, 4, UnitValue.StretchOne, UnitValue.StretchOne).Enter())
                 Origami.Switch(paper, $"bp_sc_{sk}_sw", scene.Enabled, v =>
                 {
+                    bool prev = scene.Enabled;
                     list.SetEnabled(idx, v);
                     list.Save();
+                    var capturedList = list;
+                    Undo.RegisterAssetAction("Toggle Build Scene Enabled",
+                        undo: () => { if (idx < capturedList.Entries.Count) { capturedList.SetEnabled(idx, prev); capturedList.Save(); } },
+                        redo: () => { if (idx < capturedList.Entries.Count) { capturedList.SetEnabled(idx, v); capturedList.Save(); } },
+                        affectsScene: false);
                 }).NoLabel().Show();
 
             paper.Box($"bp_sc_{sk}_nm").IsNotInteractable()
@@ -358,8 +364,27 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
                 .FontSize(9f).Alignment(TextAlignment.MiddleCenter)
                 .OnClick(idx, (ci, _) =>
                 {
+                    if (ci < 0 || ci >= list.Entries.Count) return;
+                    var removed = list.Entries[ci];
                     list.RemoveAt(ci);
                     list.Save();
+                    var capturedList = list;
+                    Undo.RegisterAssetAction("Remove Build Scene",
+                        undo: () =>
+                        {
+                            int insertAt = Math.Clamp(ci, 0, capturedList.Entries.Count);
+                            capturedList.Entries.Insert(insertAt, removed);
+                            capturedList.Save();
+                        },
+                        redo: () =>
+                        {
+                            if (ci < capturedList.Entries.Count && capturedList.Entries[ci].SceneGuid == removed.SceneGuid)
+                            {
+                                capturedList.RemoveAt(ci);
+                                capturedList.Save();
+                            }
+                        },
+                        affectsScene: false);
                 });
         }
     }

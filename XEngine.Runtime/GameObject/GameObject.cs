@@ -117,7 +117,12 @@ public class GameObject : EngineObject, ISerializable
     public Guid Identifier => _identifier;
 
     /// <summary>Set the identifier. Used by Scene to restore stable identities after deserialization.</summary>
-    internal void SetIdentifier(Guid id) => _identifier = id;
+    internal void SetIdentifier(Guid id)
+    {
+        Guid oldId = _identifier;
+        _identifier = id;
+        Scene?.OnGameObjectIdentifierChanged(this, oldId, id);
+    }
 
     /// <summary>
     /// Which prefab-asset node this instance node came from (the identifier the serialized data

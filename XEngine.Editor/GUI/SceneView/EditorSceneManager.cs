@@ -262,6 +262,27 @@ public static class EditorSceneManager
     public static void MarkDirty(string? reason, string source = "editor")
         => MarkSceneDirty(Scene.Current, reason, source);
 
+    /// <summary>Sets the dirty flag on a specific open scene (used by Undo save-point restoration).</summary>
+    internal static void SetSceneDirty(Scene? scene, bool isDirty)
+    {
+        SyncSlotsWithSceneManager();
+        Scene? target = scene ?? Scene.Current;
+        if (target == null || target.IsDisposed || target.IsDontDestroyOnLoadScene)
+        {
+            s_legacyDirty = isDirty;
+            s_changeVersion++;
+            return;
+        }
+
+        EditorSceneSlot? slot = FindSlot(target);
+        if (slot != null)
+            slot.IsDirty = isDirty;
+        else
+            s_legacyDirty = isDirty;
+
+        NotifySceneMutated(target);
+    }
+
     /// <summary>Marks a specific open scene dirty and optionally stamps its provenance.</summary>
     public static void MarkSceneDirty(Scene? scene, string? reason = null, string source = "editor")
     {
@@ -665,6 +686,7 @@ public static class EditorSceneManager
             slot.IsDirty = false;
         }
 
+        Undo.PruneScene(scene);
         SceneManager.UnloadSceneAsync(scene);
 
         if (!string.IsNullOrEmpty(scenePath))
@@ -977,6 +999,7 @@ public static class EditorSceneManager
                 slot.IsDirty = false;
                 if (guid != Guid.Empty) slot.AssetGuid = guid;
             }
+            Undo.MarkSceneSaved(scene);
 
             if (ReferenceEquals(scene, Scene.Current))
                 s_currentScenePath = targetPath;

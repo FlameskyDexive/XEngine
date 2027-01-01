@@ -216,6 +216,35 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     private List<GameObject> _allObj = new();
     [SerializeIgnore]
     private HashSet<GameObject> _allObjSet = new(ReferenceEqualityComparer.Instance);
+    [SerializeIgnore]
+    private Dictionary<Guid, GameObject> _goByIdentifier = new();
+
+    internal void OnGameObjectIdentifierChanged(GameObject obj, Guid oldId, Guid newId)
+    {
+        if (oldId == newId || !_allObjSet.Contains(obj)) return;
+        if (oldId != Guid.Empty && _goByIdentifier.TryGetValue(oldId, out var existing) && ReferenceEquals(existing, obj))
+            _goByIdentifier.Remove(oldId);
+        if (newId != Guid.Empty)
+            _goByIdentifier[newId] = obj;
+    }
+
+    internal GameObject? FindGameObjectByIdentifierFast(Guid identifier)
+    {
+        if (IsDisposed || identifier == Guid.Empty) return null;
+        if (_goByIdentifier.TryGetValue(identifier, out var go) && !go.IsDisposed && go.Identifier == identifier)
+            return go;
+        // Defensive fallback if an identifier was mutated outside SetIdentifier.
+        for (int i = 0; i < _allObj.Count; i++)
+        {
+            GameObject candidate = _allObj[i];
+            if (!candidate.IsDisposed && candidate.Identifier == identifier)
+            {
+                _goByIdentifier[identifier] = candidate;
+                return candidate;
+            }
+        }
+        return null;
+    }
 
     // Lazily constructed: a scene with no physics users (editor preview scenes, UI-only scenes,
     // asset thumbnails) should not pay for a Jitter2 world (4 unmanaged partitioned buffers +
@@ -929,6 +958,8 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         if (_allObjSet.Add(obj))
         {
             _allObj.Add(obj);
+            if (obj.Identifier != Guid.Empty)
+                _goByIdentifier[obj.Identifier] = obj;
             obj.Scene = this;
             BumpStructureVersion();
 
@@ -982,7 +1013,11 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         if (obj.IsDisposed) return;
 
         if (_allObjSet.Remove(obj))
+        {
             _allObj.Remove(obj);
+            if (obj.Identifier != Guid.Empty && _goByIdentifier.TryGetValue(obj.Identifier, out var mapped) && ReferenceEquals(mapped, obj))
+                _goByIdentifier.Remove(obj.Identifier);
+        }
 
         List<MonoBehaviour> components = obj._components;
         for (int i = 0; i < components.Count; i++)
@@ -999,7 +1034,11 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
         obj.Scene = destination;
         if (destination._allObjSet.Add(obj))
+        {
             destination._allObj.Add(obj);
+            if (obj.Identifier != Guid.Empty)
+                destination._goByIdentifier[obj.Identifier] = obj;
+        }
 
         for (int i = 0; i < components.Count; i++)
         {
@@ -1028,6 +1067,8 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         if (_allObjSet.Remove(obj))
         {
             _allObj.Remove(obj);
+            if (obj.Identifier != Guid.Empty && _goByIdentifier.TryGetValue(obj.Identifier, out var mapped) && ReferenceEquals(mapped, obj))
+                _goByIdentifier.Remove(obj.Identifier);
             BumpStructureVersion();
             // Create a copy of components to avoid modification during enumeration
             MonoBehaviour[] components = obj._components.ToArray();
@@ -1088,6 +1129,10 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     public T? FindObjectByIdentifier<T>(Guid identifier) where T : EngineObject
     {
         EnsureNotDisposed();
+        if (typeof(T) == typeof(GameObject))
+            return FindGameObjectByIdentifierFast(identifier) as T;
+        if (FindGameObjectByIdentifierFast(identifier) is T matchedGo)
+            return matchedGo;
         foreach (GameObject go in AllObjects)
         {
             if (go.Identifier == identifier)
@@ -1123,6 +1168,8 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
             _allObj.RemoveAt(i);
             _allObjSet.Remove(obj);
+            if (obj.Identifier != Guid.Empty && _goByIdentifier.TryGetValue(obj.Identifier, out var mapped) && ReferenceEquals(mapped, obj))
+                _goByIdentifier.Remove(obj.Identifier);
             obj.Scene = null;
             BumpStructureVersion();
         }
@@ -1170,6 +1217,7 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         // Clear any remaining references
         _allObj.Clear();
         _allObjSet.Clear();
+        _goByIdentifier.Clear();
         // Disposing the objects unregistered them, but the registry keeps its sorted snapshots until
         // the next iteration - which never comes for a disposed scene. Drop them so a panel or Paper
         // closure that still points at this Scene cannot pin user-script components (hot-reload).
