@@ -274,7 +274,8 @@ internal static class MiniGamePalTemplates
               if (!encoding && rel.startsWith('dotnet') && rel.endsWith('.wasm.br')) {
                 if (typeof fs.readCompressedFileSync !== 'function')
                   throw new Error('Compressed Webcil subpackages require FileSystemManager.readCompressedFileSync');
-                return fs.readCompressedFileSync({ filePath: rel, compressionAlgorithm: 'br' });
+                const decompressed = fs.readCompressedFileSync({ filePath: rel, compressionAlgorithm: 'br' });
+                return (decompressed && decompressed.data) ? decompressed.data : decompressed;
               }
               return encoding ? fs.readFileSync(rel, encoding) : fs.readFileSync(rel);
             }

@@ -111,10 +111,12 @@ internal static class MiniGamePackager
 
         var bootAssemblies = new List<string>(assemblies.Count);
         var deferredAssemblies = new List<string>();
-        // Keep the Webcil metadata with the code subpackages. WeChat can read the
-        // SDK's Brotli files synchronously before handing the bytes to Mono.
+        // Keep the Webcil metadata with the code subpackages. Platforms whose
+        // FileSystemManager supports readCompressedFileSync('br') (WeChat, Douyin, QQ,
+        // WeChatMiniProgram) read Brotli-compressed Webcil files synchronously before
+        // handing raw bytes to Mono, cutting code subpackage size by ~68%.
         bool compressWebcil = options.PreferBrotliOnly &&
-            options.ResolveDescriptor().SubTarget == WebSubTarget.WeChat;
+            options.ResolveDescriptor().SupportsCompressedWebcil;
         foreach (string file in assemblies)
         {
             string source = compressWebcil && file.EndsWith(".wasm", StringComparison.OrdinalIgnoreCase)

@@ -60,7 +60,8 @@ internal sealed record MiniGamePlatformDescriptor(
     bool NeedsIosCanvasSwapFix,
     bool SupportsOpenDataContext,
     string DefaultAppId,
-    float DefaultMaxDpr = 2.0f)
+    float DefaultMaxDpr = 2.0f,
+    bool SupportsCompressedWebcil = false)
 {
     internal bool IsMiniGame => Family != MiniGameFamily.Browser;
 
@@ -126,7 +127,8 @@ internal static class MiniGamePlatformRegistry
         NeedsAndroidFirstTickDelay: true,
         NeedsIosCanvasSwapFix: true,
         SupportsOpenDataContext: true,
-        DefaultAppId: WebHostTemplates.WeChatGameTouristAppId);
+        DefaultAppId: WebHostTemplates.WeChatGameTouristAppId,
+        SupportsCompressedWebcil: true);
 
     internal static readonly MiniGamePlatformDescriptor Douyin = new(
         SubTarget: WebSubTarget.Douyin,
@@ -151,7 +153,8 @@ internal static class MiniGamePlatformRegistry
         NeedsAndroidFirstTickDelay: false,
         NeedsIosCanvasSwapFix: true,
         SupportsOpenDataContext: true,
-        DefaultAppId: "testAppId");
+        DefaultAppId: "testAppId",
+        SupportsCompressedWebcil: true);
 
     internal static readonly MiniGamePlatformDescriptor Alipay = new(
         SubTarget: WebSubTarget.Alipay,
@@ -276,7 +279,8 @@ internal static class MiniGamePlatformRegistry
         NeedsAndroidFirstTickDelay: false,
         NeedsIosCanvasSwapFix: true,
         SupportsOpenDataContext: true,
-        DefaultAppId: "testQQAppId");
+        DefaultAppId: "testQQAppId",
+        SupportsCompressedWebcil: true);
 
     internal static readonly MiniGamePlatformDescriptor WeChatMiniProgram = new(
         SubTarget: WebSubTarget.WeChatMiniProgram,
@@ -301,7 +305,8 @@ internal static class MiniGamePlatformRegistry
         NeedsAndroidFirstTickDelay: false,
         NeedsIosCanvasSwapFix: false,
         SupportsOpenDataContext: false,
-        DefaultAppId: "touristappid");
+        DefaultAppId: "touristappid",
+        SupportsCompressedWebcil: true);
 
     internal static readonly MiniGamePlatformDescriptor XiaomiQuickGame = new(
         SubTarget: WebSubTarget.XiaomiQuickGame,
