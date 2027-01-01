@@ -59,6 +59,16 @@ of the start and win states, and results for each check. Explain any gaps.
 
 ---
 
+### 🧊 DOTS Large-World Voxel Demo ([`com.xengine.dots.voxelworld`](Packages/com.xengine.dots.voxelworld/))
+
+<img src="docs/readme/dots-voxelworld-demo.gif" width="100%" alt="XEngine DOTS large-world voxel demo — 20-biome hang-glider flythrough, day/night lighting and massive ECS entities" />
+
+<div align="center"><sub>XEngine DOTS large-world voxel stress demo (Vulkan · 20-biome glider flythrough · day / sunset / moonlit lava transitions) · unmanaged <code>VoxelSlabPool</code> (99.6%+ reuse), AVX2 terrain generation &amp; 2-level frustum culling, parallel greedy meshing with 4-corner AO · up to 105M+ voxels &amp; 85k+ ECS entities at R=32 with <code>0 B/frame</code> steady-state alloc</sub></div>
+
+> 📦 **[Read `com.xengine.dots.voxelworld` docs & runner modes](Packages/com.xengine.dots.voxelworld/README.md)** · **[All 14 DOTS packages → `docs/packages.md`](docs/packages.md)**
+
+---
+
 ### 📱 WeChat / Douyin Mini-Game Demos
 
 | WeChat Mini Game | Douyin Mini Game |
@@ -103,6 +113,10 @@ written entirely in modern C# on .NET 11 / CoreCLR. See **[README.md](README.md)
 ## 📌 Project status
 
 **V1.3.0f1 (XHub 0.1.6) — MIT open source stable release.** Highlights include **Virtual Geometry page streaming & Surface Cache GI** (comparable in concept to Unreal Engine 5 Nanite & Lumen; see **[docs/world-rendering.md](docs/world-rendering.md)**), the **14-package DOTS stack** (with zero-overhead `EcsLoopHooks`, zero-alloc `delegate*` jobs, and `DOTS0001–0005` analyzers), Profiler 2.0, Memory Profiler, multi-scene `SceneManager`, Prefab Variants, headless CLI captures, and **58 public packages** (including `localsql`, `savesystem`, `tile3d`, `xtween`, `gas`, `nodeplay`, and `xgui` 0.2.1; see **[docs/packages.md](docs/packages.md)**).
+
+## 🌐 Server Framework Ecosystem
+
+- **[FlameskyDexive/ET-XEngine](https://github.com/FlameskyDexive/ET-XEngine)** — Full **ET11 server & networking framework port** for XEngine on `.NET 11`, supporting both state sync and lockstep frame sync.
 
 ## 💖 Donate
 

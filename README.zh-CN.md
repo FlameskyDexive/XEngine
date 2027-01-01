@@ -56,6 +56,16 @@
 
 ---
 
+### 🧊 DOTS 大世界体素演示（[`com.xengine.dots.voxelworld`](Packages/com.xengine.dots.voxelworld/)）
+
+<img src="docs/readme/dots-voxelworld-demo.gif" width="100%" alt="XEngine DOTS 大世界体素演示 —— 20 生物群系滑翔飞行、昼夜光照切换与海量 ECS 实体" />
+
+<div align="center"><sub>XEngine DOTS 大世界体素压测演示（Vulkan · 20 生物群系滑翔 · 昼夜 / 点光 / 熔岩切换） · 无托管 <code>VoxelSlabPool</code>（99.6%+ 复用）、AVX2 地形生成与双层视锥剔除、并行 Greedy Meshing 与 4 角 AO · R=32 最高 105M+ 体素 / 85k+ ECS 实体 / <code>0 B/帧</code> 稳态分配</sub></div>
+
+> 📦 **[查看 `com.xengine.dots.voxelworld` 包说明与运行模式](Packages/com.xengine.dots.voxelworld/README.md)** · **[全部 DOTS 14 包清单 → `docs/packages.md`](docs/packages.md)**
+
+---
+
 ### 📱 微信 / 抖音小游戏实机演示
 
 | 微信小游戏 | 抖音小游戏 |
@@ -195,7 +205,7 @@ NuGet 依赖来自 nuget.org，配套库以源码形式内置 `ThirdParty/`。
 | **渲&nbsp;染** | Metal 播放器（macOS / iOS 真机矩阵）、动态分辨率与热适配、FSR 超分着色器、GLES3 移动端调优；AAA 级实时渲染见下表 |
 | **平&nbsp;台** | 鸿蒙 Beta 验收、更多厂商快游戏（OPPO / vivo / 小米 / 华为 / 荣耀）真机验收、iOS 签名安装与真机生命周期矩阵（待 Mac 实机验证） |
 | **玩&nbsp;法** | 已上线运行时 IK / 重定向、AvatarMask、行为树与可视化脚本（NodePlay 0.2.0）、GAS 0.3.0、GPU 实例化群体动画包 |
-| **网&nbsp;络** | 公共 WebSocket / TCP / UDP 游戏网络 API 已上线；多人运行时（`NetworkManager` / `NetworkBehaviour`）—— 设计阶段 |
+| **网&nbsp;络** | 公共 WebSocket / TCP / UDP 游戏网络 API 已上线；XEngine 版 ET 服务器框架见 **[ET-XEngine](https://github.com/FlameskyDexive/ET-XEngine)**；多人运行时（`NetworkManager` / `NetworkBehaviour`）—— 设计阶段 |
 | **数&nbsp;据** | 编址内容加载（目录 / 地址解析）—— 设计阶段；分组收集、远程 CDN 下载、Excel 导表、本地化与 LocalSQL / SaveSystem 已上线 |
 | **工&nbsp;具** | Profiler 2.0、Memory Profiler、Frame Debugger 与 Build Report 已上线；下一步：Project Auditor、Recorder、编辑器内版本控制 |
 | **性&nbsp;能** | DOTS 14 个核心/示例包、零分配 Job 调度器与 `DOTS0001–0005` 分析器已上线；下一步：深度 NativeAOT / SIMD 调优 |
@@ -209,6 +219,10 @@ NuGet 依赖来自 nuget.org，配套库以源码形式内置 `ThirdParty/`。
 | **规&nbsp;划&nbsp;中** | 蒙皮网格虚拟化、Hi-Z 层次遮挡进一步加速 | 半透明受光与更多动态光照场景 |
 
 明确不做：XR/AR/VR、云游戏服务、遗留废弃技术栈。
+
+## 🌐 服务器框架生态
+
+- **[FlameskyDexive/ET-XEngine](https://github.com/FlameskyDexive/ET-XEngine)** —— 基于 XEngine 与 `.NET 11` 的 **ET11 完整迁移版服务器/网络框架**，支持状态同步与帧同步，适合联网游戏与前后端一体开发。
 
 ## 🤝 参与贡献
 
