@@ -1,0 +1,6 @@
+{
+  "name": "XEngine.Ecs.Editor.Editor",
+  "references": ["XEngine.Ecs.Runtime", "XEngine.Ecs.Editor.Runtime", "XEngine.Editor"],
+  "includePlatforms": ["Editor"], "excludePlatforms": [], "allowUnsafeCode": false,
+  "autoReferenced": false, "overrideReferences": false
+}

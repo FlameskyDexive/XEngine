@@ -1,0 +1,14 @@
+{
+  "name": "com.xengine.ecs",
+  "version": "0.1.0",
+  "displayName": "XEngine Entities",
+  "description": "Optional data-oriented entity component system for XEngine.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "dependencies": { "com.xengine.collections": "0.1.0", "com.xengine.jobs": "0.1.0" },
+  "documentationUrl": "Documentation~/index.md",
+  "license": "MIT",
+  "keywords": ["xengine", "dots", "ecs", "entities", "components", "systems"]
+}

@@ -1,0 +1,13 @@
+{
+  "name": "com.xengine.collections",
+  "version": "0.1.0",
+  "displayName": "XEngine Collections",
+  "description": "Optional unmanaged collections and allocation contracts used by XEngine DOTS packages.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "documentationUrl": "Documentation~/index.md",
+  "license": "MIT",
+  "keywords": ["xengine", "dots", "collections", "native", "unmanaged"]
+}

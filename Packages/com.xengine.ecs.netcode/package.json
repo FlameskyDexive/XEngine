@@ -1,0 +1,14 @@
+{
+  "name": "com.xengine.ecs.netcode",
+  "version": "0.1.0",
+  "displayName": "XEngine ECS Netcode",
+  "description": "Optional ECS snapshot, prediction, and rollback contracts.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "dependencies": { "com.xengine.ecs": "0.1.0", "com.xengine.mathematics": "0.1.0" },
+  "documentationUrl": "Documentation~/index.md",
+  "license": "MIT",
+  "keywords": ["xengine", "dots", "ecs", "netcode", "snapshot", "rollback", "prediction"]
+}

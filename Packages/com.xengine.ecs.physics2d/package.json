@@ -1,0 +1,14 @@
+{
+  "name": "com.xengine.ecs.physics2d",
+  "version": "0.1.0",
+  "displayName": "XEngine ECS Physics 2D",
+  "description": "Optional ECS 2D physics bridge for the existing Box2D.NET backend.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "dependencies": { "com.xengine.ecs": "0.1.0", "com.xengine.mathematics": "0.1.0" },
+  "documentationUrl": "Documentation~/index.md",
+  "license": "MIT",
+  "keywords": ["xengine", "dots", "ecs", "physics2d", "box2d", "bridge"]
+}

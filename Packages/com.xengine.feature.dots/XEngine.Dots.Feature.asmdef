@@ -1,0 +1,6 @@
+{
+  "name": "XEngine.Dots.Feature",
+  "references": ["XEngine.Ecs.Runtime", "XEngine.Jobs.Runtime", "XEngine.Collections.Runtime"],
+  "includePlatforms": [], "excludePlatforms": [], "allowUnsafeCode": false,
+  "autoReferenced": false, "overrideReferences": false
+}

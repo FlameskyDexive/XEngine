@@ -1,0 +1,6 @@
+{
+  "name": "XEngine.Mathematics.Runtime",
+  "references": ["XEngine.Runtime", "XEngine.Collections.Runtime"],
+  "includePlatforms": [], "excludePlatforms": [], "allowUnsafeCode": true,
+  "autoReferenced": false, "overrideReferences": false
+}

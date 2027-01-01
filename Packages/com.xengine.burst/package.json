@@ -1,0 +1,14 @@
+{
+  "name": "com.xengine.burst",
+  "version": "0.1.0",
+  "displayName": "XEngine Burst Compiler",
+  "description": "Optional Burst-compatible attributes and compiler facade with a managed fallback.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "dependencies": { "com.xengine.collections": "0.1.0", "com.xengine.mathematics": "0.1.0" },
+  "documentationUrl": "Documentation~/index.md",
+  "license": "MIT",
+  "keywords": ["xengine", "dots", "burst", "aot", "compiler", "simd"]
+}

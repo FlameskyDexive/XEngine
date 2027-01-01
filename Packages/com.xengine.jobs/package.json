@@ -1,0 +1,14 @@
+{
+  "name": "com.xengine.jobs",
+  "version": "0.1.0",
+  "displayName": "XEngine Jobs",
+  "description": "Optional typed job scheduling contracts backed by XEngine.Runtime.JobSystem.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "dependencies": { "com.xengine.collections": "0.1.0" },
+  "documentationUrl": "Documentation~/index.md",
+  "license": "MIT",
+  "keywords": ["xengine", "dots", "jobs", "parallel", "scheduler"]
+}

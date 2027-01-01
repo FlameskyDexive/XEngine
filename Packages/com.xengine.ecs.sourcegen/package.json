@@ -1,0 +1,14 @@
+{
+  "name": "com.xengine.ecs.sourcegen",
+  "version": "0.1.0",
+  "displayName": "XEngine ECS SourceGen",
+  "description": "Optional ECS source-generation contracts for components, systems, and aspects.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "dependencies": { "com.xengine.ecs": "0.1.0" },
+  "documentationUrl": "Documentation~/index.md",
+  "license": "MIT",
+  "keywords": ["xengine", "dots", "ecs", "sourcegen", "roslyn", "aspects"]
+}

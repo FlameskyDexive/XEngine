@@ -1,0 +1,14 @@
+{
+  "name": "XEngine.Ecs.Physics.Runtime",
+  "references": [
+    "XEngine.Runtime",
+    "XEngine.Ecs.Runtime",
+    "XEngine.Mathematics.Runtime",
+    "Jitter2"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "autoReferenced": false,
+  "overrideReferences": false
+}

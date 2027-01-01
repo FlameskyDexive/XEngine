@@ -1,0 +1,11 @@
+{
+  "name": "XEngine.Ecs.Editor.Runtime",
+  "references": [
+    "XEngine.Runtime",
+    "XEngine.Collections.Runtime",
+    "XEngine.Jobs.Runtime",
+    "XEngine.Ecs.Runtime"
+  ],
+  "includePlatforms": [], "excludePlatforms": [], "allowUnsafeCode": false,
+  "autoReferenced": false, "overrideReferences": false
+}

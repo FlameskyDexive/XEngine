@@ -1,0 +1,6 @@
+{
+  "name": "XEngine.Ecs.SourceGen.Runtime",
+  "references": ["XEngine.Ecs.Runtime"],
+  "includePlatforms": [], "excludePlatforms": [], "allowUnsafeCode": false,
+  "autoReferenced": false, "overrideReferences": false
+}
