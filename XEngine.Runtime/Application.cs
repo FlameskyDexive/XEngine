@@ -364,6 +364,7 @@ public static class Application
 
         InvokeSafe(Quitting, nameof(Quitting));
         Resources.Scene.DispatchApplicationQuit();
+        Networking.NetworkLifecycle.OnApplicationQuitting();
     }
 
     private static void InvokeSafe(Action? handlers, string eventName)
