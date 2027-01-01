@@ -95,7 +95,8 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
         IReadOnlyList<string> packageRoots,
         Guid defaultSceneGuid,
         AssetBundlePlatform platform = AssetBundlePlatform.Android,
-        AssetPlayMode playMode = AssetPlayMode.Offline)
+        AssetPlayMode playMode = AssetPlayMode.Offline,
+        bool verifyBundleIntegrity = true)
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(packageRoots);
@@ -124,7 +125,13 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
                 if (XAssets.ContainsPackage(packageName))
                     throw new InvalidOperationException($"AssetBundle package is already active: {packageName}");
 
-                var storage = new AssetStreamBuiltinStorage(provider, packageName, root, platform);
+                var storage = new AssetStreamBuiltinStorage(
+                    provider,
+                    packageName,
+                    root,
+                    platform,
+                    deferBundleScan: true,
+                    verifyBundleIntegrity: verifyBundleIntegrity);
                 AssetPackage package = XAssets.CreatePackage(packageName);
                 packageNames.Add(packageName);
                 package.Initialize(playMode, [storage]);
@@ -134,6 +141,7 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
                     throw new InvalidDataException(
                         $"AssetBundle package '{packageName}' targets {manifest.BuildTarget}, not {platform}.");
                 }
+                storage.IndexManifestBundles(manifest);
                 package.SetActiveManifest(manifest);
                 locator.RegisterPackage(package);
                 streamPackages[packageName] = (manifest, storage);

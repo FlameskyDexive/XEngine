@@ -1643,7 +1643,29 @@ internal static partial class AndroidPlayerProjectGenerator
                     : """
                 private void ConfigureShaderArtifacts()
                 {
-                    System.IO.Stream packageStream = Resources!.OpenRawResource(Resource.Raw.android_vulkan);
+                    System.IO.Stream packageStream;
+                    try
+                    {
+                        using var afd = Resources!.OpenRawResourceFd(Resource.Raw.android_vulkan);
+                        if (afd != null && afd.Length > 0 && afd.ParcelFileDescriptor != null)
+                        {
+                            long offset = afd.StartOffset;
+                            long length = afd.Length;
+                            int fd = afd.ParcelFileDescriptor.DetachFd();
+                            packageStream = new BoundedFileHandleStream(
+                                new Microsoft.Win32.SafeHandles.SafeFileHandle((nint)fd, ownsHandle: true),
+                                offset,
+                                length);
+                        }
+                        else
+                        {
+                            packageStream = Resources!.OpenRawResource(Resource.Raw.android_vulkan);
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        packageStream = Resources!.OpenRawResource(Resource.Raw.android_vulkan);
+                    }
                     IAssetStreamProvider provider = XEngine.Runtime.RHI.Shaders.ShaderPackArchive.OpenProvider(
                         packageStream,
                         "Android res/raw/android_vulkan.xshaderpack");
@@ -2123,6 +2145,24 @@ internal static partial class AndroidPlayerProjectGenerator
                         path =>
                         {
                             string packagePath = path.Length == 0 ? "xengine" : "xengine/" + path;
+                            try
+                            {
+                                using var afd = assetManager.OpenFd(packagePath);
+                                if (afd != null && afd.Length >= 0 && afd.ParcelFileDescriptor != null)
+                                {
+                                    long offset = afd.StartOffset;
+                                    long length = afd.Length;
+                                    int fd = afd.ParcelFileDescriptor.DetachFd();
+                                    return new BoundedFileHandleStream(
+                                        new Microsoft.Win32.SafeHandles.SafeFileHandle((nint)fd, ownsHandle: true),
+                                        offset,
+                                        length);
+                                }
+                            }
+                            catch (Exception)
+                            {
+                                // Compressed entries throw FileNotFoundException on OpenFd; fall back to streaming.
+                            }
                             try
                             {
                                 return assetManager.Open(packagePath, Access.Streaming);
