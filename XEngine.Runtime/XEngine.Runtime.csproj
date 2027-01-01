@@ -278,6 +278,50 @@
     <EmbeddedResource Remove="Assets\Defaults\icon_*.png" />
     <EmbeddedResource Remove="Assets\Defaults\grid.png" />
     <EmbeddedResource Remove="Assets\Defaults\handle_ui.png" />
+    <EmbeddedResource Remove="Assets\Defaults\Capsule.obj" />
+    <EmbeddedResource Remove="Assets\Defaults\Grid.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\FrameDebugPreview.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\LightmapBake.shader" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(XEngineIncludeRuntimeShaderCompilers)' != 'true'">
+    <EmbeddedResource Remove="Assets\Defaults\**\*.hlsl" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(IsBrowserTarget)' == 'true'">
+    <!-- Desktop ray-tracing and compute-only shaders never execute on WebGL2 / mini-games. -->
+    <EmbeddedResource Remove="Assets\Defaults\PathTracing.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\RayTracedAO.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\RayTracedGI.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\RayTracedReflections.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\RayTracedShadows.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\RayTracingDenoiser.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\RayTracingSkinning.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\RecursiveRendering.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\SurfaceCacheCompute.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\SurfaceCacheUnified.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\VirtualGeometryCull.shader" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(XEngineInclude3DAssets)' == 'false'">
+    <EmbeddedResource Remove="Assets\brdf_lut.brdf" />
+    <EmbeddedResource Remove="Assets\Defaults\Sphere.obj" />
+    <EmbeddedResource Remove="Assets\Defaults\SkyDome.obj" />
+    <EmbeddedResource Remove="Assets\Defaults\Cylinder.obj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(XEngineIncludePostProcessAssets)' == 'false'">
+    <EmbeddedResource Remove="Assets\Defaults\SMAAAreaTex.bin" />
+    <EmbeddedResource Remove="Assets\Defaults\SMAASearchTex.bin" />
+    <EmbeddedResource Remove="Assets\Defaults\SMAA.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\SMAA.glsl" />
+    <EmbeddedResource Remove="Assets\Defaults\Bloom.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\BokehDoF.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\SSGI.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\SSR.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\GTAO.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\VolumetricFog.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\TAA.shader" />
   </ItemGroup>
 
   <!-- Build-time compression of raw embedded LUTs, meshes, shader text, and font files.

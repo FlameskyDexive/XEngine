@@ -322,9 +322,24 @@ internal static class WebPlayerProjectGenerator
             featureSwitchesBuilder.Append(Xml(disabledSwitches[i]));
             featureSwitchesBuilder.AppendLine("\" Value=\"false\" Trim=\"true\" />");
         }
+        // TrimMode=partial skips assemblies without IsTrimmable=true; opt in pure math/disabled physics libraries
+        // so unused Silk.NET.Maths types and feature-stripped Jitter2/Box2D.NET payloads are linked out cleanly.
+        featureSwitchesBuilder.AppendLine("    <TrimmableAssembly Include=\"Silk.NET.Maths\" />");
+        if (!features.EnablePhysics3D)
+            featureSwitchesBuilder.AppendLine("    <TrimmableAssembly Include=\"Jitter2\" />");
+        if (!features.EnablePhysics2D)
+            featureSwitchesBuilder.AppendLine("    <TrimmableAssembly Include=\"Box2D.NET\" />");
         string featureSwitchItems = featureSwitchesBuilder.ToString();
         string defineSymbol = MiniGamePlatformRegistry.Get(options.SubTarget).DefineSymbol;
         string subTargetDefine = string.IsNullOrEmpty(defineSymbol) ? string.Empty : ";" + defineSymbol;
+        var runtimeExtraProps = new StringBuilder("IsBrowserTarget=true");
+        if (!linkWebGpu)
+            runtimeExtraProps.Append(";XEngineIncludeWebGPU=false");
+        if (!features.Enable3D)
+            runtimeExtraProps.Append(";XEngineInclude3DAssets=false");
+        if (!features.EnablePostProcessing)
+            runtimeExtraProps.Append(";XEngineIncludePostProcessAssets=false");
+        string runtimeAdditionalProps = runtimeExtraProps.ToString();
         return $"""
             <Project Sdk="Microsoft.NET.Sdk.WebAssembly">
               <PropertyGroup>
@@ -368,7 +383,7 @@ internal static class WebPlayerProjectGenerator
               </PropertyGroup>
               <ItemGroup>
                 <ProjectReference Include="{Xml(runtimePath)}">
-                  <AdditionalProperties>IsBrowserTarget=true</AdditionalProperties>
+                  <AdditionalProperties>{runtimeAdditionalProps}</AdditionalProperties>
                 </ProjectReference>
                 <TrimmerRootDescriptor Include="{WebManagedTrimRoots.DescriptorFileName}" />
                 {featureSwitchItems}
