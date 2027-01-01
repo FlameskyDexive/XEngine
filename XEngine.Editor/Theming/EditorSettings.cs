@@ -137,28 +137,11 @@ public class EditorSettings
     /// <summary>Animator window bottom-inspector height (M27, persisted across sessions).</summary>
     public float AnimatorInspectorHeight { get; set; } = 140f;
 
-    // Bug Reporter (Help/Report a Bug). The SMTP account sends reports to the engine
-    // author's mailbox. Defaults target Outlook/live.com STARTTLS; System.Net.Mail only
-    // supports explicit TLS, so use port 587 (not 465). Store an app password, not the
-    // account's main password — this file is plain JSON in AppData.
-    public string BugReportSmtpHost { get; set; } = "smtp-mail.outlook.com";
-    public int BugReportSmtpPort { get; set; } = 587;
-    public bool BugReportSmtpEnableSsl { get; set; } = true;
-    public string BugReportSmtpUserName { get; set; } = "";
-    /// <summary>App password / authorization token for the SMTP account (stored locally, never committed).</summary>
-    public string BugReportSmtpPassword { get; set; } = "";
-    /// <summary>Sender address; empty falls back to the SMTP user name.</summary>
-    public string BugReportFromAddress { get; set; } = "";
-    public string BugReportToAddress { get; set; } = "flamesky@live.com";
-    /// <summary>Reporter's reply-to address, remembered from the last sent report.</summary>
-    public string BugReportUserEmail { get; set; } = "";
-    /// <summary>Optional Sentry / GlitchTip / Bugsink public write-only DSN for one-click online crash upload.</summary>
-    public string BugReportCrashDsn { get; set; } = "";
     /// <summary>GitHub repository slug used for pre-filled bug/crash issue links.</summary>
     public string BugReportGitHubRepo { get; set; } = "FlameskyDexive/XEngine";
     /// <summary>Legacy setting retained for JSON compatibility. Crash reports no longer auto-open on startup; they surface via the top-right red-dot indicator.</summary>
     public bool CrashAutoOpenReporter { get; set; } = false;
-    /// <summary>Redact local user home directory paths before exporting or uploading reports.</summary>
+    /// <summary>Redact local user home directory paths in Issue drafts and diagnostic attachments.</summary>
     public bool CrashRedactUserPaths { get; set; } = true;
     /// <summary>Include the trailing Editor.log snapshot in crash &amp; bug diagnostic bundles.</summary>
     public bool CrashIncludeEditorLogTail { get; set; } = true;

@@ -18,13 +18,12 @@ using XEngine.Runtime.Resources;
 
 namespace XEngine.Editor.Core.BugReport;
 
-/// <summary>Everything the reporter dialog collected, ready to be bundled, exported, or uploaded.</summary>
+/// <summary>Data for the GitHub Issue draft and its optional diagnostic attachment.</summary>
 public sealed class BugReportPayload
 {
     public string Title = "";
     public string Category = "";
     public string Description = "";
-    public string UserEmail = "";
     public bool AttachLogs = true;
     public bool AttachEditorLog = true;
     public bool AttachScreenshot = true;
@@ -57,7 +56,7 @@ public sealed class BugReportBundle
 /// <summary>
 /// Gathers the data a bug/crash report carries: live system info, deduplicated recent console logs,
 /// <c>Editor.log</c> tail, GPU device-fault blobs, and an optional game-view screenshot.
-/// Capture methods run on the main thread (GPU readback, device queries); network delivery runs off-thread.
+/// Capture runs on the main thread and prepares local attachments for a GitHub Issue.
 /// </summary>
 public static class BugReportBuilder
 {
@@ -170,7 +169,7 @@ public static class BugReportBuilder
     /// <summary>
     /// Collapses consecutive repeated log entries (e.g. per-frame render error storms) and bounds
     /// the output to the most recent <paramref name="maxBytes"/> so crash records stay readable and
-    /// small enough for email/HTTP attachments.
+    /// small enough for Issue attachments.
     /// </summary>
     public static string DeduplicateAndBoundLogs(string? rawLogs, int maxBytes = 96 * 1024, int maxBlocks = 250)
     {
@@ -410,7 +409,7 @@ public static class BugReportBuilder
         return zipPath;
     }
 
-    /// <summary>The report.txt / email body text: user description plus everything we know.</summary>
+    /// <summary>The report.txt contents: user description plus everything we know.</summary>
     public static string BuildReportText(BugReportPayload payload)
     {
         var sb = new StringBuilder();
@@ -418,7 +417,6 @@ public static class BugReportBuilder
             sb.AppendLine($"Title:    {payload.Title.Trim()}");
         if (!string.IsNullOrWhiteSpace(payload.Category))
             sb.AppendLine($"Category: {payload.Category.Trim()}");
-        sb.AppendLine($"Reporter: {(string.IsNullOrWhiteSpace(payload.UserEmail) ? "(none)" : payload.UserEmail.Trim())}");
         sb.AppendLine();
         sb.AppendLine(payload.Description.Trim());
         sb.AppendLine();

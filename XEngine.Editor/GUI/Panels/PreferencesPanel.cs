@@ -845,12 +845,6 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
         EditorGUI.SettingsToggle(paper, "pref_crash_edlog", Loc.Get("pref.crash_include_editor_log"),
             s.CrashIncludeEditorLogTail, v => { s.CrashIncludeEditorLogTail = v; s.Save(); });
 
-        EditorGUI.SettingsRow(paper, "pref_crash_dsn", Loc.Get("pref.crash_dsn"), () =>
-            Origami.TextField(paper, "pref_crash_dsn_v", s.BugReportCrashDsn,
-                v => { s.BugReportCrashDsn = v.Trim(); s.Save(); })
-                .Placeholder("https://<key>@<host>/<project-id> (Sentry / GlitchTip)")
-                .Width(UnitValue.Stretch()).Show());
-
         EditorGUI.SettingsRow(paper, "pref_crash_actions", Loc.Get("pref.crash_tools"), () =>
         {
             using (paper.Row("pref_crash_btns").Width(UnitValue.Auto).Height(EditorTheme.RowHeight).RowBetween(8).Enter())

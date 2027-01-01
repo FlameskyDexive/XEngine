@@ -7,7 +7,7 @@
   <Grid RowDefinitions="Auto,Auto,Auto,*">
 
     <!-- Toolbar: search + status filter + new/import actions -->
-    <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" Margin="0,0,0,12">
+    <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto" Margin="0,0,0,12">
       <TextBox Watermark="{ReflectionBinding [common.search], Source={x:Static loc:Loc.Instance}}"
                Text="{Binding SearchText}" MinWidth="220" MaxWidth="360"
                HorizontalAlignment="Left" VerticalAlignment="Center" />
@@ -26,10 +26,16 @@
       <Button Grid.Column="4" Margin="10,0,0,0"
               Command="{Binding AddProjectFileCommand}"
               Content="{ReflectionBinding [projects.addFile], Source={x:Static loc:Loc.Instance}}" />
+      <ToggleButton Grid.Column="5" Margin="10,0,0,0" Width="28" Height="28" Padding="0"
+                    IsVisible="{Binding HasCrashNotice}" IsChecked="{Binding IsCrashNoticeExpanded, Mode=TwoWay}"
+                    ToolTip.Tip="{Binding CrashNoticeTitle}" AutomationProperties.Name="{Binding CrashNoticeTitle}"
+                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+        <Ellipse Width="8" Height="8" Fill="#EF4444" />
+      </ToggleButton>
     </Grid>
 
-    <!-- Non-blocking Editor Crash Banner (surfaced when a watched editor crashes) -->
-    <Border Grid.Row="1" IsVisible="{Binding HasCrashNotice}"
+    <!-- Only the user can expand the latest editor crash. -->
+    <Border Grid.Row="1" IsVisible="{Binding IsCrashNoticeExpanded}"
             Margin="0,0,0,12" Padding="14,10" CornerRadius="8"
             Background="#28F59E0B" BorderBrush="#F59E0B" BorderThickness="1">
       <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
@@ -41,9 +47,7 @@
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
           <Button Command="{Binding OpenCrashLogCommand}"
                   Content="{ReflectionBinding [crash.banner.openLog], Source={x:Static loc:Loc.Instance}}" />
-          <Button Classes="accent" Command="{Binding SendCrashEmailCommand}"
-                  Content="{ReflectionBinding [crash.banner.sendEmail], Source={x:Static loc:Loc.Instance}}" />
-          <Button Command="{Binding OpenCrashGitHubIssueCommand}"
+          <Button Classes="accent" Command="{Binding OpenCrashGitHubIssueCommand}"
                   Content="{ReflectionBinding [crash.banner.github], Source={x:Static loc:Loc.Instance}}" />
           <Button Command="{Binding DismissCrashNoticeCommand}"
                   Content="{ReflectionBinding [crash.banner.dismiss], Source={x:Static loc:Loc.Instance}}" />
