@@ -1,0 +1,16 @@
+{
+  "name": "XEngine.Dots.VoxelWorld.Editor",
+  "rootNamespace": "XEngine.Dots.VoxelWorld.Editor",
+  "references": [
+    "XEngine.Dots.VoxelWorld.Runtime",
+    "XEngine.Runtime",
+    "XEngine.Editor"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "autoReferenced": false,
+  "overrideReferences": false
+}

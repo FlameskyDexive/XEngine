@@ -1,0 +1,38 @@
+{
+  "name": "com.xengine.dots.voxelworld",
+  "version": "0.1.0",
+  "displayName": "DOTS Voxel World Demo",
+  "description": "Clean-room large-world voxel sandbox demo and stress benchmark built on XEngine DOTS: unmanaged slab-pooled 16x16x16 chunks, AVX2 SIMD terrain generation, parallel greedy meshing with 4-corner AO, 2-level AVX2 frustum culling, GPU-instanced flora and hierarchical mobs, and 0 B/frame steady-state ECS execution.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "dependencies": {
+    "com.xengine.feature.dots": "0.1.0",
+    "com.xengine.collections": "0.1.0",
+    "com.xengine.jobs": "0.1.0",
+    "com.xengine.ecs": "0.1.0",
+    "com.xengine.mathematics": "0.1.0",
+    "com.xengine.ecs.graphics": "0.1.0",
+    "com.xengine.ecs.physics": "0.1.0",
+    "com.xengine.ecs.editor": "0.1.0",
+    "com.xengine.burst": "0.1.0"
+  },
+  "changelogUrl": "CHANGELOG.md",
+  "licensesUrl": "LICENSE.md",
+  "supportedPlatforms": [
+    "Windows",
+    "Linux",
+    "MacOS"
+  ],
+  "license": "MIT",
+  "keywords": [
+    "xengine",
+    "dots",
+    "ecs",
+    "voxel",
+    "benchmark",
+    "large-world",
+    "demo"
+  ]
+}
