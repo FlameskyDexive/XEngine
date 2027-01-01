@@ -29,7 +29,7 @@
 
   <ItemGroup>
     <Compile Include="..\Runtime\**\*.cs" Link="Runtime\%(RecursiveDir)%(Filename)%(Extension)" />
-    <Compile Include="..\Adapters~\LocalSql\**\*.cs" Link="LocalSqlAdapter\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\Samples~\LocalSqlAdapter\**\*.cs" Link="LocalSqlAdapter\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\..\com.xengine.localsql\Runtime\**\*.cs" Link="LocalSql\%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 

@@ -8,4 +8,4 @@
 - Zero-reflection, zero-LINQ `SaveDocument` and `SavePayload` data model for NativeAOT, WASM, and mobile trimming compatibility.
 - Distinct failure diagnostics via `SaveStatus` (`Ok`, `NotFound`, `Corrupted`, `IncompatibleVersion`, `IoError`, `InvalidSlot`).
 - Stable-ID scene state capture/restore via `SaveableEntity`, `ISaveable`, and `SaveSceneCoordinator`.
-- Optional `Adapters~/LocalSql/LocalSqlSaveStorage.cs` adapter integrating with `com.xengine.localsql` (`LocalDatabase`) for transactional, optionally encrypted SQLite3 save-slot storage.
+- Optional `Samples~/LocalSqlAdapter/LocalSqlSaveStorage.cs` adapter integrating with `com.xengine.localsql` (`LocalDatabase`) for transactional, optionally encrypted SQLite3 save-slot storage.

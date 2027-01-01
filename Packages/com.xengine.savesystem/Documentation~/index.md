@@ -12,7 +12,7 @@ Lightweight, zero-native-dependency multi-slot save system for XEngine with dual
 
 ## Optional `com.xengine.localsql` Backend
 
-Projects that also install `com.xengine.localsql` can include `Adapters~/LocalSql/LocalSqlSaveStorage.cs` and pass it into `SaveSlotManager`:
+Projects that also install `com.xengine.localsql` can include `Samples~/LocalSqlAdapter/LocalSqlSaveStorage.cs` and pass it into `SaveSlotManager`:
 
 ```csharp
 using XEngine.LocalSql;
