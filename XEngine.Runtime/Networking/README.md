@@ -2,6 +2,8 @@
 
 Lightweight, `XTask`-based **WebSocket**, **TCP**, and **UDP** APIs for game scripts, independent of Profiler transports and asset downloaders.
 
+For the higher-level `GameObject` multiplayer runtime design (`NetworkManager`, `NetworkObject`, `NetworkBehaviour`, Wicked reuse evaluation, AOT checklist, RPC vs state replication, and 1-server / 2-client verification steps), see [NETCODE_DESIGN.md](NETCODE_DESIGN.md).
+
 ## Platform Support Matrix
 
 Query availability at runtime via `NetworkCapabilities.IsSupported(NetworkProtocol.*)` or `NetworkCapabilities.GetSupportInfo(...)`.
