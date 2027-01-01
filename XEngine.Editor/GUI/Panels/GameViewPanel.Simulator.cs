@@ -1,6 +1,12 @@
+// This file is part of the XEngine Game Engine
+// Licensed under the MIT License. See the LICENSE file in the project root for details.
+
+using System;
 using XEngine.Editor.Theming;
 using XEngine.PaperUI;
 using XEngine.PaperUI.LayoutEngine;
+using XEngine.Runtime;
+using XEngine.Vector;
 
 using Color = System.Drawing.Color;
 using Color32 = XEngine.Vector.Color32;
@@ -8,25 +14,27 @@ using Color32 = XEngine.Vector.Color32;
 namespace XEngine.Editor.GUI.Panels;
 
 /// <summary>
-/// Device simulator chrome for the Game view: the phone body behind the game image, its notch, and the
-/// safe-area guides. Purely visual — the game still renders at the device's aspect and resolution, which
-/// is what layout actually reacts to.
+/// Device simulator chrome for the Game view: the phone body behind the game image, its physical
+/// cutout overlay (Dynamic Island, notch, punch-hole, triple-pill) in all four orientations, and
+/// live safe-area guides derived from the exact <see cref="SimulatedDisplayMetrics"/> pushed into
+/// <see cref="Screen.SafeArea"/> and <see cref="Screen.Cutouts"/>.
 /// </summary>
 public partial class GameViewPanel
 {
     private static readonly Color32 BodyFill = Color32.FromArgb(255, 24, 24, 27);
     private static readonly Color32 BodyEdge = Color32.FromArgb(255, 63, 63, 70);
-    private static readonly Color32 SafeAreaLine = Color32.FromArgb(150, 96, 165, 250);
+    private static readonly Color32 SafeAreaLine = Color32.FromArgb(215, 56, 189, 248);
+    private static readonly Color32 UnsafeBandFill = Color32.FromArgb(46, 239, 68, 68);
+    private static readonly Color32 CutoutGuideStroke = Color32.FromArgb(200, 245, 158, 11);
+    private static readonly Color32 CameraLensFill = Color32.FromArgb(255, 12, 14, 20);
+    private static readonly Color32 CameraLensRing = Color32.FromArgb(255, 42, 48, 64);
 
-    /// <summary>The phone body: a rounded slab slightly larger than the screen, plus the top cutout.</summary>
+    /// <summary>The phone body behind the game image.</summary>
     private static void DrawDeviceBody(Paper paper, GameViewDevice device,
         float x, float y, float w, float h, float scale)
     {
         float bezel = device.Bezel * scale;
         float bodyRadius = device.CornerRadius * scale + bezel;
-        float notchW = device.NotchWidth * scale;
-        float notchH = device.NotchHeight * scale;
-        bool landscape = w > h;
 
         paper.Box("gv_sim_body")
             .PositionType(PositionType.SelfDirected).Position(x, y).Size(w, h)
@@ -46,59 +54,119 @@ public partial class GameViewPanel
                 canvas.SetStrokeColor(BodyEdge);
                 canvas.SetStrokeWidth(1f);
                 canvas.Stroke();
-
-                // Dynamic-island style cutout, drawn on top of the screen's leading edge. In landscape
-                // it moves to the left edge, which is where the camera housing ends up.
-                if (notchW <= 0f || notchH <= 0f) return;
-
-                float islandH = notchH * 0.62f;
-                float round = islandH * 0.5f;
-                if (landscape)
-                {
-                    float cy = by + bh * 0.5f - notchW * 0.5f;
-                    canvas.RoundedRectFilled(bx + bezel, cy, islandH, notchW, round, round, round, round,
-                        BodyFill);
-                }
-                else
-                {
-                    float cx = bx + bw * 0.5f - notchW * 0.5f;
-                    canvas.RoundedRectFilled(cx, by + bezel, notchW, islandH, round, round, round, round,
-                        BodyFill);
-                }
             }));
     }
 
     /// <summary>
-    /// Outlines the area a mobile layout should keep its content inside: below the status bar / notch
-    /// and above the home indicator.
+    /// Draws the physical cutout silhouette (Dynamic Island, notch, punch-hole, triple-pill) ON TOP
+    /// of the game texture using the exact normalized cutout rectangles pushed to <see cref="Screen.Cutouts"/>,
+    /// plus optional unsafe-region shading and safe-area border when <paramref name="showSafeArea"/> is enabled.
     /// </summary>
-    private static void DrawDeviceSafeArea(Paper paper, GameViewDevice device,
-        float x, float y, float w, float h, float scale)
+    private static void DrawDeviceCutoutAndSafeArea(
+        Paper paper,
+        GameViewDevice device,
+        SimulatedDisplayMetrics metrics,
+        int rtW,
+        int rtH,
+        float x,
+        float y,
+        float w,
+        float h,
+        bool showSafeArea)
     {
-        bool landscape = w > h;
-        float top = device.NotchHeight * scale;
-        float bottom = device.HomeIndicator * scale;
-
-        // Rotating the device moves the cutout to a side edge; the gesture bar stays on the "bottom"
-        // relative to the user, which is the same screen edge in both orientations.
-        float insetLeft = landscape ? top : 0f;
-        float insetTop = landscape ? 0f : top;
-
-        paper.Box("gv_sim_safe")
+        paper.Box("gv_sim_overlay")
             .PositionType(PositionType.SelfDirected).Position(x, y).Size(w, h)
             .IsNotInteractable()
             .OnPostLayout((handle, rect) => paper.Draw(ref handle, (canvas, r) =>
             {
-                float sx = (float)r.Min.X + insetLeft;
-                float sy = (float)r.Min.Y + insetTop;
-                float sw = (float)r.Size.X - insetLeft;
-                float sh = (float)r.Size.Y - insetTop - bottom;
-                if (sw <= 2f || sh <= 2f) return;
+                float rx = (float)r.Min.X;
+                float ry = (float)r.Min.Y;
+                float rw = (float)r.Size.X;
+                float rh = (float)r.Size.Y;
+                if (rw <= 2f || rh <= 2f) return;
 
-                canvas.Rect(sx, sy, sw, sh);
-                canvas.SetStrokeColor(SafeAreaLine);
-                canvas.SetStrokeWidth(1f);
-                canvas.Stroke();
+                float pxToDispX = rw / MathF.Max(1f, rtW);
+                float pxToDispY = rh / MathF.Max(1f, rtH);
+                float insetL = metrics.Insets.Left * pxToDispX;
+                float insetT = metrics.Insets.Top * pxToDispY;
+                float insetR = metrics.Insets.Right * pxToDispX;
+                float insetB = metrics.Insets.Bottom * pxToDispY;
+
+                // 1. Safe-area overlay: translucent red shading on unsafe inset bands + crisp blue safe frame
+                if (showSafeArea)
+                {
+                    if (insetT > 0.5f)
+                        canvas.RectFilled(rx, ry, rw, insetT, UnsafeBandFill);
+                    if (insetB > 0.5f)
+                        canvas.RectFilled(rx, ry + rh - insetB, rw, insetB, UnsafeBandFill);
+                    float midH = MathF.Max(0f, rh - insetT - insetB);
+                    if (insetL > 0.5f && midH > 0.5f)
+                        canvas.RectFilled(rx, ry + insetT, insetL, midH, UnsafeBandFill);
+                    if (insetR > 0.5f && midH > 0.5f)
+                        canvas.RectFilled(rx + rw - insetR, ry + insetT, insetR, midH, UnsafeBandFill);
+
+                    float sx = rx + insetL;
+                    float sy = ry + insetT;
+                    float sw = rw - insetL - insetR;
+                    float sh = rh - insetT - insetB;
+                    if (sw > 2f && sh > 2f)
+                    {
+                        canvas.Rect(sx + 0.5f, sy + 0.5f, sw - 1f, sh - 1f);
+                        canvas.SetStrokeColor(SafeAreaLine);
+                        canvas.SetStrokeWidth(1.5f);
+                        canvas.Stroke();
+                    }
+                }
+
+                // 2. Physical display cutout silhouette drawn directly on top of the game surface
+                for (int i = 0; i < metrics.CutoutsTopLeftNormalized.Length; i++)
+                {
+                    Rect norm = metrics.CutoutsTopLeftNormalized[i];
+                    float cx = rx + norm.Min.X * rw;
+                    float cy = ry + norm.Min.Y * rh;
+                    float cw = norm.Size.X * rw;
+                    float ch = norm.Size.Y * rh;
+                    if (cw < 2f || ch < 2f) continue;
+
+                    float round = device.CutoutShape switch
+                    {
+                        GameViewCutoutShape.Notch => MathF.Min(cw, ch) * 0.30f,
+                        _ => MathF.Min(cw, ch) * 0.5f,
+                    };
+
+                    canvas.RoundedRectFilled(cx, cy, cw, ch, round, round, round, round, BodyFill);
+
+                    if (device.CutoutShape == GameViewCutoutShape.PunchHoleCenter)
+                    {
+                        float lens = MathF.Min(cw, ch) * 0.55f;
+                        float lx = cx + (cw - lens) * 0.5f;
+                        float ly = cy + (ch - lens) * 0.5f;
+                        canvas.RoundedRectFilled(lx, ly, lens, lens, lens * 0.5f, lens * 0.5f, lens * 0.5f, lens * 0.5f, CameraLensFill);
+                        canvas.RoundedRect(lx, ly, lens, lens, lens * 0.5f, lens * 0.5f, lens * 0.5f, lens * 0.5f);
+                        canvas.SetStrokeColor(CameraLensRing);
+                        canvas.SetStrokeWidth(1f);
+                        canvas.Stroke();
+                    }
+                    else if (device.CutoutShape == GameViewCutoutShape.TriplePill)
+                    {
+                        bool horizontal = cw >= ch;
+                        float hole = (horizontal ? ch : cw) * 0.52f;
+                        for (int k = -1; k <= 1; k++)
+                        {
+                            float hx = horizontal ? cx + cw * (0.5f + k * 0.28f) - hole * 0.5f : cx + (cw - hole) * 0.5f;
+                            float hy = horizontal ? cy + (ch - hole) * 0.5f : cy + ch * (0.5f + k * 0.28f) - hole * 0.5f;
+                            canvas.RoundedRectFilled(hx, hy, hole, hole, hole * 0.5f, hole * 0.5f, hole * 0.5f, hole * 0.5f, CameraLensFill);
+                        }
+                    }
+
+                    if (showSafeArea)
+                    {
+                        canvas.RoundedRect(cx, cy, cw, ch, round, round, round, round);
+                        canvas.SetStrokeColor(CutoutGuideStroke);
+                        canvas.SetStrokeWidth(1f);
+                        canvas.Stroke();
+                    }
+                }
             }));
     }
 }
