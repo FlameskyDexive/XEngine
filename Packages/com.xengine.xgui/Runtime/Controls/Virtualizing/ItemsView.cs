@@ -250,7 +250,11 @@ public abstract class ItemsView : UIBehaviour
         OnUserMotionBegan();
     }
 
-    private void HandleWheelScrolled() => OnUserMotionBegan();
+    private void HandleWheelScrolled()
+    {
+        OnUserMotionBegan();
+        OnWheelScrolled();
+    }
 
     private void HandleDragEnded()
     {
@@ -260,6 +264,9 @@ public abstract class ItemsView : UIBehaviour
 
     /// <summary>The drag gesture on the ScrollRect ended; snap-to-item starts from here.</summary>
     protected virtual void OnDragEnded() { }
+
+    /// <summary>A wheel or trackpad scroll moved the content; runs after <see cref="OnUserMotionBegan"/>.</summary>
+    protected virtual void OnWheelScrolled() { }
 
     /// <summary>Re-reads the ScrollRect's content and viewport (after they were reassigned) and refreshes the content rect.</summary>
     protected void RefreshScrollRectTargets()

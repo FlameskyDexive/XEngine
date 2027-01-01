@@ -14,6 +14,8 @@ public sealed class ItemPool
     private readonly ItemTemplateData _template;
     private readonly List<ListItem> _idle = new(32);
     private readonly List<ListItem> _created = new(32);
+    private XEngine.Vector.Float2 _authoredSize;
+    private bool _hasAuthoredSize;
 
     public ItemPool(ItemsView view, ItemTemplateData template)
     {
@@ -46,11 +48,17 @@ public sealed class ItemPool
             item = _idle[last];
             _idle.RemoveAt(last);
             item.IsNew = false;
+            if (_hasAuthoredSize) item.RectTransform.SizeDelta = _authoredSize;
         }
         else
         {
             item = _view.CreateItemInstance(_template) ?? throw new InvalidOperationException(
                 $"Item template '{_template.Name}' of '{_view.Name}' has no usable Template or Prefab.");
+            if (!_hasAuthoredSize)
+            {
+                _authoredSize = item.RectTransform.SizeDelta;
+                _hasAuthoredSize = true;
+            }
             item.Id = _view.AllocateItemId();
             _created.Add(item);
             item.IsNew = true;
@@ -86,6 +94,11 @@ public sealed class ItemPool
         {
             ListItem? item = _view.CreateItemInstance(_template);
             if (item == null) return;
+            if (!_hasAuthoredSize)
+            {
+                _authoredSize = item.RectTransform.SizeDelta;
+                _hasAuthoredSize = true;
+            }
             item.Id = _view.AllocateItemId();
             _created.Add(item);
             _idle.Add(item);

@@ -100,6 +100,9 @@ public class ScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDrag
     /// <summary>Current inertial scroll velocity in canvas design pixels per second.</summary>
     public Float2 Velocity { get => _velocity; set => _velocity = value; }
 
+    /// <summary>True while a primary-button drag gesture is active on this view.</summary>
+    public bool IsDragging => _dragging;
+
     /// <summary>Unity-compatible horizontal normalized scroll position [0, 1].</summary>
     public float HorizontalNormalizedPosition
     {
@@ -285,6 +288,8 @@ public class ScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDrag
     {
         if (_content == null || _content.AnchoredPosition == pos) return;
         _content.AnchoredPosition = pos;
+        RectTransform? parent = _content.GameObject.Transform?.Parent?.GameObject.RectTransform ?? _viewport;
+        if (parent != null) _content.ComputeRect(parent.ComputedRect);
         try { OnValueChanged?.Invoke(); }
         catch (Exception ex) { Debug.LogError($"[ScrollRect] OnValueChanged on '{Name}' threw: {ex.Message}\n{ex.StackTrace}"); }
     }
