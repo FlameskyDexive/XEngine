@@ -241,7 +241,7 @@ internal static class ShaderArtifactCodec
         envelope.Write(digest);
     }
 
-    internal static ShaderArtifact Read(Stream source, ShaderArtifactKey expectedKey)
+    internal static ShaderArtifact Read(Stream source, ShaderArtifactKey expectedKey, bool verifyChecksum = true)
     {
         using var reader = new BinaryReader(source, Encoding.UTF8, leaveOpen: true);
         if (reader.ReadUInt32() != Magic)
@@ -261,9 +261,12 @@ internal static class ShaderArtifactCodec
         if (source.Position != source.Length)
             throw new InvalidDataException("Shader artifact contains trailing data.");
 
-        byte[] actualDigest = PortableSha256.HashData(payload);
-        if (!PortableSha256.FixedTimeEquals(storedDigest, actualDigest))
-            throw new InvalidDataException("Shader artifact checksum does not match.");
+        if (verifyChecksum)
+        {
+            byte[] actualDigest = PortableSha256.HashData(payload);
+            if (!PortableSha256.FixedTimeEquals(storedDigest, actualDigest))
+                throw new InvalidDataException("Shader artifact checksum does not match.");
+        }
 
         using var payloadStream = new MemoryStream(payload, writable: false);
         using var payloadReader = new BinaryReader(payloadStream, Encoding.UTF8, leaveOpen: false);

@@ -76,6 +76,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
     private string? _pipelineCachePath;
     private int _pipelineCacheLoadedBytes;
     private int _pipelineCachePersistedBytes;
+    private int _pipelineCacheLastPersistedCreateCount;
     private ExtDebugUtils? _debugUtils;
     private DebugUtilsMessengerEXT _debugMessenger;
 
@@ -83,6 +84,8 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
     private SwapchainKHR _swapchain;
     private Format _swapchainFormat;
     private Extent2D _swapchainExtent;
+    private SurfaceTransformFlagsKHR _swapchainCurrentTransform = SurfaceTransformFlagsKHR.IdentityBitKhr;
+    private SurfaceTransformFlagsKHR _swapchainPreTransform = SurfaceTransformFlagsKHR.IdentityBitKhr;
     private Image[] _swapchainImages = Array.Empty<Image>();
     private bool[] _swapchainImageInitialized = Array.Empty<bool>();
     private Fence[] _imagesInFlight = Array.Empty<Fence>();
@@ -1094,8 +1097,52 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
     internal static bool ShouldRecreateForSuboptimal(int suboptimalStreak) =>
         suboptimalStreak <= MaxSuboptimalStreak;
 
+    /// <summary>
+    /// True when the swapchain intentionally chose <see cref="SurfaceTransformFlagsKHR.IdentityBitKhr"/>
+    /// on a rotated panel (e.g. Android landscape on a portrait display), which causes drivers to
+    /// report <c>VK_SUBOPTIMAL_KHR</c> on every present even when the surface extent has not changed.
+    /// </summary>
+    internal static bool IsRotationOnlySuboptimal(
+        SurfaceTransformFlagsKHR currentTransform,
+        SurfaceTransformFlagsKHR preTransform) =>
+        preTransform == SurfaceTransformFlagsKHR.IdentityBitKhr && currentTransform != preTransform;
+
+    /// <summary>
+    /// Selects the swapchain image count. Mobile targets stay at <c>max(MinImageCount, 3)</c> to avoid
+    /// over-allocating 5 full-screen swapchain images on devices where <c>MinImageCount == 4</c>,
+    /// while desktop keeps <c>max(MinImageCount + 1, 3)</c> for flash-free DWM presentation.
+    /// </summary>
+    internal static uint SelectSwapchainImageCount(in SurfaceCapabilitiesKHR caps, bool isMobile)
+    {
+        uint desired = isMobile
+            ? Math.Max(caps.MinImageCount, 3u)
+            : Math.Max(caps.MinImageCount + 1, 3u);
+        if (caps.MaxImageCount > 0 && desired > caps.MaxImageCount)
+            desired = caps.MaxImageCount;
+        return Math.Max(1u, desired);
+    }
+
     private void NoteSuboptimalResult()
     {
+        if (IsRotationOnlySuboptimal(_swapchainCurrentTransform, _swapchainPreTransform)
+            && _khrSurface != null && _surface.Handle != 0)
+        {
+            _khrSurface.GetPhysicalDeviceSurfaceCapabilities(_physicalDevice, _surface, out SurfaceCapabilitiesKHR liveCaps);
+            if (liveCaps.CurrentTransform == _swapchainCurrentTransform
+                && liveCaps.CurrentExtent.Width == _swapchainExtent.Width
+                && liveCaps.CurrentExtent.Height == _swapchainExtent.Height)
+            {
+                if (_suboptimalStreak == 0)
+                {
+                    Debug.Log(
+                        $"Vulkan surface reports rotation-only SUBOPTIMAL (current={_swapchainCurrentTransform}, preTransform={_swapchainPreTransform}); keeping swapchain without recreation.");
+                }
+                _frameSawSuboptimal = true;
+                _suboptimalStreak = MaxSuboptimalStreak + 1;
+                return;
+            }
+        }
+
         _frameSawSuboptimal = true;
         _suboptimalStreak++;
         if (ShouldRecreateForSuboptimal(_suboptimalStreak))
@@ -3287,7 +3334,13 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
         _vk.GetPhysicalDeviceFeatures(_physicalDevice, out PhysicalDeviceFeatures supportedFeatures);
         _vk.GetPhysicalDeviceProperties(_physicalDevice, out PhysicalDeviceProperties properties);
 
-        bool canProbeRayTracing = properties.ApiVersion >= Vk.Version12
+        bool isMobilePlatform = OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()
+            || Application.RuntimePlatform == ApplicationRuntimePlatform.HarmonyOS;
+        bool allowRayTracingProbe = !isMobilePlatform
+            || string.Equals(Environment.GetEnvironmentVariable("XENGINE_ENABLE_MOBILE_RT"), "1", StringComparison.Ordinal);
+
+        bool canProbeRayTracing = allowRayTracingProbe
+            && properties.ApiVersion >= Vk.Version12
             && availableExts.Contains("VK_KHR_deferred_host_operations")
             && availableExts.Contains("VK_KHR_acceleration_structure")
             && availableExts.Contains("VK_KHR_ray_query");
@@ -3956,13 +4009,12 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
 
         _swapchainExtent = new Extent2D(width, height);
         SurfaceTransformFlagsKHR preTransform = SelectSwapchainPreTransform(caps);
+        _swapchainCurrentTransform = caps.CurrentTransform;
+        _swapchainPreTransform = preTransform;
 
-        // Request triple buffering (>= 3 images when the surface allows it) so Windows DWM can
-        // keep compositing the front image while the engine alternates cleanly between the other
-        // two buffers, making ImmediateKhr safe and flash-free on GPUs without MailboxKhr (Intel Arc).
-        uint imageCount = Math.Max(caps.MinImageCount + 1, 3u);
-        if (caps.MaxImageCount > 0 && imageCount > caps.MaxImageCount)
-            imageCount = caps.MaxImageCount;
+        bool isMobile = OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()
+            || Application.RuntimePlatform == ApplicationRuntimePlatform.HarmonyOS;
+        uint imageCount = SelectSwapchainImageCount(caps, isMobile);
 
         uint presentModeCount = 0;
         _khrSurface.GetPhysicalDeviceSurfacePresentModes(_physicalDevice, _surface, ref presentModeCount, null);
@@ -4658,33 +4710,78 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
         Debug.Log($"[Vulkan] pipeline-cache initialized bytes={_pipelineCacheLoadedBytes} persistent={_pipelineCachePath}");
     }
 
-    private void PersistPipelineCache()
+    /// <summary>
+    /// Persists the Vulkan pipeline cache to disk if new pipelines were compiled since the last save.
+    /// Mobile hosts call this after initial scene warmup and on <c>onPause</c> so background SIGKILL
+    /// never discards compiled PSOs and forces a cold PSO storm on the next launch.
+    /// </summary>
+    public bool PersistPipelineCacheIfDirty(bool backgroundWrite = true)
+    {
+        lock (_gate)
+        {
+            return PersistPipelineCacheLocked(backgroundWrite, force: false);
+        }
+    }
+
+    private void PersistPipelineCache() => PersistPipelineCacheLocked(backgroundWrite: false, force: true);
+
+    private bool PersistPipelineCacheLocked(bool backgroundWrite, bool force)
     {
         if (_deviceLoss.IsLost || _pipelineCache.Handle == 0 || string.IsNullOrWhiteSpace(_pipelineCachePath))
-            return;
+            return false;
+        if (!force && _pipelineCreateCount <= _pipelineCacheLastPersistedCreateCount)
+            return false;
         try
         {
             nuint size = 0;
             Check(_vk.GetPipelineCacheData(_device, _pipelineCache, ref size, null),
                 "vkGetPipelineCacheData(size)");
             if (size == 0 || size > int.MaxValue)
-                return;
+                return false;
 
             byte[] data = new byte[(int)size];
             fixed (byte* dataPointer = data)
                 Check(_vk.GetPipelineCacheData(_device, _pipelineCache, ref size, dataPointer),
                     "vkGetPipelineCacheData");
-            string directory = Path.GetDirectoryName(_pipelineCachePath)!;
-            Directory.CreateDirectory(directory);
-            string temporaryPath = _pipelineCachePath + ".tmp";
-            File.WriteAllBytes(temporaryPath, data);
-            File.Move(temporaryPath, _pipelineCachePath, overwrite: true);
+
+            _pipelineCacheLastPersistedCreateCount = _pipelineCreateCount;
             _pipelineCachePersistedBytes = data.Length;
-            Debug.Log($"[Vulkan] pipeline-cache persisted bytes={_pipelineCachePersistedBytes}");
+            string cachePath = _pipelineCachePath;
+
+            if (backgroundWrite)
+            {
+                System.Threading.ThreadPool.UnsafeQueueUserWorkItem(
+                    static state => WritePipelineCacheBlob(state.Path, state.Data),
+                    (Path: cachePath, Data: data),
+                    preferLocal: false);
+            }
+            else
+            {
+                WritePipelineCacheBlob(cachePath, data);
+            }
+            return true;
         }
         catch (Exception exception)
         {
             Debug.LogWarning($"[Vulkan] pipeline cache persist failed: {exception.Message}");
+            return false;
+        }
+    }
+
+    private static void WritePipelineCacheBlob(string cachePath, byte[] data)
+    {
+        try
+        {
+            string directory = Path.GetDirectoryName(cachePath)!;
+            Directory.CreateDirectory(directory);
+            string temporaryPath = cachePath + ".tmp";
+            File.WriteAllBytes(temporaryPath, data);
+            File.Move(temporaryPath, cachePath, overwrite: true);
+            Debug.Log($"[Vulkan] pipeline-cache persisted bytes={data.Length}");
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning($"[Vulkan] pipeline cache write failed: {exception.Message}");
         }
     }
 

@@ -193,6 +193,10 @@ public class AndroidBuildPipeline : BuildPipeline
                 progress);
 
             GeneralSettings? general = EditorRegistries.GetSettings<GeneralSettings>();
+            PlayerSettings? playerSettings = EditorRegistries.GetSettings<PlayerSettings>();
+            AndroidScreenOrientation effectiveOrientation = ResolveEffectiveOrientation(
+                profile.ScreenOrientation,
+                playerSettings);
             string productName = string.IsNullOrWhiteSpace(general?.ProductName) ? "XEngine" : general.ProductName;
             string versionName = general?.Version ?? "1.0";
             string parent = Path.GetDirectoryName(resolvedOutputPath)!;
@@ -211,7 +215,7 @@ public class AndroidBuildPipeline : BuildPipeline
                 VersionName = versionName,
                 MinSdkVersion = profile.MinSdkVersion,
                 TargetSdkVersion = profile.TargetSdkVersion,
-                ScreenOrientation = profile.ScreenOrientation,
+                ScreenOrientation = effectiveOrientation,
                 ResizableActivity = profile.ResizableActivity,
                 ImmersiveMode = profile.ImmersiveMode,
                 AdditionalPermissions = profile.AdditionalPermissions,
@@ -509,6 +513,34 @@ public class AndroidBuildPipeline : BuildPipeline
         Errors = error,
         Duration = duration,
     };
+
+    internal static AndroidScreenOrientation ResolveEffectiveOrientation(
+        AndroidScreenOrientation profileOrientation,
+        PlayerSettings? playerSettings)
+    {
+        if (profileOrientation != AndroidScreenOrientation.Unspecified || playerSettings == null)
+            return profileOrientation;
+
+        return playerSettings.DefaultOrientation switch
+        {
+            Runtime.ScreenOrientation.Portrait => AndroidScreenOrientation.Portrait,
+            Runtime.ScreenOrientation.PortraitUpsideDown => AndroidScreenOrientation.SensorPortrait,
+            Runtime.ScreenOrientation.LandscapeLeft => AndroidScreenOrientation.Landscape,
+            Runtime.ScreenOrientation.LandscapeRight => AndroidScreenOrientation.SensorLandscape,
+            Runtime.ScreenOrientation.AutoRotation => ResolveAutoRotation(playerSettings),
+            _ => AndroidScreenOrientation.Unspecified,
+        };
+    }
+
+    private static AndroidScreenOrientation ResolveAutoRotation(PlayerSettings settings)
+    {
+        bool anyPortrait = settings.AutoRotateToPortrait || settings.AutoRotateToPortraitUpsideDown;
+        bool anyLandscape = settings.AutoRotateToLandscapeLeft || settings.AutoRotateToLandscapeRight;
+        if (anyPortrait && anyLandscape) return AndroidScreenOrientation.FullSensor;
+        if (anyLandscape) return AndroidScreenOrientation.SensorLandscape;
+        if (anyPortrait) return AndroidScreenOrientation.SensorPortrait;
+        return AndroidScreenOrientation.Unspecified;
+    }
 
     private AndroidAssetPayload PrepareAssetPayload(
         BuildInvocationContext context,

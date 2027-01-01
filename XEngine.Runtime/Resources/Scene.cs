@@ -1461,6 +1461,9 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         Flush();
     }
 
+    /// <summary>True when this scene contains at least one active component overriding <see cref="MonoBehaviour.OnGui"/>.</summary>
+    internal bool HasOnGuiComponents => !IsDisposed && _componentRegistry.HasOnGuiComponents;
+
     /// <summary>
     /// Executes GUI update on all active GameObjects and their components.
     /// Calls OnGUI.

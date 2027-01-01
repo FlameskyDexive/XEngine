@@ -634,6 +634,8 @@ internal static class AndroidNativeAotManagedPlayerSource
                             if ({{(includesShaderPackage ? "true" : "false")}})
                                 ConfigureShaderArtifacts();
 
+                            XEngine.Runtime.Resources.FontAsset.PrepareSystemCjkFallback();
+
                             if ({{(includesAssetPayload ? "true" : "false")}})
                                 ConfigureAssetHost(filesDir, cacheDir, noBackupDir);
 
@@ -708,6 +710,7 @@ internal static class AndroidNativeAotManagedPlayerSource
                                 IAssetStreamProvider fdProvider = ShaderPackArchive.OpenProvider(
                                     sliceStream,
                                     "Android res/raw/android_vulkan.xshaderpack");
+                                ShaderArtifactRuntimeLibrary.SkipPayloadChecksumVerification = true;
                                 ShaderArtifactRuntimeLibrary.Configure(fdProvider);
                                 return;
                             }

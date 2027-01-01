@@ -17,6 +17,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.os.Trace;
 import android.text.InputType;
 import android.util.Log;
 import android.view.Choreographer;
@@ -72,32 +74,44 @@ public final class MainActivity extends Activity implements
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
-        logDeploymentBuildId(getIntent());
+        Trace.beginSection("XEngine.onCreate");
+        long onCreateStartMs = SystemClock.uptimeMillis();
+        try {
+            super.onCreate(savedInstanceState);
+            logDeploymentBuildId(getIntent());
 
-        mainHandler = new Handler(Looper.getMainLooper());
-        File filesDir = getFilesDir();
-        File cacheDir = getCacheDir();
-        File noBackupDir = getNoBackupFilesDir();
-        String filesPath = filesDir != null ? filesDir.getAbsolutePath() : "";
-        String cachePath = cacheDir != null ? cacheDir.getAbsolutePath() : "";
-        String noBackupPath = noBackupDir != null ? noBackupDir.getAbsolutePath() : filesPath;
+            mainHandler = new Handler(Looper.getMainLooper());
+            File filesDir = getFilesDir();
+            File cacheDir = getCacheDir();
+            File noBackupDir = getNoBackupFilesDir();
+            String filesPath = filesDir != null ? filesDir.getAbsolutePath() : "";
+            String cachePath = cacheDir != null ? cacheDir.getAbsolutePath() : "";
+            String noBackupPath = noBackupDir != null ? noBackupDir.getAbsolutePath() : filesPath;
 
-        XEngineNativeBridge.setHostUiCallbacks(this);
-        playerCreated = XEngineNativeBridge.nativeCreate(
-            this, getAssets(), filesPath, cachePath, noBackupPath);
-        if (!playerCreated) {
-            Log.e(LOG_TAG, "NativeAOT Android player creation failed.");
+            XEngineNativeBridge.setHostUiCallbacks(this);
+            Trace.beginSection("XEngine.nativeCreate");
+            long createStartMs = SystemClock.uptimeMillis();
+            playerCreated = XEngineNativeBridge.nativeCreate(
+                this, getAssets(), filesPath, cachePath, noBackupPath);
+            long createElapsedMs = SystemClock.uptimeMillis() - createStartMs;
+            Trace.endSection();
+            if (!playerCreated) {
+                Log.e(LOG_TAG, "NativeAOT Android player creation failed.");
+            }
+
+            configureEdgeToEdge();
+            surfaceView = new XEngineSurfaceView(this);
+            surfaceView.getHolder().addCallback(this);
+            setContentView(surfaceView);
+            registerBackCallback();
+
+            configureAudioHost();
+            configureGamepadHost();
+            long onCreateElapsedMs = SystemClock.uptimeMillis() - onCreateStartMs;
+            Log.i(LOG_TAG, "[AndroidStartup] onCreateMs=" + onCreateElapsedMs + " nativeCreateMs=" + createElapsedMs);
+        } finally {
+            Trace.endSection();
         }
-
-        configureAudioHost();
-        configureGamepadHost();
-        configureEdgeToEdge();
-
-        surfaceView = new XEngineSurfaceView(this);
-        surfaceView.getHolder().addCallback(this);
-        setContentView(surfaceView);
-        registerBackCallback();
     }
 
     @Override
@@ -161,16 +175,23 @@ public final class MainActivity extends Activity implements
         if (!playerCreated || holder == null || holder.getSurface() == null) {
             return;
         }
-        activeSurface = holder.getSurface();
-        int width = surfaceView != null ? Math.max(1, surfaceView.getWidth()) : 1;
-        int height = surfaceView != null ? Math.max(1, surfaceView.getHeight()) : 1;
-        XEngineNativeBridge.nativeUpdateInputViewSize(width, height);
-        XEngineNativeBridge.nativeAttachSurface(activeSurface, width, height);
-        if (lastRequestedFrameRate > 0) {
-            applyTargetFrameRateToSurface(activeSurface, lastRequestedFrameRate);
-        }
-        if (resumed) {
-            scheduleFrame();
+        Trace.beginSection("XEngine.surfaceCreated");
+        long attachStartMs = SystemClock.uptimeMillis();
+        try {
+            activeSurface = holder.getSurface();
+            int width = surfaceView != null ? Math.max(1, surfaceView.getWidth()) : 1;
+            int height = surfaceView != null ? Math.max(1, surfaceView.getHeight()) : 1;
+            XEngineNativeBridge.nativeUpdateInputViewSize(width, height);
+            XEngineNativeBridge.nativeAttachSurface(activeSurface, width, height);
+            Log.i(LOG_TAG, "[AndroidStartup] attachSurfaceMs=" + (SystemClock.uptimeMillis() - attachStartMs));
+            if (lastRequestedFrameRate > 0) {
+                applyTargetFrameRateToSurface(activeSurface, lastRequestedFrameRate);
+            }
+            if (resumed) {
+                scheduleFrame();
+            }
+        } finally {
+            Trace.endSection();
         }
     }
 

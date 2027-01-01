@@ -3,6 +3,7 @@
 
 #if XENGINE_ANDROID
 using System;
+using System.Diagnostics;
 using System.Threading;
 
 using XEngine.Runtime.Backends.Vulkan;
@@ -44,6 +45,10 @@ public sealed class AndroidPlatformHost : IDisposable
     private bool _resumed;
     private bool _disposed;
     private bool _ownsAudioContext;
+    private readonly long _startupOriginTicks = Stopwatch.GetTimestamp();
+    private double _surfaceAttachMs;
+    private bool _firstFrameLogged;
+    private bool _warmupCachePersisted;
     private int _inputViewWidth;
     private int _inputViewHeight;
     private int _framebufferWidth;
@@ -84,6 +89,7 @@ public sealed class AndroidPlatformHost : IDisposable
             throw new InvalidOperationException("An Android surface is already attached.");
 
         UpdateFramebufferSize(width, height);
+        long attachStart = Stopwatch.GetTimestamp();
         var surface = new AndroidWindowSurface(nativeWindow, width, height, _createVulkanSurface);
         Window.NotifySurfaceCreated(surface, width, height);
         try
@@ -120,6 +126,7 @@ public sealed class AndroidPlatformHost : IDisposable
                     Graphics.EndFrameAndWait();
                 }
                 _loaded = true;
+                _surfaceAttachMs = Stopwatch.GetElapsedTime(attachStart).TotalMilliseconds;
             }
         }
         catch
@@ -205,6 +212,8 @@ public sealed class AndroidPlatformHost : IDisposable
         _audio.Pause();
         _input.FocusLost();
         PlayerPrefs.SaveSilently();
+        if (Graphics.BackendDevice is VulkanGraphicsDevice vulkan)
+            vulkan.PersistPipelineCacheIfDirty(backgroundWrite: false);
         Window.NotifyFocus(false);
     }
 
@@ -217,10 +226,14 @@ public sealed class AndroidPlatformHost : IDisposable
             (uint)Math.Max(8000, sampleRate),
             2,
             (uint)Math.Max(64, framesPerBuffer));
-        if (initialized)
+        // Only stop playback if the Activity is not yet resumed; when audio initializes asynchronously
+        // after onResume has already arrived, keep the stream running instead of stopping and restarting.
+        if (initialized && !_resumed)
             _ = AudioContext.SetPlaybackActive(false);
         _ownsAudioContext = !wasInitialized && initialized;
         _audio.SetNativeBackendReady(initialized);
+        if (initialized && _resumed)
+            _audio.Resume();
         return initialized;
     }
 
@@ -367,7 +380,27 @@ public sealed class AndroidPlatformHost : IDisposable
                 _input.EndFrame();
             }
         }
-        Interlocked.Increment(ref _renderedFrames);
+        long frameNumber = Interlocked.Increment(ref _renderedFrames);
+        if (!_firstFrameLogged && Resources.Scene.Current != null)
+            LogStartupComplete(frameNumber);
+        if (!_warmupCachePersisted && frameNumber >= 2 && Resources.Scene.Current != null)
+            PersistWarmupPipelineCache();
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private void LogStartupComplete(long frameNumber)
+    {
+        _firstFrameLogged = true;
+        double totalMs = Stopwatch.GetElapsedTime(_startupOriginTicks).TotalMilliseconds;
+        Debug.Log($"[AndroidStartup] frame={frameNumber} surfaceAttachMs={_surfaceAttachMs:F1} totalMs={totalMs:F1}");
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private void PersistWarmupPipelineCache()
+    {
+        _warmupCachePersisted = true;
+        if (Graphics.BackendDevice is VulkanGraphicsDevice vulkan)
+            vulkan.PersistPipelineCacheIfDirty(backgroundWrite: true);
     }
 
     public void Dispose()

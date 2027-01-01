@@ -74,8 +74,8 @@ public abstract class Game
     private TimeData time = new();
     private float fixedTimeAccumulator = 0.0f;
 
-    private PaperRenderer _paperRenderer;
-    private Paper _paper;
+    private PaperRenderer? _paperRenderer;
+    private Paper? _paper;
     private int frameCounter;
     private bool _gpuFaulted;
     private ProfilerTelemetryPublisher? _profilerTelemetryPublisher;
@@ -91,7 +91,32 @@ public abstract class Game
     private readonly List<string> _captureFrameHashes = [];
     private readonly List<double> _captureFrameTimes = [];
 
-    public Paper PaperInstance => _paper;
+    public Paper PaperInstance => EnsurePaperInitialized();
+
+    /// <summary>
+    /// When true, defers allocating PaperUI and its 2048x2048 (16 MiB) font atlas until the first
+    /// component overrides <c>MonoBehaviour.OnGui</c> or <see cref="PaperInstance"/> is accessed.
+    /// Eliminates ~150+ ms startup latency and 16 MiB VRAM on mobile standalone players using XGUI.
+    /// </summary>
+    protected virtual bool DeferPaperInitialization =>
+        !Application.IsEditor && (OperatingSystem.IsAndroid() || Application.RuntimePlatform == ApplicationRuntimePlatform.Android);
+
+    private Paper EnsurePaperInitialized()
+    {
+        if (_paper != null)
+            return _paper;
+
+        var fbSize = Window.InternalWindow.FramebufferSize;
+        var winSize = Window.InternalWindow.Size;
+
+        _paperRenderer = new PaperRenderer();
+        _paperRenderer.Initialize(fbSize.X, fbSize.Y);
+        _paper = new Paper(_paperRenderer, winSize.X, winSize.Y, new XEngine.Quill.FontAtlasSettings());
+        _paper.SetClipboardHandler(new RuntimeClipboardHandler());
+        _paper.OnCursorChange += c => Input.SetCursorShape(c);
+        _paper.DevTools.Enabled = Application.IsEditor;
+        return _paper;
+    }
     public PaperRenderer? PaperRenderer => _paperRenderer;
 
     /// <summary>
@@ -235,19 +260,8 @@ public abstract class Game
             if (initializeAudio)
                 AudioContext.Initialize(44100, 2, 2048);
 
-            // Renderer projection uses framebuffer (physical) pixels;
-            // Paper resolution uses window (logical) size.
-            var fbSize = Window.InternalWindow.FramebufferSize;
-            var winSize = Window.InternalWindow.Size;
-
-            _paperRenderer = new PaperRenderer();
-            _paperRenderer.Initialize(fbSize.X, fbSize.Y);
-            _paper = new Paper(_paperRenderer, winSize.X, winSize.Y, new XEngine.Quill.FontAtlasSettings());
-            _paper.SetClipboardHandler(new RuntimeClipboardHandler());
-            // Apply the hovered element's requested cursor to the OS window.
-            _paper.OnCursorChange += c => Input.SetCursorShape(c);
-
-            _paper.DevTools.Enabled = Application.IsEditor;
+            if (!DeferPaperInitialization)
+                EnsurePaperInitialized();
 
             BuiltInAssets.Initialize();
 
@@ -408,20 +422,27 @@ public abstract class Game
                 XEngine.Runtime.Rendering.FrameDebugger.EndGroup();
             }
 
-            // Sync Paper's logical resolution + DPI to the window each frame.
-            using var guiTiming = s_guiMarker.Auto();
-            PreparePaperFrame();
-            // Same source as the layout above, and fixed for the whole frame. Resize events are not enough: Windows can
-            // report the outer window size while the window is being created and correct it without another event.
-            var framebufferSize = Window.InternalWindow.FramebufferSize;
-            _paperRenderer.UpdateProjection(framebufferSize.X, framebufferSize.Y);
-            _paperRenderer.SetRenderTarget(null);
-            _paper.BeginFrame(delta, -1f); // negative = keep DisplayFramebufferScale set by PreparePaperFrame
+            // Sync Paper's logical resolution + DPI to the window each frame (skipped when deferred
+            // on standalone mobile players with zero OnGui components, avoiding the 16 MiB font atlas).
+            if (_paper == null && (!DeferPaperInitialization || SceneManager.AnySceneHasOnGui()))
+                EnsurePaperInitialized();
 
-            BeginGui(_paper);
-            OnGui(currentScene, _paper);
-            EndGui(_paper);
-            _paper.EndFrame();
+            if (_paper != null && _paperRenderer != null)
+            {
+                using var guiTiming = s_guiMarker.Auto();
+                PreparePaperFrame();
+                // Same source as the layout above, and fixed for the whole frame. Resize events are not enough: Windows can
+                // report the outer window size while the window is being created and correct it without another event.
+                var framebufferSize = Window.InternalWindow.FramebufferSize;
+                _paperRenderer.UpdateProjection(framebufferSize.X, framebufferSize.Y);
+                _paperRenderer.SetRenderTarget(null);
+                _paper.BeginFrame(delta, -1f); // negative = keep DisplayFramebufferScale set by PreparePaperFrame
+
+                BeginGui(_paper);
+                OnGui(currentScene, _paper);
+                EndGui(_paper);
+                _paper.EndFrame();
+            }
 
             RenderTexture.UpdatePool();
             // Dispose any GPU resources that were replaced mid-frame (e.g.
@@ -1024,6 +1045,7 @@ public abstract class Game
     /// </summary>
     protected virtual void PreparePaperFrame()
     {
+        if (_paper == null) return;
         var fbSize = Window.InternalWindow.FramebufferSize;
         float cs = Math.Max(0.01f, Window.ContentScale);
         // resolution × cs = fbSize, so vertices always span exactly [0, fbSize].
@@ -1054,6 +1076,7 @@ public abstract class Game
 
     private void UpdatePaperInput()
     {
+        if (_paper == null) return;
         // Mouse position in Paper-logical space.
         bool routePointer = ShouldRoutePointerInput();
         Float2 mousePos = routePointer ? GetPaperMousePosition() : new Float2(-1f, -1f);

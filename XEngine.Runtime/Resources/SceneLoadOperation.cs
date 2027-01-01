@@ -151,8 +151,11 @@ public sealed class SceneLoadOperation : AsyncOperation
         {
             if (_backend != AssetDatabase.Current) { Cancel(); return; }
             long start = Stopwatch.GetTimestamp();
+            bool coldInitialScene = IsInitialPlayerScene && SceneManager.GetActiveScene() == null;
             double budget = ConstructionBudget(simulationStart == 0 ? 0 :
                 Stopwatch.GetElapsedTime(simulationStart, start).TotalMilliseconds, Application.TargetFrameRate);
+            if (coldInitialScene)
+                budget = Math.Max(budget, 50.0);
             if (_scene == null)
             {
                 _read ??= (_backend ?? throw new InvalidOperationException("No asset backend.")).ReadSceneAsync(_guid);
@@ -176,7 +179,9 @@ public sealed class SceneLoadOperation : AsyncOperation
                 Progress = 0.1f;
             }
 
-            int remaining = Math.Max(1, AssetLoadingConfig.SceneLoadStepsPerFrame);
+            int remaining = coldInitialScene
+                ? Math.Max(256, AssetLoadingConfig.SceneLoadStepsPerFrame)
+                : Math.Max(1, AssetLoadingConfig.SceneLoadStepsPerFrame);
             while (_steps != null && !IsCanceled)
             {
                 if (!_steps.MoveNext())

@@ -124,6 +124,8 @@ internal sealed class SceneComponentRegistry
         private MonoBehaviour[] _sorted = Array.Empty<MonoBehaviour>();
         private bool _dirty;
 
+        public bool IsEmpty => _list.Count == 0;
+
         public void Add(MonoBehaviour c) { _list.Add(c); _dirty = true; }
 
         public void Remove(MonoBehaviour c)
@@ -454,6 +456,8 @@ internal sealed class SceneComponentRegistry
             finally { Debug.EndGizmoObject(); }
         }
     }
+
+    public bool HasOnGuiComponents => !_onGui.IsEmpty;
 
     public void RunOnGui(Paper paper)
     {

@@ -10,6 +10,7 @@
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
+#include <android/trace.h>
 #include <jni.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
@@ -488,10 +489,16 @@ void DetachSurfaceOnWorker()
     g_host.surface_attached = false;
 }
 
+struct ScopedATrace {
+    explicit ScopedATrace(const char* name) { ATrace_beginSection(name); }
+    ~ScopedATrace() { ATrace_endSection(); }
+};
+
 int32_t ExecuteCommandOnWorker(const HostCommand& cmd)
 {
     switch (cmd.type) {
         case CommandType::Create: {
+            ScopedATrace trace("XEngine.Worker.Create");
             if (g_host.player != nullptr) {
                 DetachSurfaceOnWorker();
                 xengine_android_player_destroy(g_host.player);
@@ -533,6 +540,7 @@ int32_t ExecuteCommandOnWorker(const HostCommand& cmd)
             return 0;
         }
         case CommandType::AttachSurface: {
+            ScopedATrace trace("XEngine.Worker.AttachSurface");
             if (g_host.player == nullptr || cmd.window == nullptr) {
                 if (cmd.window != nullptr)
                     ANativeWindow_release(cmd.window);
@@ -1134,7 +1142,10 @@ JNIEXPORT jboolean JNICALL Java_com_xengine_android_XEngineNativeBridge_nativeIn
     cmd.type = CommandType::InitializeAudio;
     cmd.i0 = static_cast<int32_t>(sample_rate);
     cmd.i1 = static_cast<int32_t>(frames_per_buffer);
-    return EnqueueSync(std::move(cmd), /*is_lifecycle=*/true) != 0 ? JNI_TRUE : JNI_FALSE;
+    // Run audio initialization asynchronously on the player worker thread so onCreate does not
+    // block the UI thread waiting for AAudio HAL stream open/start.
+    EnqueueAsync(std::move(cmd), /*is_lifecycle=*/true);
+    return JNI_TRUE;
 }
 
 JNIEXPORT void JNICALL Java_com_xengine_android_XEngineNativeBridge_nativeAudioFocusChanged(

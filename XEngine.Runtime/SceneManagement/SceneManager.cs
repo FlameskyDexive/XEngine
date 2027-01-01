@@ -805,6 +805,20 @@ public static class SceneManager
         }
     }
 
+    /// <summary>Zero-allocation check for whether any loaded active scene has a PaperUI <c>OnGui</c> callback.</summary>
+    internal static bool AnySceneHasOnGui()
+    {
+        for (int i = 0; i < s_loadedScenes.Count; i++)
+        {
+            Scene s = s_loadedScenes[i];
+            if (!s.IsDisposed && s.IsActive && s.HasOnGuiComponents)
+                return true;
+        }
+        if (s_dontDestroyOnLoadScene is { IsDisposed: false, IsActive: true } ddol && ddol.HasOnGuiComponents)
+            return true;
+        return false;
+    }
+
     /// <summary>Invokes OnGui across all loaded active scenes (including DontDestroyOnLoad).</summary>
     internal static void OnGuiAll(Paper paper)
     {

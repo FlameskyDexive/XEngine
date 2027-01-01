@@ -105,6 +105,11 @@ internal static class AndroidNativeAotProjectGenerator
                 cancellationToken)
             .ConfigureAwait(false);
         await WriteTextAsync(
+                Path.Combine(playerDir, "xengine_player.map"),
+                CreateLinkerVersionScript(),
+                cancellationToken)
+            .ConfigureAwait(false);
+        await WriteTextAsync(
                 playerExportsPath,
                 AndroidNativeAotManagedPlayerSource.Create(options),
                 cancellationToken)
@@ -231,9 +236,9 @@ internal static class AndroidNativeAotProjectGenerator
                 <DebuggerSupport Condition="'$(Configuration)' != 'Debug'">false</DebuggerSupport>
                 <StackTraceSupport Condition="'$(Configuration)' != 'Debug'">false</StackTraceSupport>
                 <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
-                <OptimizationPreference>Size</OptimizationPreference>
+                <OptimizationPreference>Speed</OptimizationPreference>
                 <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
-                <IlcOptimizationPreference>Size</IlcOptimizationPreference>
+                <IlcOptimizationPreference>Speed</IlcOptimizationPreference>
                 <TrimMode>full</TrimMode>
                 <StripSymbols>false</StripSymbols>
               </PropertyGroup>
@@ -243,6 +248,9 @@ internal static class AndroidNativeAotProjectGenerator
                 <LinkerArg Include="-Wl,-z,max-page-size=16384" />
                 <LinkerArg Include="-Wl,--gc-sections" />
                 <LinkerArg Include="-Wl,--icf=safe" />
+                <LinkerArg Include="-Wl,-Bsymbolic" />
+                <LinkerArg Include="-Wl,--pack-dyn-relocs=android" />
+                <LinkerArg Include="-Wl,--version-script,$(MSBuildThisFileDirectory)xengine_player.map" />
               </ItemGroup>
             """);
 
@@ -352,6 +360,16 @@ internal static class AndroidNativeAotProjectGenerator
         AndroidScreenOrientation.FullSensor => "fullSensor",
         _ => throw new ArgumentOutOfRangeException(nameof(orientation), orientation, "Unsupported Android screen orientation."),
     };
+
+    private static string CreateLinkerVersionScript() =>
+        """
+        {
+          global:
+            xengine_android_player_*;
+          local:
+            *;
+        };
+        """;
 
     private static string CreateGlobalJson() =>
         """
