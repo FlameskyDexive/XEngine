@@ -41,6 +41,18 @@ of the start and win states, and results for each check. Explain any gaps.
 
 ---
 
+### 🎬 Live Rendering Demo (Paris Streets)
+
+<img src="docs/readme/paris-streets-preview.gif" width="100%" alt="XEngine Paris Streets live rendering preview — real-time GI, geometry clusters and high-detail materials" />
+
+<div align="center"><sub>XEngine Paris Streets live demo preview · Full 95s digest (720×406 · 285 frames) · Real-time GI, geometry clusters & high-detail materials</sub></div>
+
+> 📺 **[Watch the full 1080p60 demo video on Bilibili (BV1Ky2SzJEVA)](https://www.bilibili.com/video/BV1Ky2SzJEVA/)**
+>
+> <sub>Note: GitHub README strips external <code>&lt;iframe&gt;</code> embeds, so Bilibili links cannot play inline directly on GitHub; the HD GIF above previews the full clip — click through to watch the full 1080p60 video on Bilibili.</sub>
+
+---
+
 <img src="docs/readme/xengine-lvbu.gif" width="100%" alt="XEngine Lvbu live demo — high-resolution 3D rendering and combat" />
 
 <div align="center"><sub>XEngine live demo · High-resolution 3D rendering and character combat</sub></div>
@@ -67,14 +79,6 @@ of the start and win states, and results for each check. Explain any gaps.
 <img src="docs/readme/render-alignment.png" width="100%" alt="Ground materials before and after the rendering alignment pass" />
 
 <div align="center"><sub>Rendering alignment audit: ground materials before vs after the fix, in D3D12 Full and Scene-view preview — pixel-level audits keep the Standard Render Pipeline honest.</sub></div>
-
----
-
-### 🎬 Demo Video
-
-> 📺 **[Watch the full demo video on Bilibili (BV1Ky2SzJEVA)](https://www.bilibili.com/video/BV1Ky2SzJEVA/)**
->
-> <sub>Note: GitHub README strips external <code>&lt;iframe&gt;</code> embeds, so Bilibili links cannot play inline directly on GitHub; click through to watch on Bilibili (static HTML/DocFX pages can embed the player directly).</sub>
 
 ---
 

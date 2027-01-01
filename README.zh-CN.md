@@ -38,6 +38,18 @@
 
 ---
 
+### 🎬 实机渲染演示（Paris Streets）
+
+<img src="docs/readme/paris-streets-preview.gif" width="100%" alt="XEngine Paris Streets 实机渲染预览 —— 实时全局光照、几何簇与高细节材质" />
+
+<div align="center"><sub>XEngine Paris Streets 实机演示预览 · 95 秒全片浓缩（720×406 · 285 帧） · 实时全局光照、几何簇与高细节材质</sub></div>
+
+> 📺 **[前往 Bilibili 观看完整 1080p60 实机演示视频（BV1Ky2SzJEVA）](https://www.bilibili.com/video/BV1Ky2SzJEVA/)**
+>
+> <sub>说明：GitHub README 会过滤外部 <code>&lt;iframe&gt;</code>，Bilibili 外链无法直接在 GitHub 主页内嵌播放；以上高清 GIF 为全片预览，点击链接观看完整 1080p60 原画视频。</sub>
+
+---
+
 <img src="docs/readme/xengine-lvbu.gif" width="100%" alt="XEngine 吕布实机演示 —— 高清 3D 渲染与战斗表现" />
 
 <div align="center"><sub>XEngine 实机演示 · 高清 3D 渲染与角色战斗表现</sub></div>
@@ -64,14 +76,6 @@
 <img src="docs/readme/render-alignment.png" width="100%" alt="地面材质渲染对齐前后的对比" />
 
 <div align="center"><sub>渲染对齐审计：地面材质修复前后对比（D3D12 Full 与 Scene 视图预览）——像素级审计让 Standard Render Pipeline 始终可信。</sub></div>
-
----
-
-### 🎬 实机演示视频
-
-> 📺 **[前往 Bilibili 观看完整实机演示视频（BV1Ky2SzJEVA）](https://www.bilibili.com/video/BV1Ky2SzJEVA/)**
->
-> <sub>说明：GitHub README 出于安全策略会过滤外部 <code>&lt;iframe&gt;</code>，Bilibili 外链无法直接在 GitHub 主页内嵌播放，需点击跳转观看；文档站点等支持 HTML iframe 的页面可直接嵌入播放器。</sub>
 
 ---
 
