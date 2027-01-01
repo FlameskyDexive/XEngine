@@ -42,7 +42,7 @@
 
 <img src="docs/readme/paris-streets-preview.gif" width="100%" alt="XEngine Paris Streets 实机渲染预览 —— 实时全局光照、几何簇与高细节材质" />
 
-<div align="center"><sub>XEngine Paris Streets 实机演示预览 · 95 秒全片浓缩（720×406 · 285 帧） · 实时全局光照、几何簇与高细节材质</sub></div>
+<div align="center"><sub>XEngine Paris Streets 实机演示预览 · 1920×1080 超清关键帧（30 帧 · 192 色） · 实时全局光照、几何簇与高细节材质</sub></div>
 
 > 📺 **[前往 Bilibili 观看完整 1080p60 实机演示视频（BV1Ky2SzJEVA）](https://www.bilibili.com/video/BV1Ky2SzJEVA/)**
 >

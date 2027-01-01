@@ -45,7 +45,7 @@ of the start and win states, and results for each check. Explain any gaps.
 
 <img src="docs/readme/paris-streets-preview.gif" width="100%" alt="XEngine Paris Streets live rendering preview — real-time GI, geometry clusters and high-detail materials" />
 
-<div align="center"><sub>XEngine Paris Streets live demo preview · Full 95s digest (720×406 · 285 frames) · Real-time GI, geometry clusters & high-detail materials</sub></div>
+<div align="center"><sub>XEngine Paris Streets live demo preview · 1920×1080 ultra-HD keyframes (30 frames · 192 colors) · Real-time GI, geometry clusters & high-detail materials</sub></div>
 
 > 📺 **[Watch the full 1080p60 demo video on Bilibili (BV1Ky2SzJEVA)](https://www.bilibili.com/video/BV1Ky2SzJEVA/)**
 >
