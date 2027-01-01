@@ -329,6 +329,15 @@ public static class RenderStats
         s_current.ImageEffectsEnabled = QualitySettings.ImageEffectsEnabled;
     }
 
+    private static readonly Profiling.ProfilerCounterValue<int> s_ctrDrawCalls = new(Profiling.ProfilerCategory.Render, "Render.DrawCalls", Profiling.ProfilerMarkerDataUnit.Count);
+    private static readonly Profiling.ProfilerCounterValue<int> s_ctrBatches = new(Profiling.ProfilerCategory.Render, "Render.Batches", Profiling.ProfilerMarkerDataUnit.Count);
+    private static readonly Profiling.ProfilerCounterValue<long> s_ctrTriangles = new(Profiling.ProfilerCategory.Render, "Render.Triangles", Profiling.ProfilerMarkerDataUnit.Count);
+    private static readonly Profiling.ProfilerCounterValue<long> s_ctrVertices = new(Profiling.ProfilerCategory.Render, "Render.Vertices", Profiling.ProfilerMarkerDataUnit.Count);
+    private static readonly Profiling.ProfilerCounterValue<int> s_ctrShadowDraws = new(Profiling.ProfilerCategory.Lighting, "Render.ShadowDrawCalls", Profiling.ProfilerMarkerDataUnit.Count);
+    private static readonly Profiling.ProfilerCounterValue<int> s_ctrUiDraws = new(Profiling.ProfilerCategory.Gui, "UI.DrawCalls", Profiling.ProfilerMarkerDataUnit.Count);
+    private static readonly Profiling.ProfilerCounterValue<int> s_ctrUiGraphics = new(Profiling.ProfilerCategory.Gui, "UI.ActiveGraphics", Profiling.ProfilerMarkerDataUnit.Count);
+    private static readonly Profiling.ProfilerCounterValue<int> s_ctrSprites = new(Profiling.ProfilerCategory.Render, "Render.SpriteDraws", Profiling.ProfilerMarkerDataUnit.Count);
+
     /// <summary>Promote the in-progress counters to <see cref="Last"/>. Called by the pipeline at the end of a frame.</summary>
     [HotPath]
     public static void EndFrame()
@@ -341,6 +350,15 @@ public static class RenderStats
 
         s_frameTimeHistory[s_frameTimeIndex] = s_last.FrameTimeMs;
         s_frameTimeIndex = (s_frameTimeIndex + 1) % s_frameTimeHistory.Length;
+
+        s_ctrDrawCalls.Value = s_last.DrawCalls;
+        s_ctrBatches.Value = s_last.Batches;
+        s_ctrTriangles.Value = s_last.Triangles;
+        s_ctrVertices.Value = s_last.Vertices;
+        s_ctrShadowDraws.Value = s_last.ShadowDrawCalls;
+        s_ctrUiDraws.Value = s_last.UIDrawCalls;
+        s_ctrUiGraphics.Value = s_last.ActiveGraphics;
+        s_ctrSprites.Value = s_last.SpriteDraws;
     }
 
     // Per-section CPU stopwatch on the encoding thread. Post-fx accumulates

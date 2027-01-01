@@ -308,8 +308,15 @@ public static unsafe class Graphics
             cmd.CaptureSubmissionState();
             FrameDebugger.Ingest(cmd);
         }
-        else if (!string.IsNullOrEmpty(cmd.Name))
-            cmd.EndSample();
+        else
+        {
+            if (Profiling.ProfilerFrames.CaptureGpuPassTimings
+                && !string.IsNullOrEmpty(cmd.Name)
+                && Device is { SupportsGpuCommandTimings: true })
+                cmd.CaptureGpuTiming = true;
+            if (!string.IsNullOrEmpty(cmd.Name))
+                cmd.EndSample();
+        }
         // No graphics device: drop GPU work and recycle the buffer instead of queueing it for a
         // render thread that will never drain it (which would leak the buffer).
         if (IsHeadless || IsDeviceLost)

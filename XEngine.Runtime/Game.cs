@@ -237,6 +237,7 @@ public abstract class Game
         // identify it. Done here (and in RunHeadless) because both entry points run on the main
         // thread before the window/headless loop starts.
         XTaskLoopHelper.Initialize(Environment.CurrentManagedThreadId);
+        Profiling.ProfilerFrames.RegisterThread("Main Thread", isMainThread: true);
 
         // A bare standalone game is always "playing" so gameplay (component lifecycle, FixedUpdate,
         // physics stepping) runs. The editor overrides this back to false in its own Initialize and
@@ -281,7 +282,8 @@ public abstract class Game
                 long frameStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
                 UpdatePaperInput();
 
-                AudioContext.Update();
+                using (s_audioMarker.Auto())
+                    AudioContext.Update();
 
                 if (_captureOptions?.FixedDeltaSeconds > 0f)
                     time.Update(_captureOptions.FixedDeltaSeconds);
@@ -792,19 +794,26 @@ public abstract class Game
     /// Advances one simulation step: the fixed-update loop (when gameplay should run) followed by
     /// <see cref="OnUpdate"/>. Shared by the windowed and headless loops.
     /// </summary>
-    private static readonly Profiling.ProfilerMarker s_fixedUpdateMarker = new("FixedUpdate");
-    private static readonly Profiling.ProfilerMarker s_updateMarker = new("Update");
-    private static readonly Profiling.ProfilerMarker s_frameTasksMarker = new("Tasks & Assets");
-    private static readonly Profiling.ProfilerMarker s_bundles = new("Bundle scheduling");
-    private static readonly Profiling.ProfilerMarker s_streaming = new("Asset streaming");
-    private static readonly Profiling.ProfilerMarker s_upload = new("Texture upload");
-    private static readonly Profiling.ProfilerMarker s_scenes = new("Scene loading");
-    private static readonly Profiling.ProfilerMarker s_instances = new("Object instantiation");
-    private static readonly Profiling.ProfilerMarker s_warmup = new("Shader warmup");
-    private static readonly Profiling.ProfilerMarker s_cache = new("Asset cache eviction");
-    private static readonly Profiling.ProfilerMarker s_renderMarker = new("Render frame");
-    private static readonly Profiling.ProfilerMarker s_renderSceneMarker = new("Scene rendering");
-    private static readonly Profiling.ProfilerMarker s_guiMarker = new("GUI and frame cleanup");
+    private static readonly Profiling.ProfilerMarker s_fixedUpdateMarker = new(Profiling.ProfilerCategory.Scripts, "FixedUpdate");
+    private static readonly Profiling.ProfilerMarker s_physicsStepMarker = new(Profiling.ProfilerCategory.Physics, "Physics.Step");
+    private static readonly Profiling.ProfilerMarker s_audioMarker = new(Profiling.ProfilerCategory.Audio, "Audio.Update");
+    private static readonly Profiling.ProfilerMarker s_updateMarker = new(Profiling.ProfilerCategory.Scripts, "Update");
+    private static readonly Profiling.ProfilerMarker s_xtaskFixedMarker = new(Profiling.ProfilerCategory.Scripts, "XTask.FixedUpdate");
+    private static readonly Profiling.ProfilerMarker s_xtaskUpdateMarker = new(Profiling.ProfilerCategory.Scripts, "XTask.Update");
+    private static readonly Profiling.ProfilerMarker s_xtaskLateMarker = new(Profiling.ProfilerCategory.Scripts, "XTask.LateUpdate");
+    private static readonly Profiling.ProfilerMarker s_xtaskEofMarker = new(Profiling.ProfilerCategory.Scripts, "XTask.EndOfFrame");
+    private static readonly Profiling.ProfilerMarker s_frameTasksMarker = new(Profiling.ProfilerCategory.Loading, "Tasks & Assets");
+    private static readonly Profiling.ProfilerMarker s_bundles = new(Profiling.ProfilerCategory.Loading, "Bundle scheduling");
+    private static readonly Profiling.ProfilerMarker s_streaming = new(Profiling.ProfilerCategory.Loading, "Asset streaming");
+    private static readonly Profiling.ProfilerMarker s_upload = new(Profiling.ProfilerCategory.Render, "Texture upload");
+    private static readonly Profiling.ProfilerMarker s_scenes = new(Profiling.ProfilerCategory.Loading, "Scene loading");
+    private static readonly Profiling.ProfilerMarker s_instances = new(Profiling.ProfilerCategory.Loading, "Object instantiation");
+    private static readonly Profiling.ProfilerMarker s_warmup = new(Profiling.ProfilerCategory.Render, "Shader warmup");
+    private static readonly Profiling.ProfilerMarker s_cache = new(Profiling.ProfilerCategory.Memory, "Asset cache eviction");
+    private static readonly Profiling.ProfilerMarker s_destroyFlushMarker = new(Profiling.ProfilerCategory.Memory, "EngineObject.FlushDestroyed");
+    private static readonly Profiling.ProfilerMarker s_renderMarker = new(Profiling.ProfilerCategory.Render, "Render frame");
+    private static readonly Profiling.ProfilerMarker s_renderSceneMarker = new(Profiling.ProfilerCategory.Render, "Scene rendering");
+    private static readonly Profiling.ProfilerMarker s_guiMarker = new(Profiling.ProfilerCategory.Gui, "GUI and frame cleanup");
 
     private readonly List<Scene> _sceneTickScratch = new(8);
 
@@ -825,11 +834,14 @@ public abstract class Game
         }
 
         // 2. Step shared default physics worlds ONCE across all managed scenes, then any local worlds.
-        SceneManager.StepSharedPhysics();
-        for (int i = 0; i < sceneCount; i++)
+        using (s_physicsStepMarker.Auto())
         {
-            Scene s = _sceneTickScratch[i];
-            if (!s.IsDisposed) s.StepLocalPhysicsOnly();
+            SceneManager.StepSharedPhysics();
+            for (int i = 0; i < sceneCount; i++)
+            {
+                Scene s = _sceneTickScratch[i];
+                if (!s.IsDisposed) s.StepLocalPhysicsOnly();
+            }
         }
 
         // 3. Run FixedUpdate() and Flush() across all scenes.
@@ -872,7 +884,7 @@ public abstract class Game
             {
                 StepMultiSceneFixedUpdate();
                 EcsLoopHooks.OnFixedUpdate?.Invoke(Time.FixedDeltaTime);
-                XTaskLoopHelper.Tick(FrameTiming.FixedUpdate);
+                using (s_xtaskFixedMarker.Auto()) XTaskLoopHelper.Tick(FrameTiming.FixedUpdate);
                 fixedTimeAccumulator -= Time.FixedDeltaTime;
             }
 
@@ -922,10 +934,10 @@ public abstract class Game
             // LateUpdate follows it (v1 note: Scene.Update bundles Start/Update/LateUpdate together, so
             // LateUpdate here fires right after Update rather than strictly between component Update and
             // LateUpdate — acceptable for coroutine use); EndOfFrame runs last, before presentation.
-            XTaskLoopHelper.Tick(FrameTiming.Update);
+            using (s_xtaskUpdateMarker.Auto()) XTaskLoopHelper.Tick(FrameTiming.Update);
             EcsLoopHooks.OnLateUpdate?.Invoke(delta);
-            XTaskLoopHelper.Tick(FrameTiming.LateUpdate);
-            XTaskLoopHelper.Tick(FrameTiming.EndOfFrame);
+            using (s_xtaskLateMarker.Auto()) XTaskLoopHelper.Tick(FrameTiming.LateUpdate);
+            using (s_xtaskEofMarker.Auto()) XTaskLoopHelper.Tick(FrameTiming.EndOfFrame);
         }
 
         // Consume step request re-pause after one frame
@@ -937,7 +949,8 @@ public abstract class Game
 
         // Deferred EngineObject.Destroy(): dispose queued objects at the true end of the frame,
         // after every update/late-update/gui pass could have queued more.
-        EngineObject.FlushDestroyed();
+        using (s_destroyFlushMarker.Auto())
+            EngineObject.FlushDestroyed();
 
         // Low-frequency (1 Hz) zero-alloc desktop memory-pressure check.
         Diagnostics.DesktopMemoryMonitor.Poll();

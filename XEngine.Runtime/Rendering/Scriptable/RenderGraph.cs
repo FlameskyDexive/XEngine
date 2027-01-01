@@ -404,9 +404,12 @@ public sealed class RenderGraph
         _aliasedResourceCount = activeCount > slotCount ? activeCount - slotCount : 0;
     }
 
+    private static readonly Profiling.ProfilerMarker s_renderGraphExecuteMarker = new(Profiling.ProfilerCategory.Render, "RenderGraph.Execute");
+
     [HotPath]
     public void Execute(ScriptableRenderContext context)
     {
+        using var _rgScope = s_renderGraphExecuteMarker.Auto();
         if (!_compiled)
             Compile();
 

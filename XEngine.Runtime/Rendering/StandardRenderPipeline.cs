@@ -843,12 +843,12 @@ internal sealed class StandardRenderPipeline : RenderPipeline
 
     #region Main Rendering
 
-    private static readonly Profiling.ProfilerMarker s_defaultsMarker = new("Camera defaults");
-    private static readonly Profiling.ProfilerMarker s_overlayMarker = new("Overlay canvas rebuild");
-    private static readonly Profiling.ProfilerMarker s_renderCameraMarker = new("Render Camera");
-    private static readonly Profiling.ProfilerMarker s_shadowsMarker = new("Shadows");
-    private static readonly Profiling.ProfilerMarker s_colorPassMarker = new("Opaque + Color");
-    private static readonly Profiling.ProfilerMarker s_transparentsMarker = new("Transparents");
+    private static readonly Profiling.ProfilerMarker s_defaultsMarker = new(Profiling.ProfilerCategory.Render, "Camera defaults");
+    private static readonly Profiling.ProfilerMarker s_overlayMarker = new(Profiling.ProfilerCategory.Gui, "Overlay canvas rebuild");
+    private static readonly Profiling.ProfilerMarker s_renderCameraMarker = new(Profiling.ProfilerCategory.Render, "Render Camera");
+    private static readonly Profiling.ProfilerMarker s_shadowsMarker = new(Profiling.ProfilerCategory.Lighting, "Shadows");
+    private static readonly Profiling.ProfilerMarker s_colorPassMarker = new(Profiling.ProfilerCategory.Render, "Opaque + Color");
+    private static readonly Profiling.ProfilerMarker s_transparentsMarker = new(Profiling.ProfilerCategory.Render, "Transparents");
     private static string? s_lastWireframeUnsupportedBackendWarning;
 
     internal override void Render(Camera camera, in RenderingData data)

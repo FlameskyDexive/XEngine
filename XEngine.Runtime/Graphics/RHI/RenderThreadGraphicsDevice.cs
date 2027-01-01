@@ -611,8 +611,13 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
         Interlocked.CompareExchange(ref _pendingError, ExceptionDispatchInfo.Capture(ex), null);
     }
 
+    private static readonly Profiling.ProfilerMarker s_rtBeginFrameMarker = new(Profiling.ProfilerCategory.Render, "RenderThread.BeginFrame");
+    private static readonly Profiling.ProfilerMarker s_rtExecuteMarker = new(Profiling.ProfilerCategory.Render, "RenderThread.Execute");
+    private static readonly Profiling.ProfilerMarker s_rtEndFrameMarker = new(Profiling.ProfilerCategory.Render, "RenderThread.EndFrame");
+
     private void RenderThreadLoop()
     {
+        Profiling.ProfilerFrames.RegisterThread("Render Thread");
         var batch = _inner as IQueuedCommandBatch;
         Job next = default;
         bool buffered = false;
@@ -691,28 +696,41 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
                 ((PipelineWarmup)job.Payload!).Execute(_inner);
                 break;
             case JobKind.Execute:
-                Interlocked.Increment(ref _executedCommandBuffers);
-                _inner.Execute(job.Cmd!, wait: job.X != 0);
+                using (s_rtExecuteMarker.Auto())
+                {
+                    Interlocked.Increment(ref _executedCommandBuffers);
+                    _inner.Execute(job.Cmd!, wait: job.X != 0);
+                }
                 break;
             case JobKind.BeginFrame:
-                _inner.BeginFrame();
+                using (s_rtBeginFrameMarker.Auto())
+                    _inner.BeginFrame();
                 break;
             case JobKind.EndFrame:
-                _inner.EndFrame();
-                PublishTimestampFrame();
+                using (s_rtEndFrameMarker.Auto())
+                {
+                    _inner.EndFrame();
+                    PublishTimestampFrame();
+                }
                 break;
             case JobKind.BeginFrameSurface:
-                if (completion != null)
-                    completion.BoolResult = _lifecycle!.BeginFrame(job.Surface);
-                else
-                    _lifecycle!.BeginFrame(job.Surface);
+                using (s_rtBeginFrameMarker.Auto())
+                {
+                    if (completion != null)
+                        completion.BoolResult = _lifecycle!.BeginFrame(job.Surface);
+                    else
+                        _lifecycle!.BeginFrame(job.Surface);
+                }
                 break;
             case JobKind.EndFrameSurface:
-                if (completion != null)
-                    completion.BoolResult = _lifecycle!.EndFrame(job.Surface);
-                else
-                    _lifecycle!.EndFrame(job.Surface);
-                PublishTimestampFrame();
+                using (s_rtEndFrameMarker.Auto())
+                {
+                    if (completion != null)
+                        completion.BoolResult = _lifecycle!.EndFrame(job.Surface);
+                    else
+                        _lifecycle!.EndFrame(job.Surface);
+                    PublishTimestampFrame();
+                }
                 break;
             case JobKind.Initialize:
                 _inner.Initialize(job.Payload as IWindowSurface);

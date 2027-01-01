@@ -223,6 +223,8 @@ public partial class Animator : MonoBehaviour
     /// </summary>
     public readonly AnimatorNamedEvents Events = new();
 
+    private static readonly Profiling.ProfilerMarker s_animatorEvaluateMarker = new(Profiling.ProfilerCategory.Animation, "Animator.Evaluate");
+
     // Cached router handed to the shared event queue while this animator's graph evaluates.
     private Action<int>? _namedRouter;
 
@@ -387,6 +389,7 @@ public partial class Animator : MonoBehaviour
         float speedScale = float.IsFinite(Speed) ? MathF.Max(0f, Speed) : 1f;
         deltaTime *= speedScale;
 
+        using var _animScope = s_animatorEvaluateMarker.Auto();
         // Smoothed parameters converge and mixer blend inputs refresh before evaluation so a
         // parameter change this frame is visible in this frame's pose.
         Parameters.Tick(deltaTime);

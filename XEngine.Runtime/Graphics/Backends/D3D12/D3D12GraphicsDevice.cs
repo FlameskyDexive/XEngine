@@ -98,11 +98,17 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
     private ulong _fenceValue;
     private readonly ulong[] _frameFenceValues = new ulong[MaxFramesInFlight];
 
+    private const int MaxGpuCommandTimingsPerFrame = 32;
+    private const int TimestampQueriesPerFrame = 2 + MaxGpuCommandTimingsPerFrame * 2;
     private ID3D12QueryHeap? _timestampQueryHeap;
     private readonly ID3D12Resource?[] _timestampReadbacks = new ID3D12Resource?[MaxFramesInFlight];
     private ulong _timestampFrequency;
     private readonly bool[] _timestampFrameSubmitted = new bool[MaxFramesInFlight];
     private readonly ulong[] _timestampFrameIds = new ulong[MaxFramesInFlight];
+    private readonly int[] _gpuCommandTimingCounts = new int[MaxFramesInFlight];
+    private readonly string?[,] _gpuCommandTimingNames = new string?[MaxFramesInFlight, MaxGpuCommandTimingsPerFrame];
+    private readonly PresentationSurfaceId[] _gpuCommandTimingSurfaces = new PresentationSurfaceId[MaxFramesInFlight];
+    private readonly GpuCommandTimingBuffer _gpuCommandTimings = new();
     private ulong _nextTimestampFrameId;
     private GpuTimestampFrame _lastGpuTimestampFrame;
     private bool _hasGpuTimestampFrame;
@@ -1163,12 +1169,16 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
                         "A command buffer presentation target must be the surface active in BeginFrame(surface).");
                 if (_frameBegun && CurrentFrameList != null)
                 {
+                    int timingSlot = BeginGpuCommandTiming(commandBuffer, CurrentFrameList);
                     _translator!.Translate(commandBuffer, CurrentFrameList, _frameTransientResources[_frameIndex], preserveUniformArena: true);
+                    EndGpuCommandTiming(timingSlot, CurrentFrameList);
                     if (wait)
                         FlushCurrentFrameAndWait();
                 }
                 else
                 {
+                    if (commandBuffer.CaptureGpuTiming && _timestampQueryHeap != null)
+                        _gpuCommandTimings.RecordDropped(1);
                     ExecuteImmediate(commandBuffer, wait);
                 }
             }
@@ -1205,6 +1215,34 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
     {
         frame = _lastGpuTimestampFrame;
         return _hasGpuTimestampFrame;
+    }
+
+    public bool SupportsGpuCommandTimings => _timestampQueryHeap != null;
+    public long DroppedGpuCommandTimings => _gpuCommandTimings.Dropped;
+    public bool TryDequeueGpuCommandTiming(out GpuCommandTiming timing) => _gpuCommandTimings.TryRead(out timing);
+
+    private int BeginGpuCommandTiming(CommandBuffer buffer, ID3D12GraphicsCommandList list)
+    {
+        if (!buffer.CaptureGpuTiming || _timestampQueryHeap == null || !_timestampFrameSubmitted[_frameIndex])
+            return -1;
+        int slot = _gpuCommandTimingCounts[_frameIndex];
+        if (slot >= MaxGpuCommandTimingsPerFrame)
+        {
+            _gpuCommandTimings.RecordDropped(1);
+            return -1;
+        }
+        _gpuCommandTimingCounts[_frameIndex] = slot + 1;
+        _gpuCommandTimingNames[_frameIndex, slot] = buffer.Name ?? string.Empty;
+        uint q = (uint)(_frameIndex * TimestampQueriesPerFrame + 2 + slot * 2);
+        list.EndQuery(_timestampQueryHeap, QueryType.Timestamp, q);
+        return slot;
+    }
+
+    private void EndGpuCommandTiming(int slot, ID3D12GraphicsCommandList list)
+    {
+        if (slot < 0 || _timestampQueryHeap == null) return;
+        uint q = (uint)(_frameIndex * TimestampQueriesPerFrame + 2 + slot * 2 + 1);
+        list.EndQuery(_timestampQueryHeap, QueryType.Timestamp, q);
     }
 
     public void WaitFence(ulong fenceValue)
@@ -2703,9 +2741,11 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
         try
         {
             _timestampQueryHeap = _device.CreateQueryHeap<ID3D12QueryHeap>(new QueryHeapDescription(
-                QueryHeapType.Timestamp, (uint)(MaxFramesInFlight * 2)));
+                QueryHeapType.Timestamp, (uint)(MaxFramesInFlight * TimestampQueriesPerFrame)));
             for (int i = 0; i < _timestampReadbacks.Length; i++)
-                _timestampReadbacks[i] = CreateCommittedBuffer(2 * sizeof(ulong), HeapType.Readback,
+                _timestampReadbacks[i] = CreateCommittedBuffer(
+                    (ulong)(TimestampQueriesPerFrame * sizeof(ulong)),
+                    HeapType.Readback,
                     ResourceStates.CopyDest);
             _timestampFrequency = frequency;
         }
@@ -2727,7 +2767,9 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
         if (_timestampQueryHeap == null)
             return;
 
-        uint query = (uint)(frameIndex * 2);
+        _gpuCommandTimingCounts[frameIndex] = 0;
+        _gpuCommandTimingSurfaces[frameIndex] = _activePresentationSurface;
+        uint query = (uint)(frameIndex * TimestampQueriesPerFrame);
         list.EndQuery(_timestampQueryHeap, QueryType.Timestamp, query);
         _timestampFrameSubmitted[frameIndex] = true;
         _timestampFrameIds[frameIndex] = ++_nextTimestampFrameId;
@@ -2738,9 +2780,10 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
         if (_timestampQueryHeap == null || !_timestampFrameSubmitted[frameIndex])
             return;
 
-        uint query = (uint)(frameIndex * 2 + 1);
-        list.EndQuery(_timestampQueryHeap, QueryType.Timestamp, query);
-        list.ResolveQueryData(_timestampQueryHeap, QueryType.Timestamp, (uint)(frameIndex * 2), 2,
+        uint first = (uint)(frameIndex * TimestampQueriesPerFrame);
+        uint count = (uint)(2 + _gpuCommandTimingCounts[frameIndex] * 2);
+        list.EndQuery(_timestampQueryHeap, QueryType.Timestamp, first + 1);
+        list.ResolveQueryData(_timestampQueryHeap, QueryType.Timestamp, first, count,
             _timestampReadbacks[frameIndex]!, 0);
     }
 
@@ -2750,6 +2793,9 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
             return;
 
         ID3D12Resource readback = _timestampReadbacks[frameIndex]!;
+        int cbCount = _gpuCommandTimingCounts[frameIndex];
+        ulong frameId = _timestampFrameIds[frameIndex];
+        PresentationSurfaceId surface = _gpuCommandTimingSurfaces[frameIndex];
         unsafe
         {
             ulong* values = readback.Map<ulong>(0);
@@ -2758,8 +2804,25 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
                 if (values[1] >= values[0])
                 {
                     float durationMs = (values[1] - values[0]) * 1000f / _timestampFrequency;
-                    _lastGpuTimestampFrame = new GpuTimestampFrame(_timestampFrameIds[frameIndex], durationMs);
+                    _lastGpuTimestampFrame = new GpuTimestampFrame(frameId, durationMs);
                     _hasGpuTimestampFrame = true;
+                }
+
+                for (int i = 0; i < cbCount; i++)
+                {
+                    ulong start = values[2 + i * 2];
+                    ulong end = values[2 + i * 2 + 1];
+                    string name = _gpuCommandTimingNames[frameIndex, i] ?? string.Empty;
+                    _gpuCommandTimingNames[frameIndex, i] = null;
+                    if (end >= start && _timestampFrequency > 0)
+                    {
+                        float ms = (end - start) * 1000f / _timestampFrequency;
+                        _gpuCommandTimings.Publish(new GpuCommandTiming(frameId, surface, name, ms));
+                    }
+                    else
+                    {
+                        _gpuCommandTimings.RecordDropped(1);
+                    }
                 }
             }
             finally
@@ -2767,6 +2830,7 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
                 readback.Unmap(0);
             }
         }
+        _gpuCommandTimingCounts[frameIndex] = 0;
         _timestampFrameSubmitted[frameIndex] = false;
     }
 

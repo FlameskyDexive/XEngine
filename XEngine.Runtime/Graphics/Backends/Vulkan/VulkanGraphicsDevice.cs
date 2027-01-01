@@ -163,7 +163,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
     private ulong _nextTimestampFrameId;
     private GpuTimestampFrame _lastGpuTimestampFrame;
     private bool _hasGpuTimestampFrame;
-    private const int MaxGpuCommandTimingsPerFrame = 16;
+    private const int MaxGpuCommandTimingsPerFrame = 32;
     private const int TimestampQueriesPerFrame = 2 + MaxGpuCommandTimingsPerFrame * 2;
     private readonly int[] _gpuCommandTimingCounts = new int[MaxFramesInFlight];
     private readonly string?[,] _gpuCommandTimingNames = new string?[MaxFramesInFlight, MaxGpuCommandTimingsPerFrame];
