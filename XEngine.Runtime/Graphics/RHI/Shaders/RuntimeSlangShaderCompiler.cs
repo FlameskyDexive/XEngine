@@ -808,8 +808,7 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
     private static bool ShouldCompactMetalIndices(
         GraphicsBackend backend,
         ShaderTargetEnvironment targetEnvironment) =>
-        backend == GraphicsBackend.Metal
-        && targetEnvironment is ShaderTargetEnvironment.IOS or ShaderTargetEnvironment.IOSSimulator;
+        backend == GraphicsBackend.Metal;
 
     private static bool ShouldCompactMetalSamplers(GraphicsBackend backend) => backend == GraphicsBackend.Metal;
 

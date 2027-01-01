@@ -277,7 +277,6 @@ internal static class IosPlayerProjectGenerator
                 <PublishAot>false</PublishAot>
                 <UseInterpreter>{interpreter}</UseInterpreter>
                 <MtouchLink>SdkOnly</MtouchLink>
-                <PublishTrimmed>true</PublishTrimmed>
                 <TrimMode>partial</TrimMode>
                 <EventSourceSupport>false</EventSourceSupport>
                 <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
