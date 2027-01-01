@@ -58,6 +58,7 @@ internal sealed record GameViewDevice(
     float CutoutOffsetFromTop = 0f,
     float CutoutBodyHeight = 0f,
     float LandscapeBottomInset = 0f,
+    float LandscapeOppositeInset = 0f,
     float Dpi = 420f)
 {
     /// <summary>Longest render-target edge. Device-native resolutions get downsampled to stay cheap.</summary>
@@ -114,6 +115,7 @@ internal sealed record GameViewDevice(
         float bottomInsetDev = landscape
             ? MathF.Max(0f, LandscapeBottomInset > 0f ? LandscapeBottomInset : HomeIndicator * 0.55f)
             : MathF.Max(0f, HomeIndicator);
+        float oppositeInsetDev = MathF.Max(0f, LandscapeOppositeInset);
 
         int insetLeft = 0;
         int insetTop = 0;
@@ -124,13 +126,16 @@ internal sealed record GameViewDevice(
         {
             case ScreenOrientation.LandscapeLeft:
                 // Top camera edge rotates onto the left edge; home indicator sits at the bottom.
+                // Rounded-corner devices (e.g. iOS UIKit) also reserve an opposite-side safe inset.
                 insetLeft = (int)MathF.Round(topInsetDev * scaleX);
+                insetRight = (int)MathF.Round(oppositeInsetDev * scaleX);
                 insetBottom = (int)MathF.Round(bottomInsetDev * scaleY);
                 break;
 
             case ScreenOrientation.LandscapeRight:
                 // Top camera edge rotates onto the right edge; home indicator sits at the bottom.
                 insetRight = (int)MathF.Round(topInsetDev * scaleX);
+                insetLeft = (int)MathF.Round(oppositeInsetDev * scaleX);
                 insetBottom = (int)MathF.Round(bottomInsetDev * scaleY);
                 break;
 
@@ -214,20 +219,20 @@ internal static class GameViewDevices
     public static readonly GameViewDevice[] All =
     {
         new("iPhone 15 Pro (1179x2556)", 1179, 2556, 42f, 160f, 372f, 177f, 102f,
-            GameViewCutoutShape.DynamicIsland, CutoutOffsetFromTop: 33f, CutoutBodyHeight: 108f, LandscapeBottomInset: 63f, Dpi: 460f),
+            GameViewCutoutShape.DynamicIsland, CutoutOffsetFromTop: 33f, CutoutBodyHeight: 108f, LandscapeBottomInset: 63f, LandscapeOppositeInset: 177f, Dpi: 460f),
         new("iPhone SE (750x1334)", 750, 1334, 70f, 24f, 0f, 40f, 0f,
-            GameViewCutoutShape.None, CutoutOffsetFromTop: 0f, CutoutBodyHeight: 0f, LandscapeBottomInset: 0f, Dpi: 326f),
+            GameViewCutoutShape.None, CutoutOffsetFromTop: 0f, CutoutBodyHeight: 0f, LandscapeBottomInset: 0f, LandscapeOppositeInset: 0f, Dpi: 326f),
         new("Pixel 8 (1080x2400)", 1080, 2400, 34f, 120f, 68f, 118f, 48f,
-            GameViewCutoutShape.PunchHoleCenter, CutoutOffsetFromTop: 26f, CutoutBodyHeight: 68f, LandscapeBottomInset: 36f, Dpi: 428f),
+            GameViewCutoutShape.PunchHoleCenter, CutoutOffsetFromTop: 26f, CutoutBodyHeight: 68f, LandscapeBottomInset: 36f, LandscapeOppositeInset: 0f, Dpi: 428f),
         new("Galaxy S23 (1080x2340)", 1080, 2340, 30f, 110f, 60f, 104f, 44f,
-            GameViewCutoutShape.PunchHoleCenter, CutoutOffsetFromTop: 22f, CutoutBodyHeight: 60f, LandscapeBottomInset: 34f, Dpi: 425f),
+            GameViewCutoutShape.PunchHoleCenter, CutoutOffsetFromTop: 22f, CutoutBodyHeight: 60f, LandscapeBottomInset: 34f, LandscapeOppositeInset: 0f, Dpi: 425f),
         new("iPad Pro 11\" (1668x2388)", 1668, 2388, 96f, 90f, 0f, 48f, 60f,
-            GameViewCutoutShape.None, CutoutOffsetFromTop: 0f, CutoutBodyHeight: 0f, LandscapeBottomInset: 60f, Dpi: 264f),
+            GameViewCutoutShape.None, CutoutOffsetFromTop: 0f, CutoutBodyHeight: 0f, LandscapeBottomInset: 60f, LandscapeOppositeInset: 0f, Dpi: 264f),
         new("iPad mini (1488x2266)", 1488, 2266, 84f, 80f, 0f, 48f, 60f,
-            GameViewCutoutShape.None, CutoutOffsetFromTop: 0f, CutoutBodyHeight: 0f, LandscapeBottomInset: 60f, Dpi: 326f),
+            GameViewCutoutShape.None, CutoutOffsetFromTop: 0f, CutoutBodyHeight: 0f, LandscapeBottomInset: 60f, LandscapeOppositeInset: 0f, Dpi: 326f),
         new("iPhone 14 (1170x2532)", 1170, 2532, 42f, 148f, 480f, 141f, 102f,
-            GameViewCutoutShape.Notch, CutoutOffsetFromTop: 0f, CutoutBodyHeight: 96f, LandscapeBottomInset: 63f, Dpi: 460f),
+            GameViewCutoutShape.Notch, CutoutOffsetFromTop: 0f, CutoutBodyHeight: 96f, LandscapeBottomInset: 63f, LandscapeOppositeInset: 141f, Dpi: 460f),
         new("Mate 60 Pro (1260x2720)", 1260, 2720, 34f, 128f, 260f, 128f, 56f,
-            GameViewCutoutShape.TriplePill, CutoutOffsetFromTop: 26f, CutoutBodyHeight: 66f, LandscapeBottomInset: 42f, Dpi: 440f),
+            GameViewCutoutShape.TriplePill, CutoutOffsetFromTop: 26f, CutoutBodyHeight: 66f, LandscapeBottomInset: 42f, LandscapeOppositeInset: 0f, Dpi: 440f),
     };
 }

@@ -59,7 +59,7 @@ int i = text.FindIntersectingLink(e.DesignPosition);
 - `ContentSizeFitter`, `AspectRatioFitter`, `LayoutElement`, `SafeAreaFitter`.
 - `CanvasScaler` — Constant Pixel Size, Scale With Screen Size, and Constant Physical Size (`dpi / defaultSpriteDpi`).
 - Text reports preferred width/height so a fitter can size to measured text.
-- `SafeAreaFitter` insets a stretched rect to `Window.SafeAreaInsets` (notch / status bar / home indicator).
+- `SafeAreaFitter` constrains a `RectTransform` to `Screen.SafeArea` / `Screen.Cutouts` (normalized anchors by default, with per-edge, symmetric landscape, cutout-only, nested-parent, and live Game View Simulator support).
 
 ## Controls
 

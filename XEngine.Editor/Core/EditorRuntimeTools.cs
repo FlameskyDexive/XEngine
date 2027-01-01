@@ -1086,6 +1086,17 @@ public static partial class EditorRuntimeTools
                 {
                     buildReportPanel.EnsureDisplayReportForCapture();
                 }
+                if (panel is GUI.Panels.GameViewPanel gvPanel && !string.IsNullOrEmpty(page))
+                {
+                    if (page.Equals("sim_portrait", StringComparison.OrdinalIgnoreCase))
+                        gvPanel.ConfigureSimulator(0, ScreenOrientation.Portrait, showSafeArea: true);
+                    else if (page.Equals("sim_landscape", StringComparison.OrdinalIgnoreCase))
+                        gvPanel.ConfigureSimulator(0, ScreenOrientation.LandscapeLeft, showSafeArea: true);
+                    else if (page.Equals("sim_landscape_right", StringComparison.OrdinalIgnoreCase))
+                        gvPanel.ConfigureSimulator(0, ScreenOrientation.LandscapeRight, showSafeArea: true);
+                    else if (page.Equals("sim_punch", StringComparison.OrdinalIgnoreCase))
+                        gvPanel.ConfigureSimulator(2, ScreenOrientation.LandscapeLeft, showSafeArea: true);
+                }
 
                 // The editor's Origami theme is only pushed around its own draw, so a tool handler sees
                 // the default theme — which carries no font, and every font-dependent Origami widget

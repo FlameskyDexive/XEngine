@@ -91,19 +91,28 @@ public partial class GameViewPanel
                 float insetT = metrics.Insets.Top * pxToDispY;
                 float insetR = metrics.Insets.Right * pxToDispX;
                 float insetB = metrics.Insets.Bottom * pxToDispY;
+                float devDisplayScale = MathF.Min(
+                    rw / MathF.Max(1f, rw > rh ? device.Height : device.Width),
+                    rh / MathF.Max(1f, rw > rh ? device.Width : device.Height));
+                float screenRound = device.CornerRadius * devDisplayScale;
 
-                // 1. Safe-area overlay: translucent red shading on unsafe inset bands + crisp blue safe frame
+                // 1. Safe-area overlay: scissor the full rounded-glass silhouette onto each unsafe inset
+                // band so the translucent shading conforms strictly inside the rounded display corners.
                 if (showSafeArea)
                 {
-                    if (insetT > 0.5f)
-                        canvas.RectFilled(rx, ry, rw, insetT, UnsafeBandFill);
-                    if (insetB > 0.5f)
-                        canvas.RectFilled(rx, ry + rh - insetB, rw, insetB, UnsafeBandFill);
-                    float midH = MathF.Max(0f, rh - insetT - insetB);
-                    if (insetL > 0.5f && midH > 0.5f)
-                        canvas.RectFilled(rx, ry + insetT, insetL, midH, UnsafeBandFill);
-                    if (insetR > 0.5f && midH > 0.5f)
-                        canvas.RectFilled(rx + rw - insetR, ry + insetT, insetR, midH, UnsafeBandFill);
+                    void FillUnsafeBand(float bx, float by, float bw, float bh)
+                    {
+                        if (bw <= 0.5f || bh <= 0.5f) return;
+                        canvas.SaveState();
+                        canvas.IntersectScissor(bx, by, bw, bh);
+                        canvas.RoundedRectFilled(rx, ry, rw, rh, screenRound, screenRound, screenRound, screenRound, UnsafeBandFill);
+                        canvas.RestoreState();
+                    }
+
+                    FillUnsafeBand(rx, ry, rw, insetT);
+                    FillUnsafeBand(rx + insetL, ry + rh - insetB, rw - insetL - insetR, insetB);
+                    FillUnsafeBand(rx, ry + insetT, insetL, rh - insetT);
+                    FillUnsafeBand(rx + rw - insetR, ry + insetT, insetR, rh - insetT);
 
                     float sx = rx + insetL;
                     float sy = ry + insetT;

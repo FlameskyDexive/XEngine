@@ -324,6 +324,95 @@ internal sealed class MaskInspector : CustomEditor
     }
 }
 
+[CustomEditor(typeof(SafeAreaFitter))]
+internal sealed class SafeAreaFitterInspector : CustomEditor
+{
+    public override void OnGUI(Paper paper, string id, object target)
+    {
+        SafeAreaFitter fitter = (SafeAreaFitter)target;
+        if (EditorTheme.DefaultFont == null) return;
+
+        Undo.SnapshotIfInteracting(fitter, paper);
+
+        EditorGUI.Row(paper, $"{id}_mode", "Apply Mode", () =>
+            Origami.EnumDropdown<SafeAreaApplyMode>(paper, $"{id}_mode_v", fitter.ApplyMode,
+                v => fitter.ApplyMode = v).Show());
+
+        EditorGUI.Row(paper, $"{id}_edges", "Conform Edges", () =>
+        {
+            using (paper.Row($"{id}_edges_r").Height(EditorTheme.RowHeight).RowBetween(4).Enter())
+            {
+                DrawEdgeToggle(paper, $"{id}_el", "Left", fitter.ConformLeft, v => fitter.ConformLeft = v);
+                DrawEdgeToggle(paper, $"{id}_er", "Right", fitter.ConformRight, v => fitter.ConformRight = v);
+                DrawEdgeToggle(paper, $"{id}_et", "Top", fitter.ConformTop, v => fitter.ConformTop = v);
+                DrawEdgeToggle(paper, $"{id}_eb", "Bottom", fitter.ConformBottom, v => fitter.ConformBottom = v);
+            }
+        });
+
+        XGuiInspectorWidgets.BoolRow(paper, $"{id}_symx", "Symmetric Horizontal",
+            fitter.SymmetricX, v => fitter.SymmetricX = v);
+        XGuiInspectorWidgets.BoolRow(paper, $"{id}_symy", "Symmetric Vertical",
+            fitter.SymmetricY, v => fitter.SymmetricY = v);
+        XGuiInspectorWidgets.BoolRow(paper, $"{id}_cut", "Cutouts Only",
+            fitter.CutoutsOnly, v => fitter.CutoutsOnly = v);
+
+        Float4 pad = fitter.ExtraPadding;
+        Origami.Foldout(paper, $"{id}_pad", "Extra Padding").DefaultExpanded(false).AnimateExpansion(false).Body(() =>
+        {
+            using (paper.Column($"{id}_pad_b").Height(UnitValue.Auto).Margin(14, 0, 0, 0).ColBetween(2).Enter())
+            {
+                EditorGUI.Row(paper, $"{id}_pl", "Left", () =>
+                    Origami.NumericField<float>(paper, $"{id}_pl_v", pad.X,
+                        v => fitter.ExtraPadding = new Float4(v, pad.Y, pad.Z, pad.W)).Show());
+                EditorGUI.Row(paper, $"{id}_pb", "Bottom", () =>
+                    Origami.NumericField<float>(paper, $"{id}_pb_v", pad.Y,
+                        v => fitter.ExtraPadding = new Float4(pad.X, v, pad.Z, pad.W)).Show());
+                EditorGUI.Row(paper, $"{id}_pr", "Right", () =>
+                    Origami.NumericField<float>(paper, $"{id}_pr_v", pad.Z,
+                        v => fitter.ExtraPadding = new Float4(pad.X, pad.Y, v, pad.W)).Show());
+                EditorGUI.Row(paper, $"{id}_pt", "Top", () =>
+                    Origami.NumericField<float>(paper, $"{id}_pt_v", pad.W,
+                        v => fitter.ExtraPadding = new Float4(pad.X, pad.Y, pad.Z, v)).Show());
+            }
+        });
+
+        // Live Screen.SafeArea / Screen.Cutouts diagnostic readout
+        Rect safe = Screen.SafeArea;
+        int cutoutCount = Screen.Cutouts.Length;
+        string source = Screen.IsSimulatedDisplay ? "Simulator" : "Live Window";
+        using (paper.Column($"{id}_info").Width(UnitValue.Stretch()).Height(UnitValue.Auto)
+            .BackgroundColor(EditorTheme.Neutral100).Rounded(4).Padding(8, 8, 6, 6).Margin(0, 0, 4, 0).ColBetween(2).Enter())
+        {
+            paper.Box($"{id}_i1").Height(16).IsNotInteractable()
+                .Text($"{source}: {Screen.Width}×{Screen.Height} ({Screen.CurrentOrientation}) · Cutouts: {cutoutCount}",
+                    EditorTheme.DefaultFont)
+                .FontSize(EditorTheme.FontSizeSmall).TextColor(EditorTheme.AccentText)
+                .Alignment(TextAlignment.MiddleLeft).TextTruncate();
+            paper.Box($"{id}_i2").Height(16).IsNotInteractable()
+                .Text($"SafeArea: ({safe.Min.X:F0}, {safe.Min.Y:F0})  {safe.Size.X:F0}×{safe.Size.Y:F0}",
+                    EditorTheme.DefaultFont)
+                .FontSize(EditorTheme.FontSizeSmall).TextColor(EditorTheme.Ink400)
+                .Alignment(TextAlignment.MiddleLeft).TextTruncate();
+            if (fitter.GameObject.RectTransform is { } rt)
+            {
+                paper.Box($"{id}_i3").Height(16).IsNotInteractable()
+                    .Text($"Anchors: Min({rt.AnchorMin.X:F3}, {rt.AnchorMin.Y:F3})  Max({rt.AnchorMax.X:F3}, {rt.AnchorMax.Y:F3})",
+                        EditorTheme.DefaultFont)
+                    .FontSize(EditorTheme.FontSizeSmall).TextColor(EditorTheme.InkDim)
+                    .Alignment(TextAlignment.MiddleLeft).TextTruncate();
+            }
+        }
+    }
+
+    private static void DrawEdgeToggle(Paper paper, string id, string label, bool active, Action<bool> setter)
+    {
+        var btn = Origami.Button(paper, id, label, () => setter(!active))
+            .Height(EditorTheme.RowHeight).Width(UnitValue.Stretch());
+        if (active) btn.Primary();
+        btn.Show();
+    }
+}
+
 internal static class XGuiInspectorWidgets
 {
     public static void BoolRow(Paper paper, string id, string label, bool value, Action<bool> setter)
