@@ -387,19 +387,19 @@ internal sealed class SafeAreaFitterInspector : CustomEditor
                 .Text($"{source}: {Screen.Width}×{Screen.Height} ({Screen.CurrentOrientation}) · Cutouts: {cutoutCount}",
                     EditorTheme.DefaultFont)
                 .FontSize(EditorTheme.FontSizeSmall).TextColor(EditorTheme.AccentText)
-                .Alignment(TextAlignment.MiddleLeft).TextTruncate();
+                .Alignment(XEngine.PaperUI.TextAlignment.MiddleLeft).TextTruncate();
             paper.Box($"{id}_i2").Height(16).IsNotInteractable()
                 .Text($"SafeArea: ({safe.Min.X:F0}, {safe.Min.Y:F0})  {safe.Size.X:F0}×{safe.Size.Y:F0}",
                     EditorTheme.DefaultFont)
                 .FontSize(EditorTheme.FontSizeSmall).TextColor(EditorTheme.Ink400)
-                .Alignment(TextAlignment.MiddleLeft).TextTruncate();
+                .Alignment(XEngine.PaperUI.TextAlignment.MiddleLeft).TextTruncate();
             if (fitter.GameObject.RectTransform is { } rt)
             {
                 paper.Box($"{id}_i3").Height(16).IsNotInteractable()
                     .Text($"Anchors: Min({rt.AnchorMin.X:F3}, {rt.AnchorMin.Y:F3})  Max({rt.AnchorMax.X:F3}, {rt.AnchorMax.Y:F3})",
                         EditorTheme.DefaultFont)
                     .FontSize(EditorTheme.FontSizeSmall).TextColor(EditorTheme.InkDim)
-                    .Alignment(TextAlignment.MiddleLeft).TextTruncate();
+                    .Alignment(XEngine.PaperUI.TextAlignment.MiddleLeft).TextTruncate();
             }
         }
     }
