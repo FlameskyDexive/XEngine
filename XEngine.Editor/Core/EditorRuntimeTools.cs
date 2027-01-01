@@ -484,6 +484,93 @@ public static partial class EditorRuntimeTools
                 snap.PassEvents, snap.Features, snap.VolumeStack, volumes, rt);
         });
 
+    [McpServerTool(Name = "runtime_memory_snapshot", UseStructuredContent = true)]
+    [Description("CoreCLR + RHI VRAM Memory Profiler snapshot and live allocation tracking. action=capture|save|load|start_alloc|stop_alloc. Returns OS working set, CoreCLR GC Gen0-POH stats, live RHI VRAM usage/budget, top Dominator-retained managed types with GC root paths, EngineObjects/zombies, and automated audit findings. Requires --serve. Panel: XEngine.Editor.GUI.Panels.MemoryProfilerPanel.")]
+    public static Task<MemorySnapshotResult> MemorySnapshotOp(
+        MainThreadDispatcher dispatcher,
+        [Description("capture | save | load | start_alloc | stop_alloc")] string action = "capture",
+        [Description("Optional snapshot label or .xmem file path for save/load")] string? pathOrLabel = null,
+        [Description("Force a blocking GC before capturing")] bool forceGc = false)
+        => dispatcher.InvokeOnMainThreadAsync(() =>
+        {
+            string act = (action ?? "capture").Trim().ToLowerInvariant();
+            if (act == "start_alloc")
+            {
+                Runtime.Profiling.CoreClrMemoryCollector.AllocationTracker.Start(captureCallStacks: true);
+                return new MemorySnapshotResult(true, "Alloc tracking started", 0, 0, 0, 0, 0, 0, 0, 0, 0, null, null, null, null);
+            }
+            if (act == "stop_alloc")
+            {
+                Runtime.Profiling.CoreClrMemoryCollector.AllocationTracker.Stop();
+                return new MemorySnapshotResult(true, "Alloc tracking stopped", 0, 0, 0, 0, 0, 0, 0, 0, 0, null, null, null, null);
+            }
+
+            Runtime.Profiling.MemorySnapshot snap;
+            if (act == "load")
+            {
+                if (string.IsNullOrWhiteSpace(pathOrLabel) || !File.Exists(pathOrLabel))
+                    return new MemorySnapshotResult(false, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, null, null, null, $"Snapshot not found: '{pathOrLabel}'.");
+                snap = Runtime.Profiling.MemorySnapshotArchive.Load(pathOrLabel!);
+            }
+            else
+            {
+                snap = Runtime.Profiling.CoreClrMemoryCollector.CaptureLiveSnapshot(
+                    string.IsNullOrWhiteSpace(pathOrLabel) ? "MCP Snapshot" : pathOrLabel!,
+                    includeManagedGraph: true,
+                    forceGcBeforeCapture: forceGc);
+                if (act == "save")
+                {
+                    string outPath = string.IsNullOrWhiteSpace(pathOrLabel)
+                        ? Path.Combine(Project.Current?.RootPath ?? Directory.GetCurrentDirectory(), "Temp", "MemorySnapshot.xmem")
+                        : pathOrLabel!;
+                    Runtime.Profiling.MemorySnapshotArchive.Save(outPath, snap);
+                }
+            }
+
+            var topManaged = new List<MemoryManagedTypeStat>(Math.Min(24, snap.ManagedTypes.Length));
+            for (int i = 0; i < snap.ManagedTypes.Length && i < 24; i++)
+            {
+                var m = snap.ManagedTypes[i];
+                topManaged.Add(new MemoryManagedTypeStat(m.TypeName, m.InstanceCount, m.ShallowBytes, m.RetainedBytes, m.SampleRootPath));
+            }
+
+            var audits = new List<MemoryAuditStat>(snap.AuditFindings.Length);
+            for (int i = 0; i < snap.AuditFindings.Length; i++)
+            {
+                var f = snap.AuditFindings[i];
+                audits.Add(new MemoryAuditStat(f.Severity.ToString(), f.Category, f.Title, f.EstimatedWasteBytes, f.AffectedCount));
+            }
+
+            var topRhi = new List<MemoryRhiResourceStat>();
+            if (snap.HasRhiSnapshot && snap.Rhi.Resources != null)
+            {
+                var sorted = new List<Runtime.RHI.RhiResourceEntry>(snap.Rhi.Resources);
+                sorted.Sort(static (a, b) => b.SizeBytes.CompareTo(a.SizeBytes));
+                for (int i = 0; i < sorted.Count && i < 20; i++)
+                {
+                    var r = sorted[i];
+                    topRhi.Add(new MemoryRhiResourceStat(r.Name, r.Category.ToString(), r.SizeBytes, r.Width, r.Height, r.Format));
+                }
+            }
+
+            return new MemorySnapshotResult(
+                true,
+                snap.Label,
+                snap.WorkingSetBytes,
+                snap.ManagedHeapBytes,
+                snap.ManagedFragmentedBytes,
+                snap.LohSizeBytes,
+                snap.HasRhiSnapshot ? snap.Rhi.TotalAllocatedBytes : 0,
+                snap.HasRhiSnapshot ? snap.Rhi.AdapterBudgetBytes : 0,
+                snap.HasRhiSnapshot ? snap.Rhi.AdapterCurrentUsageBytes : 0,
+                snap.EngineObjects.Length,
+                snap.DisposedZombieCount,
+                topManaged,
+                topRhi,
+                audits,
+                null);
+        });
+
     [McpServerTool(Name = "runtime_profiler", UseStructuredContent = true)]
     [Description("Profiler 2.0 control + snapshot. action=status|snapshot|counters|save|load. Returns CPU/GPU frame timing, per-category breakdown, top CPU scopes with GC Alloc, per-pass GPU timings, thread list, and live counter values. Requires --serve. Panel: XEngine.Editor.GUI.Panels.ProfilerPanel.")]
     public static Task<ProfilerSnapshotResult> ProfilerOp(
@@ -921,6 +1008,10 @@ public static partial class EditorRuntimeTools
                 {
                     profPanel.SelectedOffset = 0;
                     profPanel.ScopeView = panelType.EndsWith(":hierarchy", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+                }
+                if (panel is GUI.Panels.MemoryProfilerPanel memPanel && memPanel.SnapshotCount == 0)
+                {
+                    memPanel.CaptureSnapshotNow(forceGc: false);
                 }
 
                 // The editor's Origami theme is only pushed around its own draw, so a tool handler sees
@@ -1617,6 +1708,27 @@ public static partial class EditorRuntimeTools
         int PathTraceAccumulatedSamples, string DebugView);
 
     public sealed record RenderDebugVolume(string Name, bool IsGlobal, float Weight, int Priority, bool Enabled);
+
+    public sealed record MemorySnapshotResult(
+        bool Succeeded,
+        string Label,
+        long WorkingSetBytes,
+        long ManagedHeapBytes,
+        long ManagedFragmentedBytes,
+        long LohSizeBytes,
+        long RhiTrackedBytes,
+        long RhiAdapterBudgetBytes,
+        long RhiAdapterUsageBytes,
+        int LiveEngineObjectCount,
+        int DisposedZombieCount,
+        IReadOnlyList<MemoryManagedTypeStat>? TopManagedTypes,
+        IReadOnlyList<MemoryRhiResourceStat>? TopRhiResources,
+        IReadOnlyList<MemoryAuditStat>? Audits,
+        string? Error);
+
+    public sealed record MemoryManagedTypeStat(string TypeName, int InstanceCount, long ShallowBytes, long RetainedBytes, string SampleRootPath);
+    public sealed record MemoryRhiResourceStat(string Name, string Category, long SizeBytes, int Width, int Height, string Format);
+    public sealed record MemoryAuditStat(string Severity, string Category, string Title, long EstimatedWasteBytes, int AffectedCount);
 
     public sealed record ProfilerSnapshotResult(
         bool Succeeded,

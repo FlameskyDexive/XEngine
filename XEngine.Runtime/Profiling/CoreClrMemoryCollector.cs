@@ -291,13 +291,28 @@ public static class CoreClrMemoryCollector
             {
                 if (!t.GetElementType()!.IsValueType)
                 {
-                    int limit = Math.Min(arr.Length, 256);
-                    for (int i = 0; i < limit && nodes.Count < maxNodes; i++)
+                    if (arr.Rank == 1)
                     {
-                        object? elem = arr.GetValue(i);
-                        if (elem == null || elem.GetType().IsValueType) continue;
-                        int toIdx = AddNode(elem, false, string.Empty);
-                        if (toIdx >= 0) edges.Add(new ManagedGraphEdge(fromIdx, toIdx, $"[{i}]"));
+                        int limit = Math.Min(arr.Length, 256);
+                        for (int i = 0; i < limit && nodes.Count < maxNodes; i++)
+                        {
+                            object? elem = arr.GetValue(i);
+                            if (elem == null || elem.GetType().IsValueType) continue;
+                            int toIdx = AddNode(elem, false, string.Empty);
+                            if (toIdx >= 0) edges.Add(new ManagedGraphEdge(fromIdx, toIdx, $"[{i}]"));
+                        }
+                    }
+                    else
+                    {
+                        int seen = 0;
+                        foreach (object? elem in arr)
+                        {
+                            if (seen >= 256 || nodes.Count >= maxNodes) break;
+                            seen++;
+                            if (elem == null || elem.GetType().IsValueType) continue;
+                            int toIdx = AddNode(elem, false, string.Empty);
+                            if (toIdx >= 0) edges.Add(new ManagedGraphEdge(fromIdx, toIdx, $"[{seen - 1}]"));
+                        }
                     }
                 }
                 continue;
