@@ -8,13 +8,13 @@
 
 [简体中文](README.md) · **English**
 
-[![Release](https://img.shields.io/badge/release-V1.2.7f1-blue?style=flat-square)](#-project-status)
+[![Release](https://img.shields.io/badge/release-V1.3.0f1-blue?style=flat-square)](#-project-status)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-11.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
 [![Language](https://img.shields.io/badge/language-C%23-239120?style=flat-square)](https://learn.microsoft.com/dotnet/csharp/)
 [![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20D3D11%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-graphics--rendering)
 
-🎉 **V1.2.7f1 (XHub 0.1.6) — officially open source under MIT, with accepted WeChat / Douyin mini-game pipelines, live CLI/MCP scene editing, and XHub resumable installs & Game Library.**
+🎉 **V1.3.0f1 (XHub 0.1.6) — introduces Virtual Geometry page streaming & Surface Cache GI (comparable to Unreal Engine 5 Nanite / Lumen), the full 14-package DOTS data-oriented stack, and 58 documented public packages.**
 
 </div>
 
@@ -102,7 +102,7 @@ written entirely in modern C# on .NET 11 / CoreCLR. See **[README.md](README.md)
 
 ## 📌 Project status
 
-**V1.2.7f1 (XHub 0.1.6) — MIT open source release.** Includes runtime, editor, D3D11 fallback & hardware ray tracing pipeline, WeChat/Douyin mini-games (M1–M8), crash reporting, and XHub 0.1.6 (Game Library, rate-limit-free release feed, self-update badge, resumable installs, and Unity Hub-style per-project version switcher).
+**V1.3.0f1 (XHub 0.1.6) — MIT open source stable release.** Highlights include **Virtual Geometry page streaming & Surface Cache GI** (comparable in concept to Unreal Engine 5 Nanite & Lumen; see **[docs/world-rendering.md](docs/world-rendering.md)**), the **14-package DOTS stack** (with zero-overhead `EcsLoopHooks`, zero-alloc `delegate*` jobs, and `DOTS0001–0005` analyzers), Profiler 2.0, Memory Profiler, multi-scene `SceneManager`, Prefab Variants, headless CLI captures, and **58 public packages** (including `localsql`, `savesystem`, `tile3d`, `xtween`, `gas`, `nodeplay`, and `xgui` 0.2.1; see **[docs/packages.md](docs/packages.md)**).
 
 ## 💖 Donate
 

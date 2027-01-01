@@ -8,13 +8,13 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Release](https://img.shields.io/badge/release-V1.2.7f1-blue?style=flat-square)](#-项目状态)
+[![Release](https://img.shields.io/badge/release-V1.3.0f1-blue?style=flat-square)](#-项目状态)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-11.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
 [![Language](https://img.shields.io/badge/language-C%23-239120?style=flat-square)](https://learn.microsoft.com/dotnet/csharp/)
 [![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20D3D11%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-图形与渲染)
 
-🎉 **V1.2.7f1（XHub 0.1.6）—— MIT 协议正式开源，完整支持微信 / 抖音小游戏实机链路、CLI/MCP 实时场景编辑与 XHub 安装续传 / 游戏库。**
+🎉 **V1.3.0f1（XHub 0.1.6）—— 正式上线对标虚幻引擎 Nanite / Lumen 的下一代世界渲染管线（Virtual Geometry 分页流送 + Surface Cache GI）、完整 DOTS 数据导向技术栈（14 个公开包），以及 58 个公开第一方包生态。**
 
 </div>
 
@@ -186,10 +186,7 @@ NuGet 依赖来自 nuget.org，配套库以源码形式内置 `ThirdParty/`。
 
 ## 📌 项目状态
 
-**V1.2.7f1（XHub 0.1.6）—— 正式开源版本。** 运行时、编辑器、渲染器（含 D3D11 兼容回退与硬件光追管线）、
-微信 / 抖音小游戏（M1–M8 全链路）、物理、音频、动画、UI、资产管线、独立打包、崩溃上报与 AI 工具链均已开源
-（测试工程暂不随公开源码快照分发）。XHub 0.1.5 新增「游戏库」展示页、免 API 限流在线发行列表拉取、
-自更新蓝点提示以及对齐 Unity Hub 的项目引擎版本切换（红/黄感叹号提示）。
+**V1.3.0f1（XHub 0.1.6）—— 正式开源版本（Stable）。** 重点落地**Virtual Geometry 虚拟几何体分页流送 + Surface Cache GI 实时全局光照**（对标虚幻引擎 Nanite / Lumen，见 **[docs/world-rendering.md](docs/world-rendering.md)**）以及**完整 DOTS 数据导向技术栈（14 个公开包 + 零开销 `EcsLoopHooks` + 零分配 `delegate*` Job 调度器）**；同步新增 Profiler 2.0、Memory Profiler、多场景 `SceneManager`、Prefab Variants、无头 CLI 截图与 `localsql` / `savesystem` / `tile3d` / `xtween` / `gas` 等共 58 个公开包（见 **[docs/packages.md](docs/packages.md)**）。
 
 ## 🧭 路线图
 
@@ -197,19 +194,19 @@ NuGet 依赖来自 nuget.org，配套库以源码形式内置 `ThirdParty/`。
 |---|---|
 | **渲&nbsp;染** | Metal 播放器（macOS / iOS 真机矩阵）、动态分辨率与热适配、FSR 超分着色器、GLES3 移动端调优；AAA 级实时渲染见下表 |
 | **平&nbsp;台** | 鸿蒙 Beta 验收、更多厂商快游戏（OPPO / vivo / 小米 / 华为 / 荣耀）真机验收、iOS 签名安装与真机生命周期矩阵（待 Mac 实机验证） |
-| **玩&nbsp;法** | 已上线运行时 IK / 重定向、AvatarMask、行为树与可视化脚本（NodePlay 包）；下一步：GPU 实例化群体动画 |
-| **网&nbsp;络** | 多人运行时（`NetworkManager` / `NetworkBehaviour`、可插拔传输层）—— 设计阶段 |
-| **数&nbsp;据** | 编址内容加载（目录 / 地址解析）—— 设计阶段；分组收集与远程 CDN 下载已上线 |
-| **工&nbsp;具** | Project Auditor、Recorder、编辑器内版本控制（暂存 / 提交 / 差异视图） |
-| **性&nbsp;能** | ECS 评估、NativeAOT + 内建函数作为 Burst 等价物；面向数据并行的 Job 系统已上线 |
+| **玩&nbsp;法** | 已上线运行时 IK / 重定向、AvatarMask、行为树与可视化脚本（NodePlay 0.2.0）、GAS 0.3.0、GPU 实例化群体动画包 |
+| **网&nbsp;络** | 公共 WebSocket / TCP / UDP 游戏网络 API 已上线；多人运行时（`NetworkManager` / `NetworkBehaviour`）—— 设计阶段 |
+| **数&nbsp;据** | 编址内容加载（目录 / 地址解析）—— 设计阶段；分组收集、远程 CDN 下载、Excel 导表、本地化与 LocalSQL / SaveSystem 已上线 |
+| **工&nbsp;具** | Profiler 2.0、Memory Profiler、Frame Debugger 与 Build Report 已上线；下一步：Project Auditor、Recorder、编辑器内版本控制 |
+| **性&nbsp;能** | DOTS 14 个核心/示例包、零分配 Job 调度器与 `DOTS0001–0005` 分析器已上线；下一步：深度 NativeAOT / SIMD 调优 |
 
 ### 🔜 AAA 级实时渲染 —— 对标虚幻引擎 Nanite / Lumen
 
 | | Virtual Geometry（对标 Nanite） | 实时全局光照（对标 Lumen） |
 |---|---|---|
-| **已有** | 导入期聚类 + 自动渐进 LOD（免手工 LOD 链）、按视图 / 实例的屏幕空间误差选择、GPU 计算剔除 + 间接绘制（全后端 CPU 回退）、粗簇阴影 | 免烘焙动态 GI（SSGI + 探针体，六个后端）、硬件光追（阴影 / AO / 反射 / RTGI / 路径追踪，计算回退） |
-| **即&nbsp;将&nbsp;支&nbsp;持** | Metal 上的 GPU 驱动渲染路径 | 世界空间辐射率缓存（SurfaceCache GI 收尾） |
-| **规&nbsp;划&nbsp;中** | 多绘制间接、按簇分块流送、蒙皮网格虚拟化、Hi-Z 遮挡剔除 | 多 bounce GI、半透明受光 |
+| **已有** | 层次化网格簇烘焙与属性感知简化、`XVBATCH1`/`XVBATCH2` 区域化批次、`Content/WorldPages` 分页流送、预通深度剔除、桌面/移动端/WebGPU `WorldBudget` 自适应预算、可选 ETC2 图集分页 | 视口无关追踪网格与 `GiMethod.SurfaceCache` 世界空间表面缓存 GI（含 Environment 面板控制与间接光调试视图）、硬件光追（DXR 1.1 / VK_KHR_ray_query / Metal 2.4+）与全后端计算 BVH 回退、WebGPU 3D 光照体 |
+| **即&nbsp;将&nbsp;支&nbsp;持** | Metal 桌面端 GPU 驱动路径与真机回归矩阵 | 多 bounce 间接光持续调优 |
+| **规&nbsp;划&nbsp;中** | 蒙皮网格虚拟化、Hi-Z 层次遮挡进一步加速 | 半透明受光与更多动态光照场景 |
 
 明确不做：XR/AR/VR、云游戏服务、遗留废弃技术栈。
 
