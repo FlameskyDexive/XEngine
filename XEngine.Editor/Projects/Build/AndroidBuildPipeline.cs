@@ -218,6 +218,7 @@ public class AndroidBuildPipeline : BuildPipeline
                 ScreenOrientation = effectiveOrientation,
                 ResizableActivity = profile.ResizableActivity,
                 ImmersiveMode = profile.ImmersiveMode,
+                RenderOutsideSafeArea = profile.RenderOutsideSafeArea,
                 AdditionalPermissions = profile.AdditionalPermissions,
                 OutputMode = outputMode,
                 ManagedStripping = profile.ManagedStripping,

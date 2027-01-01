@@ -97,6 +97,9 @@ public class AndroidBuildProfile : PlatformBuildProfile
     /// <summary>Hide system bars in the CoreCLR player. An edge swipe still reveals them.</summary>
     public bool ImmersiveMode;
 
+    /// <summary>Allow rendering behind display cutouts / notches (LayoutInDisplayCutoutMode ShortEdges/Always).</summary>
+    public bool RenderOutsideSafeArea = true;
+
     /// <summary>Additional package-style permissions emitted into the generated manifest.</summary>
     public List<string> AdditionalPermissions = [];
 
@@ -234,6 +237,10 @@ public class AndroidBuildProfile : PlatformBuildProfile
                 Origami.Checkbox(paper, "and_immersive_v", ImmersiveMode,
                     value => { ImmersiveMode = value; persist(); }).NoLabel().Show(), separator: false);
         }
+
+        EditorGUI.SettingsRow(paper, "and_cutout", "Render Outside Safe Area", () =>
+            Origami.Checkbox(paper, "and_cutout_v", RenderOutsideSafeArea,
+                value => { RenderOutsideSafeArea = value; persist(); }).NoLabel().Show(), separator: false);
 
         EditorGUI.SectionHeader(paper, "and_permissions_h", "Permissions");
 
@@ -638,6 +645,7 @@ public class AndroidBuildProfile : PlatformBuildProfile
     {
         PreferWebGpu = false;
         ImmersiveMode = false;
+        RenderOutsideSafeArea = true;
         TargetAbis = ["arm64-v8a"];
         NativeAotAbi = string.Empty;
         OutputMode = AndroidOutputMode.ExportProject;

@@ -54,6 +54,7 @@ public sealed class AndroidPlatformHost : IDisposable
     private int _framebufferWidth;
     private int _framebufferHeight;
     private WindowSafeAreaInsets _viewSafeAreaInsets;
+    private int[] _viewCutoutQuads = Array.Empty<int>();
 
     public AndroidPlatformHost(
         Func<string>? clipboardGetter = null,
@@ -158,6 +159,16 @@ public sealed class AndroidPlatformHost : IDisposable
 
     /// <summary>Publishes system-bar and cutout insets reported in <c>SurfaceView</c> pixels.</summary>
     public void UpdateWindowInsets(int left, int top, int right, int bottom, int viewWidth, int viewHeight)
+        => UpdateWindowInsets(left, top, right, bottom, viewWidth, viewHeight, null);
+
+    /// <summary>
+    /// Publishes system-bar and display-cutout insets along with optional flat top-left
+    /// <c>[left, top, right, bottom, ...]</c> cutout bounding rectangles reported in <c>SurfaceView</c> pixels.
+    /// </summary>
+    public void UpdateWindowInsets(
+        int left, int top, int right, int bottom,
+        int viewWidth, int viewHeight,
+        int[]? cutoutRectsLeftTopRightBottom)
     {
         VerifyThread();
         _inputViewWidth = Math.Max(1, viewWidth);
@@ -167,6 +178,9 @@ public sealed class AndroidPlatformHost : IDisposable
             Math.Max(0, top),
             Math.Max(0, right),
             Math.Max(0, bottom));
+        _viewCutoutQuads = cutoutRectsLeftTopRightBottom is { Length: >= 4 }
+            ? (int[])cutoutRectsLeftTopRightBottom.Clone()
+            : Array.Empty<int>();
         UpdateInputTransform();
         PublishSafeArea();
     }
@@ -463,8 +477,20 @@ public sealed class AndroidPlatformHost : IDisposable
             framebufferHeight);
     }
 
-    private void PublishSafeArea() =>
-        Window.NotifySafeAreaInsetsChanged(_inputTransform.MapInsets(_viewSafeAreaInsets));
+    private void PublishSafeArea()
+    {
+        WindowSafeAreaInsets mappedInsets = _inputTransform.MapInsets(_viewSafeAreaInsets);
+        int quadCount = _viewCutoutQuads.Length / 4;
+        Rect[] cutouts = quadCount > 0 ? new Rect[quadCount] : Array.Empty<Rect>();
+        for (int i = 0; i < quadCount; i++)
+        {
+            int o = i * 4;
+            cutouts[i] = _inputTransform.MapTopLeftRectToBottomUp(
+                _viewCutoutQuads[o], _viewCutoutQuads[o + 1],
+                _viewCutoutQuads[o + 2], _viewCutoutQuads[o + 3]);
+        }
+        Window.NotifySafeAreaAndCutoutsChanged(mappedInsets, cutouts);
+    }
 
     private void OnTargetFrameRateChanged(int targetFrameRate)
     {

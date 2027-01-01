@@ -136,6 +136,7 @@ internal sealed class AndroidPlayerProjectOptions
     public AndroidScreenOrientation ScreenOrientation { get; init; } = AndroidScreenOrientation.Unspecified;
     public bool ResizableActivity { get; init; } = true;
     public bool ImmersiveMode { get; init; }
+    public bool RenderOutsideSafeArea { get; init; } = true;
     public IReadOnlyList<string> AdditionalPermissions { get; init; } = Array.Empty<string>();
     public AndroidOutputMode OutputMode { get; init; } = AndroidOutputMode.ExportProject;
     public AndroidManagedStrippingMode ManagedStripping { get; init; } = AndroidManagedStrippingMode.Disabled;
@@ -289,7 +290,7 @@ internal static partial class AndroidPlayerProjectGenerator
             .ConfigureAwait(false);
         await WriteTextAsync(readmePath, CreateReadme(options, assemblyName), cancellationToken).ConfigureAwait(false);
         await WriteLauncherIconAsync(root, options.ApplicationIconPath, cancellationToken).ConfigureAwait(false);
-        await WriteDefaultThemesAsync(root, cancellationToken).ConfigureAwait(false);
+        await WriteDefaultThemesAsync(root, options.RenderOutsideSafeArea, cancellationToken).ConfigureAwait(false);
 
         bool includesShaderPackage = !string.IsNullOrWhiteSpace(options.ShaderPackageDirectory);
         if (includesShaderPackage)
@@ -707,6 +708,7 @@ internal static partial class AndroidPlayerProjectGenerator
             {
                 private static readonly string[] s_declaredPermissions = {{declaredPermissions}};
                 private static readonly bool s_immersive = {{(options.ImmersiveMode ? "true" : "false")}};
+                private static readonly bool s_renderOutsideSafeArea = {{(options.RenderOutsideSafeArea ? "true" : "false")}};
                 private AndroidPlatformHost? _host;
                 private XEngineAndroidGame? _game;
                 private XEngineSurfaceView? _surfaceView;
@@ -784,6 +786,7 @@ internal static partial class AndroidPlayerProjectGenerator
                     _surfaceView = new XEngineSurfaceView(this, _host);
                     _surfaceView.Holder!.AddCallback(this);
                     SetContentView(_surfaceView);
+                    _surfaceView.RequestApplyInsets();
                     RegisterBackCallback();
                 }
 
@@ -1104,10 +1107,21 @@ internal static partial class AndroidPlayerProjectGenerator
                             SystemUiFlags.LayoutFullscreen | SystemUiFlags.LayoutHideNavigation |
                             SystemUiFlags.Fullscreen | SystemUiFlags.HideNavigation | SystemUiFlags.ImmersiveSticky);
                     }
+                    _surfaceView?.RequestApplyInsets();
                 }
 
                 private void ConfigureEdgeToEdge()
                 {
+                    if (OperatingSystem.IsAndroidVersionAtLeast(28) && Window?.Attributes is { } layoutParams)
+                    {
+                        layoutParams.LayoutInDisplayCutoutMode = s_renderOutsideSafeArea
+                            ? (OperatingSystem.IsAndroidVersionAtLeast(30)
+                                ? LayoutInDisplayCutoutMode.Always
+                                : LayoutInDisplayCutoutMode.ShortEdges)
+                            : LayoutInDisplayCutoutMode.Never;
+                        Window.Attributes = layoutParams;
+                    }
+
                     if (OperatingSystem.IsAndroidVersionAtLeast(30) && !OperatingSystem.IsAndroidVersionAtLeast(35))
                     {
                         Window?.SetDecorFitsSystemWindows(false);
@@ -1818,35 +1832,54 @@ internal static partial class AndroidPlayerProjectGenerator
                     int top;
                     int right;
                     int bottom;
+                    int[]? cutoutQuads = null;
                     if (OperatingSystem.IsAndroidVersionAtLeast(30))
                     {
-                        var systemInsets = insets.GetInsetsIgnoringVisibility(
-                            global::Android.Views.WindowInsets.Type.SystemBars() |
-                            global::Android.Views.WindowInsets.Type.DisplayCutout());
-                        left = Math.Max(0, systemInsets.Left);
-                        top = Math.Max(0, systemInsets.Top);
-                        right = Math.Max(0, systemInsets.Right);
-                        bottom = Math.Max(0, systemInsets.Bottom);
+                        int mask = global::Android.Views.WindowInsets.Type.SystemBars() |
+                            global::Android.Views.WindowInsets.Type.DisplayCutout();
+                        var systemInsets = s_immersive
+                            ? insets.GetInsets(mask)
+                            : insets.GetInsetsIgnoringVisibility(mask);
+                        var cutoutInsets = insets.GetInsets(global::Android.Views.WindowInsets.Type.DisplayCutout());
+                        left = Math.Max(0, Math.Max(systemInsets.Left, cutoutInsets.Left));
+                        top = Math.Max(0, Math.Max(systemInsets.Top, cutoutInsets.Top));
+                        right = Math.Max(0, Math.Max(systemInsets.Right, cutoutInsets.Right));
+                        bottom = Math.Max(0, Math.Max(systemInsets.Bottom, cutoutInsets.Bottom));
                     }
                     else
                     {
-                        left = Math.Max(0, insets.StableInsetLeft);
-                        top = Math.Max(0, insets.StableInsetTop);
-                        right = Math.Max(0, insets.StableInsetRight);
-                        bottom = Math.Max(0, insets.StableInsetBottom);
-                        if (OperatingSystem.IsAndroidVersionAtLeast(28) && insets.DisplayCutout is { } cutout)
+                        left = s_immersive ? 0 : Math.Max(0, insets.StableInsetLeft);
+                        top = s_immersive ? 0 : Math.Max(0, insets.StableInsetTop);
+                        right = s_immersive ? 0 : Math.Max(0, insets.StableInsetRight);
+                        bottom = s_immersive ? 0 : Math.Max(0, insets.StableInsetBottom);
+                        if (OperatingSystem.IsAndroidVersionAtLeast(28) && insets.DisplayCutout is { } legacyCutout)
                         {
-                            left = Math.Max(left, cutout.SafeInsetLeft);
-                            top = Math.Max(top, cutout.SafeInsetTop);
-                            right = Math.Max(right, cutout.SafeInsetRight);
-                            bottom = Math.Max(bottom, cutout.SafeInsetBottom);
+                            left = Math.Max(left, legacyCutout.SafeInsetLeft);
+                            top = Math.Max(top, legacyCutout.SafeInsetTop);
+                            right = Math.Max(right, legacyCutout.SafeInsetRight);
+                            bottom = Math.Max(bottom, legacyCutout.SafeInsetBottom);
                         }
                     }
 
-                    _host.UpdateWindowInsets(left, top, right, bottom, Math.Max(1, Width), Math.Max(1, Height));
+                    if (OperatingSystem.IsAndroidVersionAtLeast(28) && insets.DisplayCutout is { } cutout &&
+                        cutout.BoundingRects is { Count: > 0 } rects)
+                    {
+                        cutoutQuads = new int[rects.Count * 4];
+                        for (int i = 0; i < rects.Count; i++)
+                        {
+                            var cr = rects[i];
+                            int o = i * 4;
+                            cutoutQuads[o] = cr.Left;
+                            cutoutQuads[o + 1] = cr.Top;
+                            cutoutQuads[o + 2] = cr.Right;
+                            cutoutQuads[o + 3] = cr.Bottom;
+                        }
+                    }
+
+                    _host.UpdateWindowInsets(left, top, right, bottom, Math.Max(1, Width), Math.Max(1, Height), cutoutQuads);
                     global::Android.Util.Log.Info(
                         "XEngine",
-                        $"window insets={left},{top},{right},{bottom} view={Math.Max(1, Width)}x{Math.Max(1, Height)}");
+                        $"window insets={left},{top},{right},{bottom} cutouts={(cutoutQuads?.Length ?? 0) / 4} view={Math.Max(1, Width)}x{Math.Max(1, Height)}");
                     return base.OnApplyWindowInsets(insets);
                 }
 
@@ -2674,7 +2707,7 @@ internal static partial class AndroidPlayerProjectGenerator
         await source.CopyToAsync(output, cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task WriteDefaultThemesAsync(string projectRoot, CancellationToken cancellationToken)
+    private static async Task WriteDefaultThemesAsync(string projectRoot, bool renderOutsideSafeArea, CancellationToken cancellationToken)
     {
         // Single base theme pair. Do NOT add a values-v31 override on the framework
         // Theme.SplashScreen/postSplashScreenTheme here: the locked Unity-derived Android SDK
@@ -2691,6 +2724,23 @@ internal static partial class AndroidPlayerProjectGenerator
         await WriteTextAsync(
                 Path.Combine(projectRoot, "Resources", "values", "styles.xml"),
                 baseStyles,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        string cutoutModeAttr = renderOutsideSafeArea ? "shortEdges" : "never";
+        string v28Styles = $$"""
+            <?xml version="1.0" encoding="utf-8"?>
+            <resources>
+              <style name="Theme.XEngine.App" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
+                <item name="android:windowLayoutInDisplayCutoutMode">{{cutoutModeAttr}}</item>
+              </style>
+              <style name="Theme.XEngine.Splash" parent="@style/Theme.XEngine.App" />
+            </resources>
+            """;
+
+        await WriteTextAsync(
+                Path.Combine(projectRoot, "Resources", "values-v28", "styles.xml"),
+                v28Styles,
                 cancellationToken)
             .ConfigureAwait(false);
     }

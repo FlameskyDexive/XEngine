@@ -1009,17 +1009,24 @@ internal static class MiniGameBootTemplate
             });
           }
 
-          function reportInitialSafeArea() {
+          function reportSafeArea(info) {
             var m = globalThis.Module || (typeof Module !== 'undefined' ? Module : null);
             if (!m || typeof m._xengine_host_safe_area !== 'function')
               return;
-            var sa = initialInfo && initialInfo.safeArea;
+            var sa = info && info.safeArea;
             if (!sa) return;
-            var left = Math.max(0, Math.round((sa.left || 0) * viewportDpr));
-            var top = Math.max(0, Math.round((sa.top || 0) * viewportDpr));
-            var right = Math.max(0, Math.round((viewportCssW - (sa.right || viewportCssW)) * viewportDpr));
-            var bottom = Math.max(0, Math.round((viewportCssH - (sa.bottom || viewportCssH)) * viewportDpr));
+            var cssW = (info && info.windowWidth) || viewportCssW;
+            var cssH = (info && info.windowHeight) || viewportCssH;
+            var dpr = (info && info.pixelRatio) || viewportDpr;
+            var left = Math.max(0, Math.round((sa.left || 0) * dpr));
+            var top = Math.max(0, Math.round((sa.top || 0) * dpr));
+            var right = Math.max(0, Math.round((cssW - (sa.right || cssW)) * dpr));
+            var bottom = Math.max(0, Math.round((cssH - (sa.bottom || cssH)) * dpr));
             m._xengine_host_safe_area(left, top, right, bottom, canvas.width, canvas.height);
+          }
+
+          function reportInitialSafeArea() {
+            reportSafeArea(initialInfo);
           }
 
           function bootMonoRuntime() {
@@ -1273,6 +1280,11 @@ internal static class MiniGameBootTemplate
               sizeCanvasToWindow();
             if (isNativeHostReady() && typeof Module._xengine_host_resize === 'function')
               Module._xengine_host_resize(canvas.width, canvas.height);
+            try {
+              var latestInfo = (res && res.safeArea) ? res
+                : (typeof P.getSystemInfoSync === 'function' ? P.getSystemInfoSync() : initialInfo);
+              reportSafeArea(latestInfo);
+            } catch (_) { }
           });
           P.onMemoryWarning(function (res) {
             const level = (res && typeof res.level === 'number') ? res.level : 0;

@@ -108,6 +108,8 @@ public sealed class IosPlatformHost : IDisposable
     private IosInputCoordinateTransform _inputTransform = IosInputCoordinateTransform.Create(1, 1, 1, 1);
     private WindowSafeAreaInsets _viewSafeAreaInsets;
     private WindowSafeAreaInsets _publishedSafeAreaInsets;
+    private int[] _viewCutoutQuads = Array.Empty<int>();
+    private Rect[] _publishedCutouts = Array.Empty<Rect>();
     private int _inputViewWidth;
     private int _inputViewHeight;
     private int _framebufferWidth;
@@ -179,6 +181,7 @@ public sealed class IosPlatformHost : IDisposable
     public IosInputHandler InputHandler => _input;
     public IosAudioHandler AudioHandler => _audio;
     public WindowSafeAreaInsets SafeAreaInsets => _publishedSafeAreaInsets;
+    public Rect[] Cutouts => _publishedCutouts.Length == 0 ? Array.Empty<Rect>() : (Rect[])_publishedCutouts.Clone();
 
     public IosPlatformHostStats Stats => new(
         Interlocked.Read(ref _renderedFrames),
@@ -248,6 +251,13 @@ public sealed class IosPlatformHost : IDisposable
 
     /// <summary>Publishes UIKit <c>safeAreaInsets</c> reported in view points.</summary>
     public void UpdateSafeAreaInsets(int left, int top, int right, int bottom, int viewWidth, int viewHeight)
+        => UpdateSafeAreaInsets(left, top, right, bottom, viewWidth, viewHeight, null);
+
+    /// <summary>Publishes UIKit <c>safeAreaInsets</c> and optional cutout quads reported in view points.</summary>
+    public void UpdateSafeAreaInsets(
+        int left, int top, int right, int bottom,
+        int viewWidth, int viewHeight,
+        int[]? cutoutRectsLeftTopRightBottom)
     {
         VerifyThread();
         _inputViewWidth = Math.Max(1, viewWidth);
@@ -257,6 +267,9 @@ public sealed class IosPlatformHost : IDisposable
             Math.Max(0, top),
             Math.Max(0, right),
             Math.Max(0, bottom));
+        _viewCutoutQuads = cutoutRectsLeftTopRightBottom is { Length: >= 4 }
+            ? (int[])cutoutRectsLeftTopRightBottom.Clone()
+            : Array.Empty<int>();
         UpdateInputTransform();
         PublishSafeArea();
     }
@@ -509,8 +522,17 @@ public sealed class IosPlatformHost : IDisposable
     private void PublishSafeArea()
     {
         _publishedSafeAreaInsets = _inputTransform.MapInsets(_viewSafeAreaInsets);
+        int quadCount = _viewCutoutQuads.Length / 4;
+        _publishedCutouts = quadCount > 0 ? new Rect[quadCount] : Array.Empty<Rect>();
+        for (int i = 0; i < quadCount; i++)
+        {
+            int o = i * 4;
+            _publishedCutouts[i] = _inputTransform.MapTopLeftRectToBottomUp(
+                _viewCutoutQuads[o], _viewCutoutQuads[o + 1],
+                _viewCutoutQuads[o + 2], _viewCutoutQuads[o + 3]);
+        }
 #if XENGINE_IOS
-        Window.NotifySafeAreaInsetsChanged(_publishedSafeAreaInsets);
+        Window.NotifySafeAreaAndCutoutsChanged(_publishedSafeAreaInsets, _publishedCutouts);
 #endif
     }
 

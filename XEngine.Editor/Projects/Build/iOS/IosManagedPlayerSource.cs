@@ -181,6 +181,13 @@ internal static class IosManagedPlayerSource
                     PublishViewMetrics(view);
                 }
 
+                public override void ViewSafeAreaInsetsDidChange()
+                {
+                    base.ViewSafeAreaInsetsDidChange();
+                    if (_host != null && View is MetalGameView view)
+                        PublishViewMetrics(view);
+                }
+
                 public override void ViewWillAppear(bool animated)
                 {
                     base.ViewWillAppear(animated);

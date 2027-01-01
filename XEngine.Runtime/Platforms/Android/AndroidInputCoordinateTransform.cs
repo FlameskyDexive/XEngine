@@ -46,6 +46,16 @@ internal readonly record struct AndroidInputCoordinateTransform(
         ScaleInset(insets.Right, ScaleX),
         ScaleInset(insets.Bottom, ScaleY));
 
+    /// <summary>Converts a view-space top-left bounding box (left, top, right, bottom) into bottom-left +Y up framebuffer pixels.</summary>
+    public Rect MapTopLeftRectToBottomUp(float left, float top, float right, float bottom)
+    {
+        float x = Math.Max(0f, left) * ScaleX;
+        float y = Math.Max(0f, top) * ScaleY;
+        float w = Math.Max(0f, right - left) * ScaleX;
+        float h = Math.Max(0f, bottom - top) * ScaleY;
+        return WindowSafeAreaInsets.FromTopLeftCutoutRect(x, y, w, h, FramebufferWidth, FramebufferHeight);
+    }
+
     private static int ScaleInset(int inset, float scale) =>
         Math.Max(0, (int)MathF.Round(Math.Max(0, inset) * scale));
 }

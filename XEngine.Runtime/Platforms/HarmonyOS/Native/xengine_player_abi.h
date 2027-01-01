@@ -112,6 +112,15 @@ void xengine_player_end_text_input(xengine_player* player);
 // Reports the physical orientation (XENGINE_PLAYER_ORIENTATION_*) the device rotated to so the
 // engine can resolve Screen.CurrentOrientation. Unknown values are ignored by the engine.
 void xengine_player_set_display_orientation(xengine_player* player, int32_t orientation);
+// Reports HarmonyOS window avoid-area insets (system bars + cutout) in view pixels.
+void xengine_player_set_safe_area_insets(
+    xengine_player* player,
+    int32_t left,
+    int32_t top,
+    int32_t right,
+    int32_t bottom,
+    int32_t view_width,
+    int32_t view_height);
 void xengine_player_destroy(xengine_player* player);
 
 #ifdef __cplusplus
