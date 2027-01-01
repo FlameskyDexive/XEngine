@@ -1,0 +1,17 @@
+{
+  "name": "com.xengine.savesystem",
+  "version": "0.1.0",
+  "displayName": "Save System",
+  "description": "Lightweight multi-slot save system for XEngine with dual JSON and binary envelopes, SHA-256 integrity checks, format versioning, distinct failure statuses, stable-ID scene state capture/restore, and an optional LocalSQL (SQLite3 Multiple Ciphers) storage adapter.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "documentationUrl": "Documentation~/index.md",
+  "changelogUrl": "CHANGELOG.md",
+  "licensesUrl": "LICENSE.md",
+  "supportedPlatforms": ["Windows", "Linux", "MacOS", "Android", "HarmonyOS", "iOS", "Web"],
+  "license": "MIT",
+  "keywords": ["xengine", "savesystem", "savegame", "persistence", "json", "binary", "localsql"],
+  "dependencies": {}
+}
