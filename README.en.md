@@ -115,3 +115,11 @@ XEngine is a hobby project maintained in one person's spare time. Improving the 
 ## 📜 License
 
 XEngine is distributed under the **MIT License** — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## 💬 Community
+
+Join the XEngine QQ Group (**`1106962336`**):
+
+<div align="center">
+  <img src="docs/readme/qq-group.png" width="230" alt="XEngine QQ Group 1106962336" />
+</div>

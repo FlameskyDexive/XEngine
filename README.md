@@ -253,6 +253,14 @@ XEngine 以 **MIT 协议**发布 —— 见 [LICENSE](LICENSE)。它衍生自 Pr
 Anthology 配套库与 Slang 编译器原生库（MIT）；上游声明完整保留于
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
+## 💬 交流群
+
+欢迎加入 XEngine QQ 交流群（群号：**`1106962336`**）：
+
+<div align="center">
+  <img src="docs/readme/qq-group.png" width="230" alt="XEngine QQ 交流群 1106962336" />
+</div>
+
 ---
 
 <div align="center"><sub>XEngine —— 为开发者，也为与开发者并肩工作的 Agent 而生。</sub></div>
