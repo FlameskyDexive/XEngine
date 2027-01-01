@@ -149,15 +149,16 @@
     <ProjectReference Include="..\ThirdParty\Jitter2\Jitter2\Jitter2.csproj" />
 
     <!-- Explicit Silk.NET subpackages instead of the giant Silk.NET metapackage or unused OpenAL
-         native binaries (audio uses miniaudioex across all platforms). -->
-    <PackageReference Include="Silk.NET.Core" Version="2.23.0" />
+         native binaries (audio uses miniaudioex across all platforms). Browser/MiniGame builds
+         use the source-owned WebGL2SilkShim instead of the 2.74 MiB Silk.NET.OpenGL + Silk.NET.Core packages. -->
+    <PackageReference Include="Silk.NET.Core" Version="2.23.0" Condition="'$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
     <PackageReference Include="Silk.NET.Maths" Version="2.23.0" />
     <PackageReference Include="Silk.NET.GLFW" Version="2.23.0" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
     <PackageReference Include="Silk.NET.Windowing.Common" Version="2.23.0" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
     <PackageReference Include="Silk.NET.Windowing.Glfw" Version="2.23.0" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
     <PackageReference Include="Silk.NET.Input.Common" Version="2.23.0" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
     <PackageReference Include="Silk.NET.Input.Glfw" Version="2.23.0" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
-    <PackageReference Include="Silk.NET.OpenGL" Version="2.23.0" Condition="'$(XEngineIncludeOpenGL)' == 'true' OR '$(IsBrowserTarget)' == 'true'" />
+    <PackageReference Include="Silk.NET.OpenGL" Version="2.23.0" Condition="'$(XEngineIncludeOpenGL)' == 'true'" />
 
     <!-- CROSS-PLATFORM: kept when Vulkan backend is compiled in. -->
     <PackageReference Include="Silk.NET.Vulkan" Version="2.23.0" Condition="'$(XEngineIncludeVulkan)' == 'true'" />
