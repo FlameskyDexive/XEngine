@@ -457,6 +457,7 @@ internal static class IosManagedPlayerSource
                         _host?.Resume();
                         StartDisplayLink();
                     });
+                    NSObject memoryWarning = center.AddObserver(UIApplication.DidReceiveMemoryWarningNotification, _ => _host?.LowMemory());
                     NSObject connected = center.AddObserver(GCController.DidConnectNotification, _ => SyncConnectedGamepads());
                     NSObject disconnected = center.AddObserver(GCController.DidDisconnectNotification, notification =>
                     {
@@ -481,7 +482,7 @@ internal static class IosManagedPlayerSource
                             AVAudioSessionInterruptionOptions.ShouldResume;
                         _host.HandleAudioInterruption(false, shouldResume);
                     });
-                    return new NotificationScope(center, background, foreground, connected, disconnected, interruption);
+                    return new NotificationScope(center, background, foreground, memoryWarning, connected, disconnected, interruption);
                 }
 
                 private void SyncConnectedGamepads()
