@@ -55,8 +55,9 @@ public sealed class BakedPhysicsMesh
         {
             Float3[] vertices = mesh.PreBakedCollisionTriangleVertices
                 ?? throw new InvalidOperationException("The Mesh declares pre-baked triangle collision but has no cooked vertices.");
-            TriangleMesh.Triangle[] indices = mesh.PreBakedCollisionTriangles
+            CookedCollisionTriangle[] cookedRecords = mesh.PreBakedCollisionTriangles
                 ?? throw new InvalidOperationException("The Mesh declares pre-baked triangle collision but has no cooked triangle records.");
+            TriangleMesh.Triangle[] indices = ToJitterTriangles(cookedRecords);
             JVector[] points = ToJVectors(vertices);
             TriangleMesh triangleMesh = TriangleMesh.FromCooked(points, indices);
             List<JTriangle> triangles = ToTriangleSoup(points, indices);
@@ -96,16 +97,56 @@ public sealed class BakedPhysicsMesh
         }
 
         Float3[]? triangleVertices = null;
-        TriangleMesh.Triangle[]? triangleRecords = null;
+        CookedCollisionTriangle[]? triangleRecords = null;
         if (preBakeTriangle)
         {
             List<JTriangle> sourceTriangles = ExtractTriangles(mesh);
             TriangleMesh cooked = new(sourceTriangles, true);
             triangleVertices = ToFloat3(cooked.Vertices);
-            triangleRecords = cooked.Indices.ToArray();
+            triangleRecords = FromJitterTriangles(cooked.Indices);
         }
 
         mesh.SetModelCollisionBake(preBakeConvex, preBakeTriangle, triangleVertices, triangleRecords, convexVertices);
+    }
+
+    internal static void ValidateCookedTriangleMesh(Float3[] vertices, CookedCollisionTriangle[] triangles)
+    {
+        _ = TriangleMesh.FromCooked(ToJVectors(vertices), ToJitterTriangles(triangles));
+    }
+
+    private static TriangleMesh.Triangle[] ToJitterTriangles(CookedCollisionTriangle[] records)
+    {
+        var result = new TriangleMesh.Triangle[records.Length];
+        for (int i = 0; i < records.Length; i++)
+        {
+            CookedCollisionTriangle r = records[i];
+            result[i] = new TriangleMesh.Triangle(r.IndexA, r.IndexB, r.IndexC)
+            {
+                NeighborA = r.NeighborA,
+                NeighborB = r.NeighborB,
+                NeighborC = r.NeighborC,
+                Normal = new JVector(r.Normal.X, r.Normal.Y, r.Normal.Z),
+            };
+        }
+        return result;
+    }
+
+    private static CookedCollisionTriangle[] FromJitterTriangles(ReadOnlySpan<TriangleMesh.Triangle> triangles)
+    {
+        var result = new CookedCollisionTriangle[triangles.Length];
+        for (int i = 0; i < triangles.Length; i++)
+        {
+            TriangleMesh.Triangle t = triangles[i];
+            result[i] = new CookedCollisionTriangle(
+                t.IndexA,
+                t.IndexB,
+                t.IndexC,
+                t.NeighborA,
+                t.NeighborB,
+                t.NeighborC,
+                new Float3((float)t.Normal.X, (float)t.Normal.Y, (float)t.Normal.Z));
+        }
+        return result;
     }
 
     private static List<JTriangle> ToTriangleSoup(JVector[] vertices, TriangleMesh.Triangle[] indices)

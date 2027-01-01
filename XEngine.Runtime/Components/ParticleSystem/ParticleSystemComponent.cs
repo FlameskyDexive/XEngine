@@ -338,7 +338,7 @@ public class ParticleSystemComponent : MonoBehaviour
         SubEmitters.TickAttachedEmitters(deltaTime, _random);
 
         // Update collisions (bulk operation for efficiency)
-        if (Collision.Enabled)
+        if (Collision.Enabled && XEngine.Runtime.Build.RuntimeFeatureSwitches.IsPhysics3DEnabled)
         {
             Collision.UpdateCollisions(_particles, GameObject.Scene?.Physics, deltaTime, Transform, SimulationSpace);
 

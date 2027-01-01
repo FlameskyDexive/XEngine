@@ -8,13 +8,26 @@ using System.IO;
 using System.IO.Compression;
 
 using XEngine.Echo;
+using XEngine.Runtime.Build;
 using XEngine.Vector;
-using Jitter2.Collision.Shapes;
-using Jitter2.LinearMath;
 
 using static XEngine.Runtime.VertexFormat;
 
 namespace XEngine.Runtime.Resources;
+
+/// <summary>
+/// Engine-owned cooked triangle adjacency record persisted on <see cref="Mesh"/> so
+/// <see cref="Mesh"/> carries no direct dependency on <c>Jitter2</c> and ILLink can trim
+/// 3D physics cleanly when <c>XEngine.Features.EnablePhysics3D</c> is disabled.
+/// </summary>
+internal readonly record struct CookedCollisionTriangle(
+    int IndexA,
+    int IndexB,
+    int IndexC,
+    int NeighborA,
+    int NeighborB,
+    int NeighborC,
+    Float3 Normal);
 
 public enum IndexFormat : byte
 {
@@ -601,14 +614,14 @@ public class Mesh : EngineObject, ISerializable
     private int lastIndexCount = 0;
     private VertexFormat lastVertexLayout = null;
 
-    /// <summary>Cached physics bake (see <see cref="PhysicsWorld.BakeMesh"/>).</summary>
-    internal BakedPhysicsMesh? BakedPhysics;
+    /// <summary>Cached physics bake (see <see cref="PhysicsWorld.BakeMesh"/>). Stored as object to avoid rooting Jitter2 when 3D physics is trimmed.</summary>
+    internal object? BakedPhysics;
 
     private bool _preBakeConvexCollisionMesh;
     private bool _preBakeTriangleCollisionMesh;
     private int? _importedLodLevelCount;
     private Float3[]? _preBakedCollisionTriangleVertices;
-    private TriangleMesh.Triangle[]? _preBakedCollisionTriangles;
+    private CookedCollisionTriangle[]? _preBakedCollisionTriangles;
     private Float3[]? _preBakedCollisionConvexVertices;
 
     /// <summary>Whether this imported Mesh carries persisted convex collision input.</summary>
@@ -625,7 +638,7 @@ public class Mesh : EngineObject, ISerializable
     public int? ImportedLodLevelCount { get { EnsureNotDisposed(); return _importedLodLevelCount; } }
 
     internal Float3[]? PreBakedCollisionTriangleVertices => _preBakedCollisionTriangleVertices;
-    internal TriangleMesh.Triangle[]? PreBakedCollisionTriangles => _preBakedCollisionTriangles;
+    internal CookedCollisionTriangle[]? PreBakedCollisionTriangles => _preBakedCollisionTriangles;
     internal Float3[]? PreBakedCollisionConvexVertices => _preBakedCollisionConvexVertices;
 
     /// <summary>Set source-reported model LOD metadata without changing geometry-derived caches.</summary>
@@ -640,7 +653,7 @@ public class Mesh : EngineObject, ISerializable
 
     /// <summary>Set importer-owned collision data and invalidate derived physics caches.</summary>
     internal void SetModelCollisionBake(bool preBakeConvex, bool preBakeTriangle,
-        Float3[]? triangleVertices, TriangleMesh.Triangle[]? triangles, Float3[]? convexVertices)
+        Float3[]? triangleVertices, CookedCollisionTriangle[]? triangles, Float3[]? convexVertices)
     {
         EnsureNotDisposed();
         if (preBakeTriangle != (triangleVertices != null) || preBakeTriangle != (triangles != null))
@@ -652,7 +665,7 @@ public class Mesh : EngineObject, ISerializable
         _preBakeConvexCollisionMesh = preBakeConvex;
         _preBakeTriangleCollisionMesh = preBakeTriangle;
         _preBakedCollisionTriangleVertices = triangleVertices == null ? null : (Float3[])triangleVertices.Clone();
-        _preBakedCollisionTriangles = triangles == null ? null : (TriangleMesh.Triangle[])triangles.Clone();
+        _preBakedCollisionTriangles = triangles == null ? null : (CookedCollisionTriangle[])triangles.Clone();
         _preBakedCollisionConvexVertices = convexVertices == null ? null : (Float3[])convexVertices.Clone();
     }
 
@@ -698,7 +711,7 @@ public class Mesh : EngineObject, ISerializable
         return result;
     }
 
-    private static byte[] SerializeCookedTriangleMesh(Float3[] vertices, TriangleMesh.Triangle[] triangles)
+    private static byte[] SerializeCookedTriangleMesh(Float3[] vertices, CookedCollisionTriangle[] triangles)
     {
         using MemoryStream stream = new();
         using BinaryWriter writer = new(stream);
@@ -712,22 +725,22 @@ public class Mesh : EngineObject, ISerializable
         writer.Write(triangles.Length);
         for (int i = 0; i < triangles.Length; i++)
         {
-            TriangleMesh.Triangle triangle = triangles[i];
+            CookedCollisionTriangle triangle = triangles[i];
             writer.Write(triangle.IndexA);
             writer.Write(triangle.IndexB);
             writer.Write(triangle.IndexC);
             writer.Write(triangle.NeighborA);
             writer.Write(triangle.NeighborB);
             writer.Write(triangle.NeighborC);
-            writer.Write((float)triangle.Normal.X);
-            writer.Write((float)triangle.Normal.Y);
-            writer.Write((float)triangle.Normal.Z);
+            writer.Write(triangle.Normal.X);
+            writer.Write(triangle.Normal.Y);
+            writer.Write(triangle.Normal.Z);
         }
         return stream.ToArray();
     }
 
     private static void DeserializeCookedTriangleMesh(EchoObject value, out Float3[] vertices,
-        out TriangleMesh.Triangle[] triangles)
+        out CookedCollisionTriangle[] triangles)
     {
         const string key = "BakedTriangleCollisionMesh";
         if (value.TagType != EchoType.ByteArray)
@@ -755,27 +768,20 @@ public class Mesh : EngineObject, ISerializable
         long expectedBytes = stream.Position + (long)triangleCount * (6 * sizeof(int) + 3 * sizeof(float));
         if (triangleCount < 0 || expectedBytes != bytes.Length)
             throw new InvalidDataException($"{key} has an invalid triangle count or payload length.");
-        triangles = new TriangleMesh.Triangle[triangleCount];
+        triangles = new CookedCollisionTriangle[triangleCount];
         for (int i = 0; i < triangleCount; i++)
         {
-            var triangle = new TriangleMesh.Triangle(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32())
-            {
-                NeighborA = reader.ReadInt32(),
-                NeighborB = reader.ReadInt32(),
-                NeighborC = reader.ReadInt32(),
-                Normal = new JVector(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle()),
-            };
-            triangles[i] = triangle;
+            triangles[i] = new CookedCollisionTriangle(
+                reader.ReadInt32(),
+                reader.ReadInt32(),
+                reader.ReadInt32(),
+                reader.ReadInt32(),
+                reader.ReadInt32(),
+                reader.ReadInt32(),
+                new Float3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle()));
         }
-        _ = TriangleMesh.FromCooked(ToJVectors(vertices), triangles);
-    }
-
-    private static JVector[] ToJVectors(Float3[] vertices)
-    {
-        JVector[] result = new JVector[vertices.Length];
-        for (int i = 0; i < vertices.Length; i++)
-            result[i] = new JVector(vertices[i].X, vertices[i].Y, vertices[i].Z);
-        return result;
+        if (RuntimeFeatureSwitches.IsPhysics3DEnabled)
+            BakedPhysicsMesh.ValidateCookedTriangleMesh(vertices, triangles);
     }
 
     private static bool ReadOptionalBoolean(EchoObject owner, string key)

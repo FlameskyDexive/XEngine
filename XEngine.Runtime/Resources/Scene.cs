@@ -8,6 +8,7 @@ using System.Linq;
 using XEngine.Echo;
 using XEngine.PaperUI;
 using XEngine.Runtime.Rendering;
+using XEngine.Runtime.Build;
 using XEngine.Runtime.SceneManagement;
 using XEngine.Vector;
 
@@ -250,8 +251,10 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     // asset thumbnails) should not pay for a Jitter2 world (4 unmanaged partitioned buffers +
     // dynamic tree) plus a Box2D world, nor step them every FixedUpdate. First touch of the
     // Physics/Physics2D property creates the world; an untouched world skips stepping entirely.
-    private PhysicsWorld? _physics;
-    private PhysicsWorld2D? _physics2D;
+    // Stored as object? and gated by RuntimeFeatureSwitches.EnablePhysics3D / EnablePhysics2D
+    // so ILLink can trim Jitter2 (3D) or Box2D.NET (2D) completely when unused.
+    private object? _physics;
+    private object? _physics2D;
 
     [SerializeIgnore]
     private ScenePhysicsSettings? _physicsSettings;
@@ -262,16 +265,20 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         _physicsSettings = settings;
         if (UsesSharedPhysics3D || UsesSharedPhysics2D)
             SceneManager.ConfigureDefaultPhysics(settings);
-        if (_physics != null) settings.Apply(_physics);
-        if (_physics2D != null) settings.Apply(_physics2D);
+        if (RuntimeFeatureSwitches.IsPhysics3DEnabled && _physics is PhysicsWorld world3D)
+            settings.Apply(world3D);
+        if (RuntimeFeatureSwitches.IsPhysics2DEnabled && _physics2D is PhysicsWorld2D world2D)
+            settings.Apply(world2D);
     }
 
     internal void ConfigurePhysicsLocalOnly(ScenePhysicsSettings settings)
     {
         EnsureNotDisposed();
         _physicsSettings = settings;
-        if (_physics != null) settings.Apply(_physics);
-        if (_physics2D != null) settings.Apply(_physics2D);
+        if (RuntimeFeatureSwitches.IsPhysics3DEnabled && _physics is PhysicsWorld world3D)
+            settings.Apply(world3D);
+        if (RuntimeFeatureSwitches.IsPhysics2DEnabled && _physics2D is PhysicsWorld2D world2D)
+            settings.Apply(world2D);
     }
 
     public PhysicsWorld Physics
@@ -279,14 +286,17 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         get
         {
             EnsureNotDisposed();
+            if (!RuntimeFeatureSwitches.IsPhysics3DEnabled)
+                throw new NotSupportedException("3D physics was stripped by XEngine.Features.EnablePhysics3D=false.");
             if (UsesSharedPhysics3D)
                 return SceneManager.GetOrCreateDefaultPhysics();
             if (_physics == null)
             {
-                _physics = new PhysicsWorld();
-                _physicsSettings?.Apply(_physics);
+                var world = new PhysicsWorld();
+                _physicsSettings?.Apply(world);
+                _physics = world;
             }
-            return _physics;
+            return (PhysicsWorld)_physics;
         }
     }
 
@@ -296,14 +306,17 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         get
         {
             EnsureNotDisposed();
+            if (!RuntimeFeatureSwitches.IsPhysics2DEnabled)
+                throw new NotSupportedException("2D physics was stripped by XEngine.Features.EnablePhysics2D=false.");
             if (UsesSharedPhysics2D)
                 return SceneManager.GetOrCreateDefaultPhysics2D();
             if (_physics2D == null)
             {
-                _physics2D = new PhysicsWorld2D();
-                _physicsSettings?.Apply(_physics2D);
+                var world = new PhysicsWorld2D();
+                _physicsSettings?.Apply(world);
+                _physics2D = world;
             }
-            return _physics2D;
+            return (PhysicsWorld2D)_physics2D;
         }
     }
 
@@ -1186,8 +1199,12 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 #endif
 
         // Clear private physics worlds owned exclusively by this scene (never touches SceneManager's shared world).
-        _physics?.Clear();
-        _physics2D?.Clear();
+        if (RuntimeFeatureSwitches.IsPhysics3DEnabled && _physics is PhysicsWorld localWorld3D)
+            localWorld3D.Clear();
+        if (RuntimeFeatureSwitches.IsPhysics2DEnabled && _physics2D is PhysicsWorld2D localWorld2D)
+            localWorld2D.Clear();
+        _physics = null;
+        _physics2D = null;
         _physicsSettings = null;
 
         // Dispose all GameObjects which will also remove them from the scene. Dispose() (not the raw
@@ -1384,15 +1401,21 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
         // A solver blow up (NaN or Inf transforms, degenerate collider) must not crash the frame.
         // Worlds that were never touched (no bodies, colliders or queries) do not step at all.
-        PhysicsWorld? world3D = UsesSharedPhysics3D ? SceneManager.DefaultPhysics : _physics;
-        if (world3D != null)
-            try { world3D.Update(); }
-        catch (Exception ex) { Debug.LogError($"[Physics] Step threw and was skipped this frame: {ex.Message}\n{ex.StackTrace}"); }
+        if (RuntimeFeatureSwitches.IsPhysics3DEnabled)
+        {
+            PhysicsWorld? world3D = UsesSharedPhysics3D ? SceneManager.DefaultPhysics : _physics as PhysicsWorld;
+            if (world3D != null)
+                try { world3D.Update(); }
+                catch (Exception ex) { Debug.LogError($"[Physics] Step threw and was skipped this frame: {ex.Message}\n{ex.StackTrace}"); }
+        }
 
-        PhysicsWorld2D? world2D = UsesSharedPhysics2D ? SceneManager.DefaultPhysics2D : _physics2D;
-        if (world2D != null)
-            try { world2D.Update(); }
-        catch (Exception ex) { Debug.LogError($"[Physics2D] Step threw and was skipped this frame: {ex.Message}\n{ex.StackTrace}"); }
+        if (RuntimeFeatureSwitches.IsPhysics2DEnabled)
+        {
+            PhysicsWorld2D? world2D = UsesSharedPhysics2D ? SceneManager.DefaultPhysics2D : _physics2D as PhysicsWorld2D;
+            if (world2D != null)
+                try { world2D.Update(); }
+                catch (Exception ex) { Debug.LogError($"[Physics2D] Step threw and was skipped this frame: {ex.Message}\n{ex.StackTrace}"); }
+        }
 
         // Same mid-step disposal hazard as Update: a fixed-step callback can load a scene.
         if (IsDisposed) return;
@@ -1405,12 +1428,12 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     internal void StepLocalPhysicsOnly()
     {
         if (IsDisposed) return;
-        if (_physics != null)
-            try { _physics.Update(); }
+        if (RuntimeFeatureSwitches.IsPhysics3DEnabled && _physics is PhysicsWorld localWorld3D)
+            try { localWorld3D.Update(); }
             catch (Exception ex) { Debug.LogError($"[Physics] Local step threw and was skipped this frame: {ex.Message}\n{ex.StackTrace}"); }
 
-        if (_physics2D != null)
-            try { _physics2D.Update(); }
+        if (RuntimeFeatureSwitches.IsPhysics2DEnabled && _physics2D is PhysicsWorld2D localWorld2D)
+            try { localWorld2D.Update(); }
             catch (Exception ex) { Debug.LogError($"[Physics2D] Local step threw and was skipped this frame: {ex.Message}\n{ex.StackTrace}"); }
     }
 

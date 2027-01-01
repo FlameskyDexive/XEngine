@@ -78,8 +78,7 @@ public partial class PhysicsWorld
 
         lock (mesh)
         {
-            var cached = mesh.BakedPhysics;
-            if (cached != null && cached.Version == mesh.Version)
+            if (mesh.BakedPhysics is BakedPhysicsMesh cached && cached.Version == mesh.Version)
                 return cached;
         }
 
@@ -89,8 +88,7 @@ public partial class PhysicsWorld
 
         lock (mesh)
         {
-            var cached = mesh.BakedPhysics;
-            if (cached != null && cached.Version == mesh.Version)
+            if (mesh.BakedPhysics is BakedPhysicsMesh cached && cached.Version == mesh.Version)
                 return cached; // another thread baked the current version meanwhile
             mesh.BakedPhysics = baked;
             return baked;

@@ -7,6 +7,7 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using XEngine.PaperUI;
 using XEngine.Runtime.Rendering;
+using XEngine.Runtime.Build;
 using XEngine.Runtime.Resources;
 
 namespace XEngine.Runtime.SceneManagement;
@@ -36,8 +37,8 @@ public static class SceneManager
     private static Scene? s_activeScene;
     private static Scene? s_dontDestroyOnLoadScene;
 
-    private static PhysicsWorld? s_defaultPhysics;
-    private static PhysicsWorld2D? s_defaultPhysics2D;
+    private static object? s_defaultPhysics;
+    private static object? s_defaultPhysics2D;
     private static ScenePhysicsSettings? s_defaultPhysicsSettings;
 
     /// <summary>Total number of currently managed scenes (excluding the persistent DontDestroyOnLoad scene).</summary>
@@ -198,50 +199,58 @@ public static class SceneManager
 
     // ---- Shared Default Physics Worlds ----
 
-    internal static PhysicsWorld? DefaultPhysics => s_defaultPhysics;
-    internal static PhysicsWorld2D? DefaultPhysics2D => s_defaultPhysics2D;
+    internal static PhysicsWorld? DefaultPhysics =>
+        RuntimeFeatureSwitches.IsPhysics3DEnabled ? s_defaultPhysics as PhysicsWorld : null;
+    internal static PhysicsWorld2D? DefaultPhysics2D =>
+        RuntimeFeatureSwitches.IsPhysics2DEnabled ? s_defaultPhysics2D as PhysicsWorld2D : null;
     internal static ScenePhysicsSettings? DefaultPhysicsSettings => s_defaultPhysicsSettings;
 
     internal static PhysicsWorld GetOrCreateDefaultPhysics()
     {
+        if (!RuntimeFeatureSwitches.IsPhysics3DEnabled)
+            throw new NotSupportedException("3D physics was stripped by XEngine.Features.EnablePhysics3D=false.");
         if (s_defaultPhysics == null)
         {
-            s_defaultPhysics = new PhysicsWorld();
-            s_defaultPhysicsSettings?.Apply(s_defaultPhysics);
+            var world = new PhysicsWorld();
+            s_defaultPhysicsSettings?.Apply(world);
+            s_defaultPhysics = world;
         }
-        return s_defaultPhysics;
+        return (PhysicsWorld)s_defaultPhysics;
     }
 
     internal static PhysicsWorld2D GetOrCreateDefaultPhysics2D()
     {
+        if (!RuntimeFeatureSwitches.IsPhysics2DEnabled)
+            throw new NotSupportedException("2D physics was stripped by XEngine.Features.EnablePhysics2D=false.");
         if (s_defaultPhysics2D == null)
         {
-            s_defaultPhysics2D = new PhysicsWorld2D();
-            s_defaultPhysicsSettings?.Apply(s_defaultPhysics2D);
+            var world = new PhysicsWorld2D();
+            s_defaultPhysicsSettings?.Apply(world);
+            s_defaultPhysics2D = world;
         }
-        return s_defaultPhysics2D;
+        return (PhysicsWorld2D)s_defaultPhysics2D;
     }
 
     internal static void ConfigureDefaultPhysics(ScenePhysicsSettings settings)
     {
         s_defaultPhysicsSettings = settings;
-        if (s_defaultPhysics != null)
-            settings.Apply(s_defaultPhysics);
-        if (s_defaultPhysics2D != null)
-            settings.Apply(s_defaultPhysics2D);
+        if (RuntimeFeatureSwitches.IsPhysics3DEnabled && s_defaultPhysics is PhysicsWorld world3D)
+            settings.Apply(world3D);
+        if (RuntimeFeatureSwitches.IsPhysics2DEnabled && s_defaultPhysics2D is PhysicsWorld2D world2D)
+            settings.Apply(world2D);
     }
 
     internal static void StepSharedPhysics()
     {
-        if (s_defaultPhysics != null)
+        if (RuntimeFeatureSwitches.IsPhysics3DEnabled && s_defaultPhysics is PhysicsWorld world3D)
         {
-            try { s_defaultPhysics.Update(); }
+            try { world3D.Update(); }
             catch (Exception ex) { Debug.LogError($"[Physics] Shared step threw and was skipped this frame: {ex.Message}\n{ex.StackTrace}"); }
         }
 
-        if (s_defaultPhysics2D != null)
+        if (RuntimeFeatureSwitches.IsPhysics2DEnabled && s_defaultPhysics2D is PhysicsWorld2D world2D)
         {
-            try { s_defaultPhysics2D.Update(); }
+            try { world2D.Update(); }
             catch (Exception ex) { Debug.LogError($"[Physics2D] Shared step threw and was skipped this frame: {ex.Message}\n{ex.StackTrace}"); }
         }
     }
@@ -546,9 +555,11 @@ public static class SceneManager
                 DisposeManagedScene(ddol, fireUnloaded: false);
         }
 
-        s_defaultPhysics?.Clear();
+        if (RuntimeFeatureSwitches.IsPhysics3DEnabled && s_defaultPhysics is PhysicsWorld sharedWorld3D)
+            sharedWorld3D.Clear();
         s_defaultPhysics = null;
-        s_defaultPhysics2D?.Clear();
+        if (RuntimeFeatureSwitches.IsPhysics2DEnabled && s_defaultPhysics2D is PhysicsWorld2D sharedWorld2D)
+            sharedWorld2D.Clear();
         s_defaultPhysics2D = null;
         s_defaultPhysicsSettings = null;
 

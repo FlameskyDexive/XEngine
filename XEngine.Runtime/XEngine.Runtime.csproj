@@ -132,7 +132,7 @@
 
     <!-- Vendored Anthology libraries (formerly external XEngine.* NuGet packages).
          Consumed as source via ProjectReference to ThirdParty/ for a self-contained build. -->
-    <ProjectReference Include="..\ThirdParty\Clay\Clay\Clay.csproj" />
+    <ProjectReference Include="..\ThirdParty\Clay\Clay\Clay.csproj" Condition="'$(IsPlayerRuntimeBuild)' != 'true'" />
     <ProjectReference Include="..\ThirdParty\Echo\Echo\Echo.csproj" />
     <!-- Echo serializer source generator: compiles [GenerateSerializer] types' ISerializable
          implementations (Transform + high-frequency built-in components), replacing per-field
@@ -174,7 +174,13 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(IsPlayerRuntimeBuild)' == 'true'">
+    <Compile Remove="AssetImporting\ClayBackedImporter.cs" />
     <Compile Remove="AssetImporting\LightmapUVGenerator.cs" />
+    <Compile Remove="AssetImporting\ModelImporter.cs" />
+    <Compile Remove="AssetImporting\ModelMeshOrderOptimizer.cs" />
+    <Compile Remove="AssetImporting\ModelNormalWeights.cs" />
+    <Compile Remove="AssetImporting\ModelSkinPalette.cs" />
+    <Compile Remove="AssetImporting\ModelTangentSpace.cs" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(XEngineIncludeVulkan)' != 'true'">
