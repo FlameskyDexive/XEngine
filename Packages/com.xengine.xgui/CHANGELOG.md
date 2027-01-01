@@ -1,9 +1,12 @@
 # Changelog
 
-## [0.2.0] - 2026-12-17
+## [0.2.1] - 2027-01-01
 
 - Added `GridView` (2D fixed-column/row virtualized grid with four corner arrangements, uniform cell spacing/padding, optional cross-axis scrolling, row/column lookup & refresh, `ScrollToRowColumn`, and 2D snap-to-cell) and `StaggeredGridView` (masonry/waterfall virtualized grid with per-group Fenwick trees, shortest-group placement, auto-fit cross size, custom group offsets, and variable-size reflow).
-- Completed `ListView` snap/loop/viewport APIs (`SnapNearestChanged`, `SnapFinished`, `GetItemStart`, `GetItemEnd`, `GetItemViewportOffset`, `IsItemInViewport`), added `ScrollRect.IsDragging` and immediate `ComputedRect` synchronization inside `ScrollRect.SetContentPosition`, and added creation menus, default templates, and custom inspectors for `ListView`, `GridView`, and `StaggeredGridView`.
+- Completed `ListView` snap/loop/viewport APIs (`SnapNearestChanged`, `SnapFinished`, `GetItemStart`, `GetItemEnd`, `GetItemViewportOffset`, `IsItemInViewport`), added `ScrollRect.IsDragging` and immediate `ComputedRect` synchronization inside `ScrollRect.SetContentPosition`, restored template `SizeDelta` on `ItemPool.Get()`, and added creation menus, default templates, and custom inspectors for `ListView`, `GridView`, and `StaggeredGridView`.
+
+## [0.2.0] - 2026-12-17
+
 - Added `GraphicRaycaster` (`IUICanvasRaycaster` host contract with `IgnoreReversedGraphics` and `BlockingObjects`), `InputSystemUIInputModule`, and `UITween` (zero-allocation `XTask`-based UI animation helpers on `Time.UnscaledDeltaTime`).
 - Fixed `EventSystem` click/drag/selection semantics: common `IPointerClickHandler` ancestor matching, drag gated on actual `IBeginDragHandler`/`IDragHandler` presence, click-empty-space deselect, `IsPointerOverGameObject`, `FirstSelectedGameObject`, and `UIRaycaster` wiring of 2-level nested `RectMask` clip hit-testing and `UIBehaviour.IsRaycastLocationValid` (`Image.AlphaHitTestMinimumThreshold`).
 - Fixed `GraphicRegistry.RemoveFromCanvas` host-candidate memory leak, split separate sort dirty sets, and replaced per-call O(N) ownership scans with O(1) `CanvasRegistry.HierarchyVersion` tracking.
