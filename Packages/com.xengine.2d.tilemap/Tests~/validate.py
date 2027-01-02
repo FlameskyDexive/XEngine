@@ -202,6 +202,8 @@ def check(root, graphics, output, upgrade_from=None):
         assert not state["hasWindow"] and state["graphicsDevice"].lower() == graphics, state
         cli("stop")
         assert capture() == expected, "Stop changed output"
+        # Stop restores a snapshot without a scene path. Give the brush edits a save target for close.
+        cli("scene", "save-as", "Scenes/Brushes.scene")
         cli("component", "add", "Probe", "AtlasProbe")
         atlas = Path(cli("screenshot")["path"])
         assert atlas.read_bytes() != expected, "custom atlas did not render"

@@ -543,19 +543,33 @@ public sealed class PainterChecks : MonoBehaviour
                 Pointer(x, y);
             }
 
-            Click(154, 288); // Collider Type
+            // Tabs can move when palette actions are added. Hit the actual laid-out control.
+            void ClickTab(string label)
+            {
+                for (int i = 0; i < paper.ElementCount; i++)
+                {
+                    ref var tab = ref paper.GetElementData(i);
+                    if (!tab.Visible || tab.Paragraph != label) continue;
+                    var center = tab.LayoutRect.Center;
+                    Click((int)center.X, (int)center.Y);
+                    return;
+                }
+                throw new InvalidOperationException($"Missing palette tab: {label}");
+            }
+
+            ClickTab(TerrainPainter.Ui("碰撞", "Collider Type"));
             int initialRules = collider.Rules.Count;
             Drag(22, 130, 182, 130);
             Expect(collider.Rules.Count == initialRules + 5 && collider.Rules[^1].Shape == TileCollisionShape.Empty &&
                 collider.Rules.Exists(r => r.Id == 18 && r.Source == TileCollisionSource.AtlasTile), "continuous atlas collision paint");
-            Click(50, 288); // Animated Tile
+            ClickTab(TerrainPainter.Ui("动画砖", "Animated Tile"));
             Drag(22, 130, 102, 130);
             Expect(TileTools.Width == 3 && TileTools.Height == 1, "frame selection drag");
             Click(337, 315);
             Expect(TileTools.Asset is AnimatedTile { FrameCount: 3 } && TileTools.Mode == TileMode.Freehand &&
                 ReferenceEquals(Selection.ActiveObject, map.GameObject), "create animation and resume painting");
             TileTools.Terrain(1);
-            Click(382, 288); // Terrain
+            ClickTab(TerrainPainter.Ui("地形规则", "Terrain"));
             Drag(22, 130, 142, 250);
             Click(320, 315);
             Expect(map.Brushes[^1].Id == TileTools.Value && map.Brushes[^1].Mode == TerrainMode.Sides &&
@@ -563,7 +577,7 @@ public sealed class PainterChecks : MonoBehaviour
             // Pick a raw tile to start a new brush with tiles in arbitrary order.
             Click(114, 80); // Atlas
             Click(22, 130);
-            Click(382, 288); // Terrain
+            ClickTab(TerrainPainter.Ui("地形规则", "Terrain"));
             Click(52, 315);  // Paint Rules
             int oldBrushes = map.Brushes.Count;
             Click(474, 139); // tile 6, no neighbors, also the fallback
@@ -611,14 +625,14 @@ public sealed class PainterChecks : MonoBehaviour
                 [4] = new(Neighbours.West, (Neighbours)15)
             });
             Click(114, 80);
-            Click(382, 288);
+            ClickTab(TerrainPainter.Ui("地形规则", "Terrain"));
             Click(52, 315);
             Pointer(282, 139, PaperMouseBtn.Right, true);
             Pointer(282, 139, PaperMouseBtn.Right, false);
             var diagonal = map.Brushes[^1].Rules[0];
             Expect(map.Brushes.Count == oldBrushes + 1 && diagonal.Tile == 3 &&
                 diagonal.Required == Neighbours.NorthWest && (int)diagonal.Forbidden == 127, "mixed-mode edge erase");
-            Click(382, 288);
+            ClickTab(TerrainPainter.Ui("地形规则", "Terrain"));
             Click(52, 315);
             Click(282, 115); // NE corner of tile 3
             Expect(map.Brushes[^1].Rules[0].Required == (Neighbours.NorthWest | Neighbours.NorthEast),
