@@ -67,6 +67,10 @@ public partial class AnimatorWindow : DockPanel, IScriptReloadCleanup
     private bool _behaviourPicker;
     private static List<Type>? _behaviourTypes;
 
+    // The inspector can be closed before reload, so panel cleanup alone is insufficient.
+    [OnAssemblyUnload]
+    internal static void ClearBehaviourTypes() => _behaviourTypes = null;
+
     private readonly List<GraphNode> _nodes = new();
     private readonly List<GraphConnection> _wires = new();
     private readonly NodeGraphController _ctrl = new();

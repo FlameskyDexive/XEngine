@@ -18,6 +18,8 @@ Retrieve any baseline file with `git show v2.8.6:Paper/<path>`.
 - **`ElementBuilder.cs`** (+~420 local): builder API extensions consumed by the editor.
 - **Stateful event handlers**: `Events/StatefulHandlers.cs` (new) — `SfFocusChange` and friends;
   `Paper.Input.cs`/`Paper.Interaction.cs` fire them alongside upstream events.
+- **Script reload**: `Paper.ElementStorage.cs` discards active and stale element callbacks between
+  frames and clears shared handler pools so plugin types can unload even after a window closes.
 - **Style typed writes**: `Paper.StyleValues.cs`/`Paper.Styles.cs` local rework.
 - Local tests: `ChildIndexPoolTests`, `FollowUpFrameTests`, `RenderCommandPoolTests`,
   `StatefulHandlerTests`, `StyleTypedWriteTests` (all XEngine-only).

@@ -3141,6 +3141,8 @@ internal sealed class StandardRenderPipeline : RenderPipeline
 
     // ─────────────────────── UI ───────────────────────
 
+    // Release nodes at the end of each pass: after Stop there may be no next UI pass
+    // to drop the last frame's canvas and its collectible script components.
     private static readonly List<CanvasRenderNode> s_uiTmp = new(64);
     private readonly UIBatchComposer _uiOverlayBatches = new();
     private readonly UIBatchComposer _uiWorldBatches = new();
@@ -3195,7 +3197,6 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         CanvasRegistry.ScreenSizeOverride = new Float2(uiWidth, uiHeight);
         try
         {
-            s_uiTmp.Clear();
             bool multiScene = _frameContext.Camera != null
                 && ShouldCollectMultiScene(_frameContext.Camera, _frameContext.Camera.RenderScene, in data);
             using (s_overlayMarker.Auto())
@@ -3245,6 +3246,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         }
         finally
         {
+            s_uiTmp.Clear();
             CanvasRegistry.ScreenSizeOverride = prevOverride;
         }
     }
@@ -3265,7 +3267,6 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             CanvasRegistry.ScreenSizeOverride = new Float2(css.PixelWidth, css.PixelHeight);
         try
         {
-            s_uiTmp.Clear();
             bool multiScene = _frameContext.Camera != null
                 && ShouldCollectMultiScene(_frameContext.Camera, _frameContext.Camera.RenderScene, in data);
             if (data.IsSceneView)
@@ -3290,6 +3291,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         }
         finally
         {
+            s_uiTmp.Clear();
             CanvasRegistry.ScreenSizeOverride = prevOverride;
         }
     }

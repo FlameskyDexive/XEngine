@@ -937,6 +937,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
 
     public void OnScriptReloadCleanup()
     {
+        _gamePaper?.DiscardFrameForReload();
         if (_ownsSimulatedDisplay)
         {
             _ownsSimulatedDisplay = false;

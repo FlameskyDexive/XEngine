@@ -134,6 +134,35 @@ public partial class Paper
         _idToIndex.Clear();
     }
 
+    /// <summary>
+    /// Discard the previous frame between frames before unloading plugin code. Slots outside
+    /// ElementCount can still own callbacks from a larger frame. Don't recycle those captures.
+    /// Persistent styles, focus and per-ID widget state survive the next frame rebuild.
+    /// </summary>
+    public void DiscardFrameForReload()
+    {
+        ClearElements();
+        Array.Clear(_elements, 0, _elements.Length);
+        _elementStack.Clear();
+        InitializeRootElement(_width, _height);
+        _rootElementHandle = GetRootElementHandle();
+        _elementStack.Push(_rootElementHandle);
+        RequestFollowUpFrame();
+    }
+
+    /// <summary>Release captured values and plugin types from the shared pools of all surfaces.</summary>
+    public static void ClearHandlerPoolsForReload()
+    {
+        StatefulPools<IClickStateful>.Clear();
+        StatefulPools<IDragStateful>.Clear();
+        StatefulPools<IScrollStateful>.Clear();
+        StatefulPools<IElementStateful>.Clear();
+        StatefulPools<IKeyStateful>.Clear();
+        StatefulPools<ITextStateful>.Clear();
+        StatefulPools<IFocusStateful>.Clear();
+        StatefulPools<IPostLayoutStateful>.Clear();
+    }
+
     // Helper method to find element by ID. O(1) via _idToIndex, with an ID re-check so a stale/reused
     // slot can never resolve to the wrong element.
     /// <summary> Returns an ElementHandle for the element with the given numeric ID, or an invalid handle if no element with that ID exists. </summary>

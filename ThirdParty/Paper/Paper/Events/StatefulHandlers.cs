@@ -36,6 +36,12 @@ namespace XEngine.PaperUI
     {
         private static readonly Dictionary<Type, Stack<object>> s_pools = new();
 
+        // Both a closed generic bridge type and its last captured value can own plugin code.
+        internal static void Clear()
+        {
+            lock (s_pools) s_pools.Clear();
+        }
+
         public static TConcrete Rent<TConcrete>() where TConcrete : TInterface, new()
         {
             lock (s_pools)

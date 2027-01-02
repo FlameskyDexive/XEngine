@@ -38,6 +38,9 @@ public class TransitionAssetEditor : AssetImporterEditor
 
     private static List<Type>? _transitionTypes;
 
+    [OnAssemblyUnload]
+    internal static void ClearTransitionTypes() => _transitionTypes = null;
+
     private Guid _currentGuid;
     private bool _dirty;
 

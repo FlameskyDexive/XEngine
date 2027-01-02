@@ -494,7 +494,7 @@ public abstract class BuildPipeline
 
     internal static string FinalizeDefineString(BuildSettings settings, BuildPipeline pipeline)
     {
-        var profile = settings.GetOrCreateProfile(pipeline.GetType());
+        var profile = settings.GetProfileForDefines(pipeline.GetType());
         var symbols = new List<string>(profile.ScriptingDefineSymbols);
 
         profile.ModifyDefines(symbols);

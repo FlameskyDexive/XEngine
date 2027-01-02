@@ -32,7 +32,7 @@ public static class ScriptCompiler
         public bool Success;
         public string Output;
         public string Errors;
-        public bool RequiresReload;   // true when script assemblies were rebuilt and need a hot-reload
+        public bool RequiresReload;   // A rebuild or a removed compilation unit changed the script set.
     }
 
     /// <summary>Per-assembly progress emitted before each unit compiles (index is 0-based).</summary>
@@ -116,7 +116,7 @@ public static class ScriptCompiler
             Runtime.Debug.Log($"[ScriptCompiler] Compiling {unit.Name} ({unit.Scripts.Count} scripts): {reason}");
             DateTime startedUtc = DateTime.UtcNow;
             string inputs = ComputeInputStamp(project, unit); // before compiling: later edits count as changes
-            var result = RunDotnetCommand($"build \"{unit.CsprojPath}\" --configuration Release -t:Rebuild", project.RootPath, progress);
+            var result = ScriptBuildInputs.Build(project, unit, progress, out bool inputsChanged);
             output.AppendLine(result.stdout);
             if (!string.IsNullOrEmpty(result.stderr))
                 errors.AppendLine(result.stderr);
@@ -132,6 +132,7 @@ public static class ScriptCompiler
             compiled++;
 
             // Saved after every assembly, so a later failure does not recompile the ones that succeeded.
+            if (inputsChanged) inputs = ComputeInputStamp(project, unit, startedUtc);
             record.Units[unit.Name] = new UnitRecord(
                 ComputePlanStamp(unit), inputs, ComputeDependencyStamp(unit, record), ComputeApiStamp(project, unit, startedUtc));
             WriteBuildRecord(project, record);
@@ -139,12 +140,13 @@ public static class ScriptCompiler
 
         // Forget assemblies that no longer exist, otherwise the project would stay out of date.
         var names = new HashSet<string>(compileUnits.Select(u => u.Name), StringComparer.OrdinalIgnoreCase);
-        foreach (string removed in record.Units.Keys.Where(name => !names.Contains(name)).ToList())
+        var removedUnits = record.Units.Keys.Where(name => !names.Contains(name)).ToList();
+        foreach (string removed in removedUnits)
             record.Units.Remove(removed);
         WriteBuildRecord(project, record);
         Runtime.Debug.Log($"[ScriptCompiler] Compiled {compiled} assemblies, {compileUnits.Count - compiled} already up to date.");
 
-        return new CompileResult { Success = true, Output = output.ToString(), Errors = errors.ToString(), RequiresReload = true };
+        return new CompileResult { Success = true, Output = output.ToString(), Errors = errors.ToString(), RequiresReload = compiled > 0 || removedUnits.Count > 0 };
     }
 
     // ================================================================
@@ -165,7 +167,7 @@ public static class ScriptCompiler
         public readonly Dictionary<string, UnitRecord> Units = new(StringComparer.OrdinalIgnoreCase);
     }
 
-    private const string BuildRecordHeader = "v4";
+    private const string BuildRecordHeader = "v5";
 
     /// <summary>
     /// Changes whenever the engine itself is rebuilt from different sources. A rebuilt engine of the
@@ -223,11 +225,18 @@ public static class ScriptCompiler
     /// the recorded ones, never with the DLL or the clock: files from an archive packed in another time
     /// zone can be dated hours ahead, and would look newer than any DLL compiled until then.
     /// </summary>
-    private static string ComputeInputStamp(Project project, CompilationUnit unit)
+    private static string ComputeInputStamp(Project project, CompilationUnit unit, DateTime? buildStart = null)
     {
         var sb = new StringBuilder();
-        // A missing file yields a fixed date far in the past, so removing one changes the stamp too.
-        void Add(string path) => sb.Append(path).Append('|').Append(File.GetLastWriteTimeUtc(path).Ticks).Append('\n');
+        DateTime now = DateTime.UtcNow;
+        void Add(string path)
+        {
+            // A new MSBuild input set is only known after building. Do not acknowledge a save
+            // made during that build; its contents may not have reached the compiler yet.
+            DateTime write = File.GetLastWriteTimeUtc(path);
+            if (buildStart.HasValue && write >= buildStart.Value && write <= now) sb.Append("changed during build:");
+            sb.Append(path).Append('|').Append(write.Ticks).Append('\n');
+        }
 
         foreach (var script in unit.Scripts.OrderBy(p => p, StringComparer.OrdinalIgnoreCase)) Add(script);
         foreach (var plugin in unit.ManagedPluginPaths.OrderBy(p => p, StringComparer.OrdinalIgnoreCase)) Add(plugin);
@@ -235,6 +244,7 @@ public static class ScriptCompiler
         if (unit.Source != null) Add(unit.Source.FilePath);
         Add(Path.Combine(project.RootPath, "Directory.Build.props")); // NuGet package edits
         Add(Path.Combine(project.RootPath, "Directory.Build.targets")); // custom MSBuild hooks
+        ScriptBuildInputs.Read(project, unit.Name).AppendStamp(sb, Add);
         return Hash(Encoding.UTF8.GetBytes(sb.ToString()));
     }
 

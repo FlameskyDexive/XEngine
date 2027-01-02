@@ -901,6 +901,8 @@
   "progress.import.done": "Imported {{count}} assets",
   "progress.import.remount": "Updating packages",
   "progress.reload.title": "Reloading assemblies…",
+  "progress.reload.failed": "Script changes pending",
+  "progress.reload.retry": "See the Console for details. Click to retry or use Assets → Refresh.",
   "progress.compile.playblocked": "Compiling scripts",
   "progress.compile.playblocked_msg": "Play mode starts when compilation finishes.",
   "progress.demo.indeterminate": "Indeterminate demo task",

@@ -194,7 +194,7 @@ public partial class EditorAssetBackend : AssetBackendBase
     private int _mainThreadId = -1;
     private readonly DependencyGraph _dependencies = new();
     private AssetWatcher? _watcher;
-    private FileSystemWatcher? _buildPropsWatcher;
+    private List<FileSystemWatcher> _scriptInputWatchers = new();
     private FileSystemWatcher? _manifestWatcher;
     private FileSystemWatcher? _packagesRootWatcher;
     private FileSystemWatcher? _editorModulesWatcher;
@@ -685,9 +685,7 @@ public partial class EditorAssetBackend : AssetBackendBase
         _watcher = new AssetWatcher();
         _watcher.Start(_project.AssetsPath);
 
-        // Watch Directory.Build.props (project root, outside Assets) so adding a NuGet package there
-        // triggers a recompile / package restore, the same as editing the Packages UI used to.
-        StartBuildPropsWatcher();
+        RefreshScriptInputWatchers();
 
         // Watch Packages/manifest.json, packages-lock.json and every resolved package root so adding,
         // removing, or version-bumping a package triggers a PackageManager cache invalidation +
@@ -695,28 +693,13 @@ public partial class EditorAssetBackend : AssetBackendBase
         StartPackagesWatcher();
     }
 
-    /// <summary>
-    /// Watch the project's Directory.Build.props (which lives at the root, outside Assets/, so the
-    /// AssetWatcher never sees it) and request a recompile when it changes. That is what makes an
-    /// added NuGet PackageReference take effect without the user manually rebuilding.
-    /// </summary>
-    private void StartBuildPropsWatcher()
+    // MSBuild can discover a different set of project references after each compilation.
+    internal void RefreshScriptInputWatchers()
     {
-        if (!Directory.Exists(_project.RootPath)) return;
-
-        _buildPropsWatcher = new FileSystemWatcher(_project.RootPath, "Directory.Build.props")
-        {
-            IncludeSubdirectories = false,
-            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size,
-        };
-        void OnPropsChanged(object? _, FileSystemEventArgs __)
-            => ScriptAssemblyManager.RequestRecompile();
-
-        _buildPropsWatcher.Changed += OnPropsChanged;
-        _buildPropsWatcher.Created += OnPropsChanged;
-        _buildPropsWatcher.Deleted += OnPropsChanged;
-        _buildPropsWatcher.Renamed += OnPropsChanged;
-        _buildPropsWatcher.EnableRaisingEvents = true;
+        if (_watcher == null) return; // headless or already disposed
+        var watchers = ScriptBuildInputs.Watch(_project, ScriptAssemblyManager.RequestRecompile);
+        foreach (var previous in _scriptInputWatchers) previous.Dispose();
+        _scriptInputWatchers = watchers;
     }
 
     /// <summary>
@@ -3739,8 +3722,8 @@ public partial class EditorAssetBackend : AssetBackendBase
         _internalWriteRecords.Clear();
         _expiredInternalWritePaths.Clear();
 
-        _buildPropsWatcher?.Dispose();
-        _buildPropsWatcher = null;
+        foreach (var watcher in _scriptInputWatchers) watcher.Dispose();
+        _scriptInputWatchers.Clear();
 
         _manifestWatcher?.Dispose();
         _manifestWatcher = null;

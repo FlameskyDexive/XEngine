@@ -4,7 +4,6 @@ using System.Linq;
 
 using XEngine.Editor.Build.PlatformCache;
 using XEngine.Editor.Build.Profiles;
-using XEngine.Editor.Utils;
 
 using XEngine.Editor.Inspector;
 using XEngine.OrigamiUI;
@@ -131,31 +130,23 @@ public sealed class BuildSettings : ProjectSettingsBase
         return GetOrCreateProfileFallback(pipelineType);
     }
 
+    // Script compilation reads defines before OnProjectOpened loads the project's settings.
+    // A default used for that read must never enter the legacy list or trigger a settings save.
+    internal PlatformBuildProfile GetProfileForDefines(Type pipelineType)
+        => GetActiveProfileSettings(pipelineType)
+            ?? PlatformProfiles.FirstOrDefault(profile => pipelineType == profile.GetPipelineType())
+            ?? BuildProfileRegistry.CreatePlatformSettings(pipelineType)
+            ?? throw new InvalidOperationException($"No build profile for {pipelineType.Name}.");
+
     internal PlatformBuildProfile GetOrCreateProfileFallback(Type pipelineType)
     {
         var profile = PlatformProfiles.FirstOrDefault(profile => pipelineType == profile.GetPipelineType());
 
-        // If the profile is null, create the profile
-        if (profile == null)
+        if (profile == null && BuildProfileRegistry.CreatePlatformSettings(pipelineType) is { } created)
         {
-            Type targetType = null;
-            foreach (var type in EditorUtils.GetAllTypes())
-            {
-                if (!type.IsSubclassOf(typeof(PlatformBuildProfile)) || type == typeof(PlatformBuildProfile)) continue;
-                var check = Activator.CreateInstance(type) as PlatformBuildProfile;
-                if (check?.GetPipelineType() == pipelineType)
-                {
-                    targetType = type;
-                    break;
-                }
-            }
-
-            if (targetType != null)
-            {
-                profile = (PlatformBuildProfile)System.Activator.CreateInstance(targetType);
-                PlatformProfiles.Add(profile);
-                EditorRegistries.SaveSettings();
-            }
+            profile = created;
+            PlatformProfiles.Add(profile);
+            EditorRegistries.SaveSettings();
         }
         return profile;
     }
