@@ -134,6 +134,20 @@ public sealed class TimelineAbilitySpec : AbilitySpec<TimelineAbility>
     {
     }
 
+    internal AttackWindow2D? GetCombo(int input)
+    {
+        if (input < 0 || Owner.HitStopRemaining > 0) return null;
+        for (int i = _activeTasks.Count - 1; i >= 0; --i)
+        {
+            var entry = _activeTasks[i];
+            if (entry.Task is not AttackWindow2D action) continue;
+            int local = _currentFrame - entry.Clip.StartFrame;
+            return local >= action.ComboStart && local < action.ComboEnd && action.ComboInput == input &&
+                !string.IsNullOrEmpty(action.NextCombo) ? action : null;
+        }
+        return null;
+    }
+
     public int CurrentFrame => _currentFrame;
     public int TotalFrames => TypedAbility.TotalFrames;
     public float NormalizedProgress => TypedAbility.TotalFrames > 0 ? Math.Clamp((float)(_currentFrame + 1) / TypedAbility.TotalFrames, 0f, 1f) : 1f;
@@ -183,6 +197,14 @@ public sealed class TimelineAbilitySpec : AbilitySpec<TimelineAbility>
             }
 
             StepFrame(nextFrame, (float)frameDuration);
+            if (IsActive && Owner.Abilities.ConsumeCombo(this, deltaTime - (float)(_frameAccumulator / Math.Max(.000001, speedScale))))
+                return;
+            if (Owner.HitStopRemaining > 0f)
+            {
+                // A contact on this frame freezes the current pose, even during a catch-up tick.
+                _frameAccumulator = 0;
+                return;
+            }
         }
     }
 
@@ -258,6 +280,13 @@ public sealed class TimelineAbilitySpec : AbilitySpec<TimelineAbility>
                     break;
             }
         }
+
+        // A slow render frame can cross an entire melee window. Sample each authored pose.
+        for (int i = 0; i < _activeTasks.Count && IsActive; i++)
+        {
+            var entry = _activeTasks[i];
+            entry.Task.OnFrame(this, frame, entry.Clip.StartFrame, entry.Clip.EndFrame);
+        }
     }
 
     private void ProcessInstantTasks(InstantTaskTrack track, int frame)
@@ -279,9 +308,9 @@ public sealed class TimelineAbilitySpec : AbilitySpec<TimelineAbility>
             OngoingTaskClip clip = track.Clips[i];
             if (clip?.Task == null || clip.StartFrame != frame)
                 continue;
+            // Register before startup. A frame-zero animation event may cancel synchronously.
+            _activeTasks.Add(new ActiveOngoingEntry(clip, clip.Task));
             clip.Task.OnStart(this, clip.StartFrame, clip.EndFrame);
-            if (IsActive)
-                _activeTasks.Add(new ActiveOngoingEntry(clip, clip.Task));
         }
     }
 

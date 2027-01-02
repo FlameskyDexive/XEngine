@@ -128,6 +128,8 @@ public sealed class OngoingTaskClip
     public int EndFrame = 10;
     public string Label = "Ongoing Task";
     public OngoingAbilityTask? Task;
+    /// <summary>Editable length in frames, including the first and excluding the last.</summary>
+    public int DurationFrames => Math.Max(1, EndFrame - StartFrame);
 }
 
 public sealed class OngoingTaskTrack : TimelineAbilityTrack

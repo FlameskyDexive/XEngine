@@ -4,5 +4,5 @@ namespace XEngine.Editor.TwoD.Sprite;
 public static class TwoDSpriteEditor
 {
     public const string PackageName = "com.xengine.2d.sprite";
-    public const string Version = "0.1.0";
+    public const string Version = "0.1.1";
 }

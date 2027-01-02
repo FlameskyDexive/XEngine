@@ -4,5 +4,5 @@ namespace XEngine.Editor.TwoD.Animation;
 public static class TwoDAnimationEditor
 {
     public const string PackageName = "com.xengine.2d.animation";
-    public const string Version = "0.1.0";
+    public const string Version = "0.2.1";
 }

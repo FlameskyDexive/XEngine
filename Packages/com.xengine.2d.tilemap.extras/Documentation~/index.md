@@ -1,11 +1,10 @@
 # 2D Tilemap Addons
 
-RuleTile, AnimatedTile, WeightedRandomTile, GameObjectTile, and extra brushes.
+Projects that reference `com.xengine.2d.tilemap.extras` continue to receive Tilemap through
+this package dependency. Existing assembly references to the Addons package can stay in place.
 
-This is an official optional package (`installByDefault: false`). Package Manager lists it as
-Available until Install copies it into `Library/PackageCache`. It is part of
-`com.xengine.feature.2d`. Install the feature package to get every 2D subpackage, or install this
-package independently when you only need 2D Tilemap Addons.
+For a new project, install **Tilemap** directly. It includes RuleTile, AnimatedTile,
+WeightedRandomTile, GameObjectTile and GridBrush. With custom assembly definitions, add a
+reference to `XEngine.2D.Tilemap.Runtime` to use these types.
 
-Runtime Sprite, Renderer2D, PixelPerfectCamera, and Physics2D stay in `XEngine.Runtime`. This
-package adds the optional workflow layer on top of that core.
+Choose **2D Feature** for the full suite, including Tilemap and 2D Navigation.

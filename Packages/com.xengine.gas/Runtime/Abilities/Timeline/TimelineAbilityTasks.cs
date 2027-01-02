@@ -21,6 +21,9 @@ public abstract class OngoingAbilityTask
     public string Label = "";
 
     public abstract void OnStart(AbilitySpec spec, int startFrame, int endFrame);
+    /// <summary>Called once for each crossed authored frame, including the start, excluding the end.
+    /// Task definitions are shared. Keep mutable playback state on the spec or owner.</summary>
+    public virtual void OnFrame(AbilitySpec spec, int frame, int startFrame, int endFrame) { }
     public virtual void OnTick(AbilitySpec spec, int currentFrame, int startFrame, int endFrame, float deltaTime) { }
     public abstract void OnEnd(AbilitySpec spec, int currentFrame, bool wasCancelled);
 }
@@ -193,6 +196,9 @@ public sealed class SpawnProjectileTask : InstantAbilityTask
         Float3 forward = owner.OwnerGameObject is { IsDisposed: false } fwdGo
             ? fwdGo.Transform.Forward
             : spec.CurrentContext.AimDirection;
+
+        if (Projectile.UseXY && spec.CurrentContext.AimDirection.XY != Float2.Zero)
+            forward = spec.CurrentContext.AimDirection;
 
         if (Projectile.SourceAbility == null)
             Projectile.SourceAbility = spec.Ability;

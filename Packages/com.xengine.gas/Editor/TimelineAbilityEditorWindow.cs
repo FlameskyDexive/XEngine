@@ -45,6 +45,7 @@ public sealed class TimelineAbilityEditorWindow : DockPanel, IScriptReloadCleanu
     private int _dragOrigStart;
     private int _dragOrigEnd;
     private bool _undoArmed;
+    private bool _previewAttack;
 
     public override string Title => "GAS Timeline Ability";
 
@@ -270,6 +271,59 @@ public sealed class TimelineAbilityEditorWindow : DockPanel, IScriptReloadCleanu
                         Origami.Button(paper, "gastl_del_item", "Delete Item", () => DeleteSelectedItem(asset)).Show();
                     }
                 }
+                if (inspected is OngoingTaskClip clip)
+                {
+                    if (clip.Task is AttackWindow2D attack)
+                    {
+                        int frame = _playheadFrame - clip.StartFrame;
+                        bool active = frame >= attack.Start && frame < attack.End && _playheadFrame < clip.EndFrame && frame >= 0;
+                        Origami.Label(paper, "gastl_window", $"Local {frame}   {(active ? "ACTIVE" : "inactive")}   [{attack.Start}, {attack.End})").Show();
+                        if (attack.Start < 0 || attack.End <= attack.Start || attack.End > clip.DurationFrames)
+                            Origami.Label(paper, "gastl_error", "Check active range against clip length").Show();
+                        bool Invalid(int start, int end) => start < 0 || end < start || end > clip.DurationFrames;
+                        if (Invalid(attack.ComboStart,attack.ComboEnd) || Invalid(attack.CancelStart,attack.CancelEnd) ||
+                            Invalid(attack.InvincibleStart,attack.InvincibleEnd) || attack.Repeat < 0 ||
+                            (attack.ComboInput >= 0 && string.IsNullOrWhiteSpace(attack.NextCombo)))
+                            Origami.Label(paper, "gastl_warn", "Check combo, invulnerability and cancel windows").Show();
+                        Origami.Label(paper,"gastl_key","Red hit / Blue guard / Green chain / Gold cancel").Show();
+                        if (!Application.IsPlaying)
+                        {
+                            Origami.Button(paper,"gastl_pose",_previewAttack ? "Stop Scene preview" : "Preview selected actor",
+                                () => _previewAttack = !_previewAttack).Show();
+                            if (_previewAttack)
+                            {
+                                var actor = Selection.ActiveObject as GameObject;
+                                var preview = actor?.GetComponent(typeof(IAttackPreview2D)) as IAttackPreview2D;
+                                string? warning = preview is null ? "Select a Combatant" :
+                                    preview.Preview(attack, Math.Clamp(frame,0,clip.DurationFrames-1)/(float)Math.Max(1,asset.FrameRate));
+                                if (warning != null) Origami.Label(paper,"gastl_binding",warning).Show();
+                            }
+                        }
+                        using (paper.Row("gastl_seek").Height(24).RowBetween(4).Enter())
+                        {
+                            Origami.Button(paper, "gastl_prev", "-1", () => _playheadFrame = Math.Max(0, _playheadFrame - 1)).Show();
+                            Origami.Button(paper, "gastl_next", "+1", () => _playheadFrame = Math.Min(asset.TotalFrames - 1, _playheadFrame + 1)).Show();
+                            Origami.Button(paper, "gastl_set_start", "Start", () =>
+                            {
+                                Undo.Snapshot(asset);
+                                attack.Start = Math.Clamp(frame, 0, clip.DurationFrames - 1);
+                                attack.End = Math.Clamp(attack.End, attack.Start + 1, clip.DurationFrames);
+                            }).Show();
+                            Origami.Button(paper, "gastl_set_end", "End", () =>
+                            {
+                                Undo.Snapshot(asset);
+                                attack.End = Math.Clamp(frame + 1, 1, clip.DurationFrames);
+                                attack.Start = Math.Clamp(attack.Start, 0, attack.End - 1);
+                            }).Show();
+                        }
+                    }
+                    else Origami.Button(paper, "gastl_attack", "Replace task with 2D attack", () =>
+                    {
+                        Undo.Snapshot(asset);
+                        clip.Label = "2D Attack";
+                        clip.Task = new AttackWindow2D { Label = clip.Label, End = clip.DurationFrames };
+                    }).Show();
+                }
                 if (EditorApplication.PropertyGridConfig != null)
                     Origami.PropertyGrid(paper, "gastl_pg", inspected, EditorApplication.PropertyGridConfig).Show();
             }
@@ -353,6 +407,20 @@ public sealed class TimelineAbilityEditorWindow : DockPanel, IScriptReloadCleanu
                         float x1 = o.X + FrameToScreenX(endF, width, total);
                         float w = MathF.Max(8f, x1 - x0);
                         canvas.RoundedRectFilled(x0, y + 3f, w, RowHeight - 8f, 3f, color);
+                        if (track is OngoingTaskTrack tasks && tasks.Clips[i].Task is AttackWindow2D attack)
+                        {
+                            void Band(int row, int from, int to, Color32 tint)
+                            {
+                                if (to <= from) return;
+                                float left = o.X + FrameToScreenX(Math.Clamp(startF+from,startF,Math.Max(startF,endF)), width,total);
+                                float right = o.X + FrameToScreenX(Math.Clamp(startF+to,startF,Math.Max(startF,endF)), width,total);
+                                canvas.RectFilled(left, y+14+row*2, MathF.Max(0,right-left),2,tint);
+                            }
+                            Band(0,attack.Start,attack.End,new Color32(255,85,75,255));
+                            Band(1,attack.InvincibleStart,attack.InvincibleEnd,new Color32(64,175,255,255));
+                            Band(2,attack.ComboStart,attack.ComboEnd,new Color32(84,230,121,255));
+                            Band(3,attack.CancelStart,attack.CancelEnd,new Color32(255,202,72,255));
+                        }
                         if (selected)
                         {
                             canvas.SetStrokeColor(AnimationEditorChrome.Playhead32);

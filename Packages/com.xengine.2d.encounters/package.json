@@ -1,0 +1,27 @@
+{
+  "name": "com.xengine.2d.encounters",
+  "version": "0.1.1",
+  "displayName": "2D Encounters",
+  "description": "2D sight and hearing, NodePlay combat tasks, navigation, squads and wave encounters.",
+  "keywords": ["xengine", "2d"],
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "2D/Gameplay",
+  "documentationUrl": "Documentation~/index.md",
+  "changelogUrl": "CHANGELOG.md",
+  "licensesUrl": "LICENSE.md",
+  "license": "MIT",
+  "dependencies": {
+    "com.xengine.2d.combat": "0.1.1",
+    "com.xengine.2d.navigation": "0.1.1",
+    "com.xengine.nodeplay": "0.2.0"
+  },
+  "samples": [
+    {
+      "displayName": "Twin Arenas",
+      "description": "Switch between the platform bridge and the top-down courtyard. Two waves and a boss.",
+      "path": "Samples~/TwinArenas"
+    }
+  ]
+}

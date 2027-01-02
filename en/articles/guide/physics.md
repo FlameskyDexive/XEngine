@@ -39,6 +39,46 @@ decomposition) and [CompositeCollider2D](xref:XEngine.Runtime.CompositeCollider2
 sides have `PhysicsMaterial` (friction/bounciness); `PlatformEffector2D` implements one-way
 platforms (intercepted in the solver's PreSolve phase, zero allocation).
 
+## 2D character movement
+
+Add **Physics 2D → Character Controller 2D** to your actor. It uses a kinematic
+`Rigidbody2D` with locked rotation and sweeps the attached solid shapes. On enable, it adds
+a capsule if it cannot find a solid collider. Configure a box, circle or capsule first if
+you need specific dimensions.
+
+```csharp
+private readonly RaycastHit2D[] hits = new RaycastHit2D[4];
+private CharacterController2D motor = null!;
+
+public override void OnEnable() => motor = GetComponent<CharacterController2D>()!;
+
+public override void FixedUpdate()
+{
+    motor.Velocity.X = 3;
+    motor.Velocity.Y -= 20 * Time.FixedDeltaTime;
+    if (motor.MoveAndSlide(hits))
+    {
+        ReadOnlySpan<RaycastHit2D> contacts = hits.AsSpan(0, motor.LastSlide.ResultsWritten);
+        // Inspect hits in movement order.
+    }
+}
+```
+
+- Set `Velocity` in world units per second. In platformer mode, apply gravity and jump
+  velocity in your script. Read `IsGrounded`, `GroundNormal`, `IsOnWall` and `IsOnCeiling`
+  after each move. `SlopeLimit` is in degrees. `FloorSnapLength` maintains support
+  downhill. `FollowMovingPlatforms` carries the actor with its support. Apply downward
+  velocity after `DropThrough()` to descend through a one-way platform.
+- For free XY movement choose **Top Down**. Pass displacement to `Move` to slide or to
+  `MoveAndCollide(displacement, out hit)` to stop on impact. For direct rigidbody control use
+  `Rigidbody2D.Slide(velocity, dt, settings, hits)`.
+- With **2D Navigation** installed, `NavMeshAgent2D` uses a controller on the same object
+  automatically. Call `SetDestination` and check `IsBlocked` and `LastHit`. Let the agent
+  own movement for that step. Agents without a controller continue moving the Transform.
+- Reuse arrays as spans for hit and contact buffers. Both structs contain managed references.
+  A short buffer limits recorded hits only. Internal buffers can grow on first use or at
+  new peak capacities.
+
 ## Triggers and Collision Events
 
 The 3D side overrides virtual methods on `MonoBehaviour` (dispatched in Enter/Stay/Exit
@@ -55,6 +95,13 @@ info). The 2D-side `Collider2D` exposes events: `CollisionEnter` / `CollisionSta
 `Collision2D`). Dispatches are safely skipped when the event target is invalid (object
 destroyed, across scenes).
 
+Override `OnCollisionEnter2D(Collision2D collision)`, `OnTriggerEnter2D(Collider2D other)`
+and their Stay and Exit counterparts. Enabled scripts on the collider and attached
+rigidbody objects receive simulation events. `collision.Collider` refers to the receiver,
+`collision.OtherCollider` to its counterpart. The normal points toward the receiver.
+A kinematic character can stop a skin width away from a surface. Read `LastSlide`
+to detect those blocking hits.
+
 ## Physics Queries
 
 3D (the `Physics` facade; all accept `LayerMask` and `QueryTriggerInteraction`):
@@ -68,6 +115,16 @@ destroyed, across scenes).
 `Span<RaycastHit2D>`, zero allocation), `Linecast`, and more. Queries do not hit triggers
 by default; the `QueriesHitTriggers` global switch is available. `AutoSyncTransforms`
 controls whether transforms are synced before queries; `SyncTransforms()` syncs manually.
+
+Use `Collider2D.Cast` for one collider or `Rigidbody2D.Cast` for its attached shapes.
+`Physics2D.CapsuleCast` accepts full width and height. Ray, line, box, circle and capsule casts
+accept a `ContactFilter2D` with a `Span<RaycastHit2D>` and return the nearest hits first.
+A default filter excludes triggers. `ContactFilter2D.NoFilter` includes them.
+Use `SetLayerMask`, `SetDepth` and `SetNormalAngle` to narrow results.
+
+`ClosestPoint` finds the nearest point. `Physics2D.Distance(a, b)` returns a signed distance,
+negative for overlaps. `IsTouching`, `IsTouchingLayers` and `GetContacts` refer to
+simulation contacts. Triggers have no contact points.
 
 ## Collision Matrix and Filtering
 

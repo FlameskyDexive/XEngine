@@ -16,12 +16,12 @@ public static class GasComponentLookup
         GameObject? cursor = go;
         while (cursor is not null && !cursor.IsDisposed)
         {
-            foreach (MonoBehaviour comp in cursor.GetComponents())
+            var components = cursor.GetComponentView();
+            for (int i = 0; i < components.Count; i++)
             {
-                if (comp is IAbilitySystemComponent direct)
-                    return direct;
-                if (comp is IAbilitySystemOwner owner && owner.AbilitySystem != null)
-                    return owner.AbilitySystem;
+                var comp = components[i];
+                if (comp is IAbilitySystemComponent direct) return direct;
+                if (comp is IAbilitySystemOwner { AbilitySystem: { } owner }) return owner;
             }
             if (!searchParents)
                 break;
@@ -163,14 +163,15 @@ public abstract class TargetCatcherBase
         results.Add(candidate);
     }
 
-    protected void FinalizeResults(IAbilitySystemComponent owner, List<IAbilitySystemComponent> results)
+    protected void FinalizeResults(IAbilitySystemComponent owner, List<IAbilitySystemComponent> results,
+        Float3? pose = null)
     {
         if (results.Count <= 1)
             return;
 
         if (Filter.SortByDistance && owner.OwnerGameObject is { IsDisposed: false } ownerGo)
         {
-            Float3 origin = ownerGo.Transform.Position;
+            Float3 origin = pose ?? ownerGo.Transform.Position;
             // Simple insertion sort: small target counts, zero closure/LINQ allocations.
             for (int i = 1; i < results.Count; i++)
             {
@@ -188,6 +189,14 @@ public abstract class TargetCatcherBase
 
         if (Filter.MaxTargets > 0 && results.Count > Filter.MaxTargets)
             results.RemoveRange(Filter.MaxTargets, results.Count - Filter.MaxTargets);
+    }
+
+    /// <summary>Transform a local XY offset using the caller's planar X axis.</summary>
+    protected static Float3 RotateXY(Float3 forward, Float2 offset)
+    {
+        float length = MathF.Sqrt(forward.X * forward.X + forward.Y * forward.Y);
+        return length > 1e-6f ? new Float3((forward.X * offset.X - forward.Y * offset.Y) / length,
+            (forward.Y * offset.X + forward.X * offset.Y) / length, 0) : new Float3(offset.X, offset.Y, 0);
     }
 
     protected static Float3 GetWorldPoint(IAbilitySystemComponent owner, Float3 localOffset)
@@ -564,13 +573,58 @@ public sealed class CatchCircle2D : TargetCatcherBase
     [Min(0.05f)]
     public float Radius = 2f;
 
+    internal bool Sweep(IAbilitySystemComponent owner, Float3 start, Float3 end, Float3 forward,
+        List<IAbilitySystemComponent> results, List<RaycastHit2D> contacts,
+        Collider2D[] overlaps, RaycastHit2D[] casts)
+    {
+        if (owner.OwnerGameObject?.Scene is not { IsDisposed: false } scene) return false;
+        Float2 origin = start.XY + RotateXY(forward, LocalOffset).XY;
+        Float2 delta = (end - start).XY;
+        float distance = Float2.Length(delta);
+        int count = scene.Physics2D.OverlapCircle(origin, Radius, overlaps,
+            Filter.LayerMask, QueryTriggerInteraction.Collide);
+        bool full = count == overlaps.Length;
+        for (int i = 0; i < count; i++)
+        {
+            var collider = overlaps[i];
+            overlaps[i] = null!;
+            TryAddCandidate(owner, GasComponentLookup.FindAsc(collider?.GameObject), results);
+            if (contacts.Count < results.Count)
+                contacts.Add(new RaycastHit2D { Point = collider!.ClosestPoint(origin), Normal = -forward.XY });
+        }
+        if (distance > 1e-6f)
+        {
+            count = scene.Physics2D.CircleCast(origin, Radius, delta / distance, distance,
+                casts, Filter.LayerMask, QueryTriggerInteraction.Collide);
+            full |= count == casts.Length;
+            for (int i = 0; i < count; ++i)
+            {
+                var contact = casts[i];
+                casts[i] = default;
+                TryAddCandidate(owner, GasComponentLookup.FindAsc(contact.Collider?.GameObject), results);
+                if (contacts.Count < results.Count) contacts.Add(contact);
+            }
+        }
+        return full;
+    }
+
     public override void CatchTargets(IAbilitySystemComponent owner, IAbilitySystemComponent? mainTarget, List<IAbilitySystemComponent> results)
+    {
+        Query(owner, null, default, results);
+    }
+
+    public override void CatchTargetsFromPose(IAbilitySystemComponent owner, Float3 origin, Float3 forward,
+        IAbilitySystemComponent? mainTarget, List<IAbilitySystemComponent> results) =>
+        Query(owner, origin, forward, results);
+
+    private void Query(IAbilitySystemComponent owner, Float3? pose, Float3 forward, List<IAbilitySystemComponent> results)
     {
         results.Clear();
         if (owner.OwnerGameObject?.Scene is not { IsDisposed: false } scene)
             return;
 
-        Float3 world = GetWorldPoint(owner, new Float3(LocalOffset.X, LocalOffset.Y, 0f));
+        Float3 world = pose.HasValue ? pose.Value + RotateXY(forward, LocalOffset)
+            : GetWorldPoint(owner, new Float3(LocalOffset.X, LocalOffset.Y, 0f));
         int count = scene.Physics2D.OverlapCircle(
             new Float2(world.X, world.Y), Radius, SharedColliders2D, Filter.LayerMask);
         for (int i = 0; i < count; i++)
@@ -578,7 +632,7 @@ public sealed class CatchCircle2D : TargetCatcherBase
             TryAddCandidate(owner, GasComponentLookup.FindAsc(SharedColliders2D[i]?.GameObject), results);
             SharedColliders2D[i] = null!;
         }
-        FinalizeResults(owner, results);
+        FinalizeResults(owner, results, pose);
     }
 }
 
@@ -591,12 +645,23 @@ public sealed class CatchBox2D : TargetCatcherBase
 
     public override void CatchTargets(IAbilitySystemComponent owner, IAbilitySystemComponent? mainTarget, List<IAbilitySystemComponent> results)
     {
+        Query(owner, null, default, results);
+    }
+
+    public override void CatchTargetsFromPose(IAbilitySystemComponent owner, Float3 origin, Float3 forward,
+        IAbilitySystemComponent? mainTarget, List<IAbilitySystemComponent> results) =>
+        Query(owner, origin, forward, results);
+
+    private void Query(IAbilitySystemComponent owner, Float3? pose, Float3 forward, List<IAbilitySystemComponent> results)
+    {
         results.Clear();
         if (owner.OwnerGameObject?.Scene is not { IsDisposed: false } scene)
             return;
 
-        Float3 world = GetWorldPoint(owner, new Float3(LocalOffset.X, LocalOffset.Y, 0f));
-        float angle = (owner.OwnerGameObject.Transform.EulerAngles.Z) + AngleOffsetDegrees;
+        Float3 world = pose.HasValue ? pose.Value + RotateXY(forward, LocalOffset)
+            : GetWorldPoint(owner, new Float3(LocalOffset.X, LocalOffset.Y, 0f));
+        float angle = (pose.HasValue ? MathF.Atan2(forward.Y, forward.X) * Maths.Rad2Deg
+            : owner.OwnerGameObject.Transform.EulerAngles.Z) + AngleOffsetDegrees;
         int count = scene.Physics2D.OverlapBox(
             new Float2(world.X, world.Y), Size, angle, SharedColliders2D, Filter.LayerMask);
         for (int i = 0; i < count; i++)
@@ -604,7 +669,7 @@ public sealed class CatchBox2D : TargetCatcherBase
             TryAddCandidate(owner, GasComponentLookup.FindAsc(SharedColliders2D[i]?.GameObject), results);
             SharedColliders2D[i] = null!;
         }
-        FinalizeResults(owner, results);
+        FinalizeResults(owner, results, pose);
     }
 }
 
@@ -618,12 +683,22 @@ public sealed class CatchRaycast2D : TargetCatcherBase
 
     public override void CatchTargets(IAbilitySystemComponent owner, IAbilitySystemComponent? mainTarget, List<IAbilitySystemComponent> results)
     {
+        Query(owner, null, default, results);
+    }
+
+    public override void CatchTargetsFromPose(IAbilitySystemComponent owner, Float3 origin, Float3 forward,
+        IAbilitySystemComponent? mainTarget, List<IAbilitySystemComponent> results) =>
+        Query(owner, origin, forward, results);
+
+    private void Query(IAbilitySystemComponent owner, Float3? pose, Float3 forward, List<IAbilitySystemComponent> results)
+    {
         results.Clear();
         if (owner.OwnerGameObject?.Scene is not { IsDisposed: false } scene)
             return;
 
-        Float3 worldOrigin = GetWorldPoint(owner, new Float3(LocalOffset.X, LocalOffset.Y, 0f));
-        Float3 worldDir = owner.OwnerGameObject.Transform.TransformDirection(new Float3(LocalDirection.X, LocalDirection.Y, 0f));
+        Float3 worldOrigin = pose.HasValue ? pose.Value + RotateXY(forward, LocalOffset)
+            : GetWorldPoint(owner, new Float3(LocalOffset.X, LocalOffset.Y, 0f));
+        Float3 worldDir = pose.HasValue ? RotateXY(forward, LocalDirection) : owner.OwnerGameObject.Transform.TransformDirection(new Float3(LocalDirection.X, LocalDirection.Y, 0f));
         int count = scene.Physics2D.Raycast(
             new Float2(worldOrigin.X, worldOrigin.Y),
             new Float2(worldDir.X, worldDir.Y),
@@ -631,7 +706,10 @@ public sealed class CatchRaycast2D : TargetCatcherBase
             SharedRaycastHits2D,
             Filter.LayerMask);
         for (int i = 0; i < count; i++)
+        {
             TryAddCandidate(owner, GasComponentLookup.FindAsc(SharedRaycastHits2D[i].Collider?.GameObject), results);
-        FinalizeResults(owner, results);
+            SharedRaycastHits2D[i] = default;
+        }
+        FinalizeResults(owner, results, pose);
     }
 }

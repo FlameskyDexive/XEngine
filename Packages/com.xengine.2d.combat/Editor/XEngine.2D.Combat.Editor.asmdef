@@ -1,0 +1,8 @@
+{
+  "name": "XEngine.2D.Combat.Editor",
+  "references": ["XEngine.2D.Combat.Runtime", "XEngine.GAS.Runtime", "XEngine.Editor"],
+  "includePlatforms": ["Editor"],
+  "excludePlatforms": [],
+  "autoReferenced": false,
+  "allowUnsafeCode": false
+}

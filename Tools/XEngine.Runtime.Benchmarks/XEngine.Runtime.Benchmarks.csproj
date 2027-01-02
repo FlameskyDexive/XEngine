@@ -23,6 +23,13 @@
     <ProjectReference Include="..\..\ThirdParty\DotRecast\DotRecast.Detour.Crowd\DotRecast.Detour.Crowd.csproj" />
     <ProjectReference Include="..\..\ThirdParty\DotRecast\DotRecast.Detour.Dynamic\DotRecast.Detour.Dynamic.csproj" />
     <Compile Include="..\..\Packages\com.xengine.ai.navigation\Runtime\**\*.cs" Link="NavigationPackage\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="../../Packages/com.xengine.2d.encounters/Runtime/**/*.cs" Link="2d.encounters/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="../../Packages/com.xengine.2d.navigation/Runtime/**/*.cs" Link="2d.navigation/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="../../Packages/com.xengine.2d.combat/Runtime/**/*.cs" Link="2d.combat/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="../../Packages/com.xengine.gas/Runtime/**/*.cs" Link="gas/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="../../Packages/com.xengine.camerarig/Runtime/**/*.cs" Link="camerarig/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="../../Packages/com.xengine.2d.animation/Runtime/**/*.cs" Link="2d.animation/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="../../Packages/com.xengine.inputsystem/Runtime/**/*.cs" Link="inputsystem/%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\..\Packages\com.xengine.nodeplay\Runtime\**\*.cs" Link="NodePlayPackage\%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 

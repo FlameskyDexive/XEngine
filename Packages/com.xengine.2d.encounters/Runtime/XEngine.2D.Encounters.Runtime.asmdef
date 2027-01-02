@@ -1,0 +1,14 @@
+{
+  "name": "XEngine.2D.Encounters.Runtime",
+  "references": [
+    "XEngine.Runtime",
+    "XEngine.GAS.Runtime",
+    "XEngine.2D.Combat.Runtime",
+    "XEngine.2D.Navigation.Runtime",
+    "XEngine.NodePlay.Runtime"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "autoReferenced": true,
+  "allowUnsafeCode": false
+}

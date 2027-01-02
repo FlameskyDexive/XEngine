@@ -2,6 +2,16 @@
 
 All notable changes to `com.xengine.gas` are documented in this file.
 
+## [0.4.1] - 2027-01-02
+
+- Include stable script metadata for read-only npm installations.
+
+## [0.4.0] - 2027-01-02
+
+- Add AttackWindow2D to ability timelines, including combo input, cancellation windows and editor controls.
+- Support 2D projectile targeting and impact handling for the 2D Combat and Encounters packages.
+- Update ability activation, effect management and timeline tasks used by combat and progression.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added

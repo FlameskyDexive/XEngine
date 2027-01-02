@@ -1,6 +1,6 @@
 # XEngine 内置包与公开可选包总览
 
-本文档整理 XEngine 当前全部 **58 个**内置与公开可选第一方包（**4 个默认内置包 + 54 个公开可选包**），说明各包版本、安装方式、核心功能，并给出其在 Unity 生态中大致对应的官方包或常用插件，方便开发者快速选型。
+本文档整理 XEngine 当前全部 **63 个**内置与公开可选第一方包（**4 个默认内置包 + 59 个公开可选包**），说明各包版本、安装方式、核心功能，并给出其在 Unity 生态中大致对应的官方包或常用插件，方便开发者快速选型。
 
 - **包名约定**：引擎内使用 `com.xengine.*`；官方 npm 注册表（`https://registry.npmjs.org/`）使用 `@inxep/*` 命名空间，由编辑器包管理器与 `xengine-cli` 自动映射。
 - **安装方式**：
@@ -17,24 +17,29 @@
 | --- | --- | --- | --- |
 | `com.xengine.xgui` / `@inxep/xgui` | `0.2.1` | 保留模式 GameObject UI 框架（`Graphic`、`Image`、`RawImage`、`Text` 富文本、布局组、输入与事件系统），内置虚拟化滚动视图（`ListView` 吸附/循环、`GridView` 二维网格、`StaggeredGridView` 瀑布流） | **Unity UI (uGUI)** + **SuperScrollView**（虚拟化列表/网格部分） |
 | `com.xengine.timeline` / `@inxep/timeline` | `0.1.0` | 基于 `PlayableGraph` 的多轨过场动画与序列编辑器，支持信号轨、轨道混合与编辑器预览 | **Unity Timeline** |
-| `com.xengine.2d.common` / `@inxep/2d.common` | `0.1.0` | 2D 通用基础类型、排序规则与共享工具，供 Sprite、Tilemap 与 Pixel Perfect 复用 | **Unity 2D Common** |
-| `com.xengine.2d.sprite` / `@inxep/2d.sprite` | `0.1.0` | 精灵图集、`SpriteRenderer` 绘制模式、保留合批与 `SortingGroup` 排序分组 | **Unity 2D Sprite** / Sprite Atlas |
+| `com.xengine.2d.common` / `@inxep/2d.common` | `0.1.1` | 2D 通用基础类型、排序规则与共享工具，供 Sprite、Tilemap 与 Pixel Perfect 复用 | **Unity 2D Common** |
+| `com.xengine.2d.sprite` / `@inxep/2d.sprite` | `0.1.1` | 精灵图集、`SpriteRenderer` 绘制模式、保留合批与 `SortingGroup` 排序分组 | **Unity 2D Sprite** / Sprite Atlas |
 
 ---
 
-## 二、2D 生态公开可选包（9 个）
+## 二、2D 生态公开可选包（14 个）
 
 | 包名 / npm 名称 | 版本 | 功能说明 | Unity 大致对应 |
 | --- | --- | --- | --- |
-| `com.xengine.feature.2d` / `@inxep/feature.2d` | `0.1.0` | 2D 功能集合元包，一键启用全部第一方 2D 子包 | **Unity 2D Feature** |
-| `com.xengine.2d.animation` / `@inxep/2d.animation` | `0.1.0` | `SpriteSkin`、`Bone2D`、`SpriteLibrary`、2D IK 与精灵对象引用动画轨道 | **Unity 2D Animation**（含 2D IK） |
-| `com.xengine.2d.aseprite` / `@inxep/2d.aseprite` | `0.1.0` | Aseprite 图层、帧、标签、切片、图块集与瓦片地图导入器（基于 AsepriteDotNet） | **Unity 2D Aseprite Importer** |
-| `com.xengine.2d.pixel-perfect` / `@inxep/2d.pixel-perfect` | `0.1.0` | 像素完美相机裁剪、拉伸填充、网格像素对齐与放大预览 | **Unity 2D Pixel Perfect** |
-| `com.xengine.2d.psdimporter` / `@inxep/2d.psdimporter` | `0.1.0` | Photoshop PSD/PSB 分层导入器，输出图层树、扁平合成贴图与逐层精灵 | **Unity 2D PSD Importer** |
-| `com.xengine.2d.spriteshape` / `@inxep/2d.spriteshape` | `0.1.0` | 样条曲线轮廓、填充/边缘/转角精灵与 2D 碰撞体自动生成 | **Unity 2D Sprite Shape** |
-| `com.xengine.2d.tilemap` / `@inxep/2d.tilemap` | `0.1.0` | 2D 瓦片地图与连通地形绘制器，内置笔刷与可停靠绘制窗口 | **Unity 2D Tilemap Editor** |
-| `com.xengine.2d.tilemap.extras` / `@inxep/2d.tilemap.extras` | `0.1.0` | `RuleTile`、`AnimatedTile`、`WeightedRandomTile`、`GameObjectTile` 与扩展笔刷 | **Unity 2D Tilemap Extras** |
-| `com.xengine.2d.tooling` / `@inxep/2d.tooling` | `0.1.0` | 2D 共享编辑器窗口、检视面板与调色板辅助工具 | **Unity 2D Editor Tooling** |
+| `com.xengine.feature.2d` / `@inxep/feature.2d` | `0.2.8` | 一键安装 2D 套件及成长系统，含可导入的 [Beacon Keep 示例](../Packages/com.xengine.feature.2d/Documentation~/index.md) | **Unity 2D Feature** |
+| `com.xengine.2d.animation` / `@inxep/2d.animation` | `0.2.1` | `SpriteSkin`、`Bone2D`、`SpriteLibrary`、2D IK 与精灵对象引用动画轨道 | **Unity 2D Animation**（含 2D IK） |
+| `com.xengine.2d.aseprite` / `@inxep/2d.aseprite` | `0.2.1` | Aseprite 图层、帧、标签、切片、图块集与瓦片地图导入器（基于 AsepriteDotNet） | **Unity 2D Aseprite Importer** |
+| `com.xengine.2d.pixel-perfect` / `@inxep/2d.pixel-perfect` | `0.1.1` | 像素完美相机裁剪、拉伸填充、网格像素对齐与放大预览 | **Unity 2D Pixel Perfect** |
+| `com.xengine.2d.psdimporter` / `@inxep/2d.psdimporter` | `0.1.1` | Photoshop PSD/PSB 分层导入器，输出图层树、扁平合成贴图与逐层精灵 | **Unity 2D PSD Importer** |
+| `com.xengine.2d.spriteshape` / `@inxep/2d.spriteshape` | `0.1.1` | 样条曲线轮廓、填充/边缘/转角精灵与 2D 碰撞体自动生成 | **Unity 2D Sprite Shape** |
+| `com.xengine.2d.tilemap` / `@inxep/2d.tilemap` | `0.2.1` | 瓦片图层、地形画笔、调色板、分块渲染与碰撞；Grid 仍为引擎内置 | **Unity 2D Tilemap Editor** |
+| `com.xengine.2d.tilemap.extras` / `@inxep/2d.tilemap.extras` | `0.2.1` | 兼容包，安装 Tilemap 以使用规则瓦片、动画瓦片与扩展笔刷 | **Unity 2D Tilemap Extras** |
+| `com.xengine.2d.tooling` / `@inxep/2d.tooling` | `0.1.1` | 2D 共享编辑器窗口、检视面板与调色板辅助工具 | **Unity 2D Editor Tooling** |
+| `com.xengine.2d.navigation` / `@inxep/2d.navigation` | `0.1.1` | 带权网格寻路，可直接读取 Tilemap 通行代价 | A* Pathfinding Project（网格寻路） |
+| `com.xengine.2d.combat` / `@inxep/2d.combat` | `0.1.1` | 基于 GAS 时间轴的攻击窗口、命中判定与受击反馈 | 2D 战斗框架 |
+| `com.xengine.2d.encounters` / `@inxep/2d.encounters` | `0.1.1` | 敌人感知、NodePlay 战斗任务与波次管理 | 行为树与遭遇管理 |
+| `com.xengine.2d.levels` / `@inxep/2d.levels` | `0.1.1` | 房间切换、交互、关卡目标和检查点 | 关卡流程管理 |
+| `com.xengine.progression` / `@inxep/progression` | `0.1.1` | 角色等级、物品、装备、技能与本地存档 | RPG 成长与存档系统 |
 
 ---
 
@@ -79,10 +84,10 @@
 
 | 包名 / npm 名称 | 版本 | 功能说明 | Unity 大致对应 |
 | --- | --- | --- | --- |
-| `com.xengine.gas` / `@inxep/gas` | `0.3.0` | 数据驱动战斗与技能框架：`GameplayTag`、`AttributeSet` / 聚合器、`GameplayEffect`（MMC/GEEC/堆叠）、`XTask` 技能与 `GameplayCue` 及编辑器工具 | **Gameplay Ability System**（对标 UE GAS / Unity 社区 GAS 插件） |
+| `com.xengine.gas` / `@inxep/gas` | `0.4.1` | 数据驱动战斗与技能框架：`GameplayTag`、`AttributeSet` / 聚合器、`GameplayEffect`（MMC/GEEC/堆叠）、`XTask` 技能与 `GameplayCue` 及编辑器工具 | **Gameplay Ability System**（对标 UE GAS / Unity 社区 GAS 插件） |
 | `com.xengine.nodeplay` / `@inxep/nodeplay` | `0.2.0` | 统一节点图核心上的可视化行为树、分层状态机与多角色对话树编辑器 | **Behavior Designer / NodeCanvas / Yarn Spinner** |
 | `com.xengine.ai.navigation` / `@inxep/ai.navigation` | `0.1.0` | 基于 Recast/Detour 的导航网格烘焙、寻路查询、代理与 Navigation 窗口 | **Unity AI Navigation** |
-| `com.xengine.inputsystem` / `@inxep/inputsystem` | `0.1.1` | 动作映射输入系统：`InputActionAsset`、多映射与控制方案、`.inputactions` JSON 导入、`PlayerInput` 与在线改键 | **Unity Input System** |
+| `com.xengine.inputsystem` / `@inxep/inputsystem` | `0.1.2` | 动作映射输入系统：`InputActionAsset`、多映射与控制方案、`.inputactions` JSON 导入、`PlayerInput` 与在线改键 | **Unity Input System** |
 | `com.xengine.xtween` / `@inxep/xtween` | `0.1.0` | 零分配、`XTask` 友好的补间动画引擎：30+ 缓动、`XSequence` 序列、循环、抖动/冲击与对象销毁自动解绑 | **DOTween / PrimeTween / LitMotion** |
 | `com.xengine.localsql` / `@inxep/localsql` | `0.1.0` | 跨平台自包含 SQLite3 本地数据库（基于 SQLite3MultipleCiphers，零 OpenSSL 依赖），支持整库多算法加密、ORM、FTS5、迁移、`XTask` 异步与数据库浏览窗口 | **SimpleSQL / SQLite4Unity3D** |
 | `com.xengine.savesystem` / `@inxep/savesystem` | `0.1.0` | 轻量级多槽位存档系统：JSON/二进制双封包、SHA-256 完整性校验、版本迁移、稳定 ID 场景状态快照与可选 LocalSQL 存储适配器 | **Easy Save 3 / Save System 插件** |

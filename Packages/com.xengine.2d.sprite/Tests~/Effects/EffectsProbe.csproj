@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <AssemblyName>XEngine.Editor.Test</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="EffectsProbe.cs;../../Samples~/Starter/*.cs;../../../com.xengine.2d.animation/Runtime/**/*.cs" />
+    <ProjectReference Include="../../../../XEngine.Editor/XEngine.Editor.csproj" />
+  </ItemGroup>
+</Project>

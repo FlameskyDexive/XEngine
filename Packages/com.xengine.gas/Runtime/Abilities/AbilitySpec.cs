@@ -53,9 +53,13 @@ public abstract class AbilitySpec
     public event Action<AbilitySpec>? OnInputPressedEvent;
     public event Action<AbilitySpec>? OnInputReleasedEvent;
 
-    public virtual AbilityActivateResult CanActivate(IAbilitySystemComponent? target = null)
+    public virtual AbilityActivateResult CanActivate(IAbilitySystemComponent? target = null) =>
+        CheckActivation(target, allowRestart: false);
+
+    // A looping timeline may transition to itself. Validate before retiring the live action.
+    internal AbilityActivateResult CheckActivation(IAbilitySystemComponent? target, bool allowRestart)
     {
-        if (IsActive)
+        if (IsActive && !allowRestart)
             return AbilityActivateResult.FailAlreadyActive;
 
         AbilityTagConfig tags = Ability.Tags;
@@ -84,9 +88,13 @@ public abstract class AbilitySpec
     protected virtual AbilityActivateResult CheckCustomActivation(IAbilitySystemComponent? target)
         => AbilityActivateResult.Success;
 
+    internal ComboPolicy2D Continuation;
+    private bool InheritCost => Continuation is ComboPolicy2D.InheritCost or ComboPolicy2D.InheritBoth;
+    private bool ShareCooldown => Continuation is ComboPolicy2D.ShareCooldown or ComboPolicy2D.InheritBoth;
+
     public virtual CooldownTimer CheckCooldown()
     {
-        if (Owner.Abilities.IgnoreCooldowns)
+        if (ShareCooldown || Owner.Abilities.IgnoreCooldowns)
             return new CooldownTimer(0f, Ability.CooldownDurationOverride);
         GameplayEffect? cd = Ability.CooldownEffect;
         if (cd == null)
@@ -96,7 +104,7 @@ public abstract class AbilitySpec
 
     public virtual bool CheckCost()
     {
-        if (Owner.Abilities.IgnoreCosts)
+        if (InheritCost || Owner.Abilities.IgnoreCosts)
             return true;
         GameplayEffect? cost = Ability.CostEffect;
         if (cost == null || cost.DurationPolicy != EffectsDurationPolicy.Instant)
@@ -128,10 +136,10 @@ public abstract class AbilitySpec
     /// <summary>Applies Cost and Cooldown GameplayEffects (UE <c>CommitExecute</c>).</summary>
     public virtual void CommitExecute(float? cooldownDurationOverride = null)
     {
-        if (!Owner.Abilities.IgnoreCosts && Ability.CostEffect != null)
+        if (!InheritCost && !Owner.Abilities.IgnoreCosts && Ability.CostEffect != null)
             Owner.ApplyGameplayEffectToSelf(Ability.CostEffect, Level, Owner.MakeEffectContext(this));
 
-        if (!Owner.Abilities.IgnoreCooldowns && Ability.CooldownEffect != null)
+        if (!ShareCooldown && !Owner.Abilities.IgnoreCooldowns && Ability.CooldownEffect != null)
         {
             GameplayEffectSpec cdSpec = Owner.MakeOutgoingSpec(Ability.CooldownEffect, Level, Owner.MakeEffectContext(this));
             float overrideDur = cooldownDurationOverride ?? Ability.CooldownDurationOverride;
@@ -293,6 +301,7 @@ public abstract class AbilitySpec
     private void FinishAbility(bool wasCancelled)
     {
         IsActive = false;
+        Continuation = default;
 
         // Cancel all awaiting AbilityTasks first so they tear down before tags/callbacks settle.
         CancelCurrentTasks();

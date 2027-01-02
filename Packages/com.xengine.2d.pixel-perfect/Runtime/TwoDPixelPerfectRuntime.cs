@@ -4,5 +4,5 @@ namespace XEngine.Runtime.TwoD.PixelPerfect;
 public static class TwoDPixelPerfectRuntime
 {
     public const string PackageName = "com.xengine.2d.pixel-perfect";
-    public const string Version = "0.1.0";
+    public const string Version = "0.1.1";
 }

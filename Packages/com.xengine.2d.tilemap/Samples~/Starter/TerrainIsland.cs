@@ -3,13 +3,13 @@ using XEngine.Runtime;
 using XEngine.Tilemaps;
 
 /// <summary>Paint a starter map once. Remove this helper to keep editing the layer.</summary>
-[ExecuteAlways, RequireComponent(typeof(TerrainTilemap))]
+[ExecuteAlways, RequireComponent(typeof(Tilemap), typeof(TilemapRenderer))]
 public sealed class TerrainIsland : MonoBehaviour
 {
     /// <inheritdoc/>
     public override void OnEnable()
     {
-        var map = GetComponent<TerrainTilemap>();
+        var map = GetComponent<Tilemap>();
         if (map is not { IsDisposed: false } || map.CellCount != 0) return;
         string[] rows =
         [

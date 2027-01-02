@@ -1,8 +1,8 @@
 {
   "name": "com.xengine.2d.aseprite",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "displayName": "2D Aseprite Importer",
-  "description": "AsepriteDotNet importer for layers, cels, tags, slices, tilesets, and tilemaps. Official optional package: listed in Package Manager, not mounted until installed.",
+  "description": "Import Aseprite frames, tags, animation clips, layers, slices, tilesets and tilemaps.",
   "keywords": ["xengine"],
   "installByDefault": false,
   "xengine": "0.1.0",
@@ -13,7 +13,7 @@
   "licensesUrl": "LICENSE.md",
   "license": "MIT",
   "dependencies": {
-    "com.xengine.2d.sprite": "0.1.0",
-    "com.xengine.2d.tilemap": "0.1.0"
+    "com.xengine.2d.sprite": "0.1.1",
+    "com.xengine.2d.tilemap": "0.2.1"
   }
 }

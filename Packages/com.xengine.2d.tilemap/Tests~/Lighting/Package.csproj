@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/**/*.cs;../../Editor/**/*.cs;../../Samples~/Starter/*.cs" />
+    <ProjectReference Include="../../../../XEngine.Editor/XEngine.Editor.csproj" />
+  </ItemGroup>
+</Project>

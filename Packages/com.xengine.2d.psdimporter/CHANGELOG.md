@@ -1,8 +1,13 @@
 # Changelog
 
+## [0.1.1] - 2027-01-02
+
+- Include stable script and assembly definition metadata for read-only npm installations. Include the layer ID migration tool for legacy PSD and PSB files.
+
 ## [0.1.0] - Unreleased
 
 ### Added
+- Stable Sprite references for new PSD and PSB files with unique layer IDs. Use **Tools → 2D → PSD → Preserve Layer IDs** before editing legacy layer paths.
 - The PSD parser: the MIT-licensed Paint.NET PSD plugin (the same code Unity's 2D PSD Importer
   vendors), ported from that fork's NativeArray/Jobs form back to pure C# arrays. Pure BCL on
   purpose — the identical sources are linked into `Tools/XEngine.Ai.Host`, so a document is

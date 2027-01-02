@@ -26,8 +26,15 @@ XEngine 的动画运行时位于 `XEngine.Animation` 命名空间（完整类型
 
 ## 2D 骨骼动画
 
-精灵骨骼变形由 `Animation2D`（Bone2D / SpriteSkin）提供：给精灵绑骨骼、蒙皮顶点，再用普通
-动画片段驱动骨骼。Spine 骨骼动画由独立包（`com.xengine.spine` / `com.xengine.spine38`）提供。
+`Bone2D`、`SpriteSkin`、`BoneIK2D`、`SpriteLibrary` 和 `SpriteResolver` 是内置组件或资源。以下流程用可选的 `com.xengine.2d.animation` 播放 `.anim`，无需 Spine。
+
+1. 给 `SpriteRenderer` 指定精灵，使用 **Simple** 模式，添加 **2D → Sprite Skin**。用 **Generate Grid** 细分，或用 **Copy Sprite Mesh** 复制导入网格。重新生成清空权重。
+2. 点 **Edit Bones & Weights**，在 Scene 从骨根拖到骨尖。后续骨骼默认挂在当前骨骼下，Shift 拖动创建新根。用 **Bind & Auto Weight** 记录绑定姿态并自动分配影响，每顶点最多四根骨骼。
+3. 点 **Switch to Paint Weights**，选择骨骼和笔刷半径，在蓝色（低）到红色（高）的权重图上涂抹。Shift 擦除，Esc 取消一笔。**Restore Bind Pose** 恢复骨骼局部姿态，不重置手工权重。
+4. 结束编辑，在角色根对象添加 `Animator2D`，使用 **编辑骨骼** 进入 Animation 窗口。录制子骨骼的局部变换并保存。`Animator2D` 通过相对路径绑定 `Bone2D`，可同时播放根精灵帧和骨骼曲线。没有帧的片段使用 `SeekSeconds()` 定位。需要多层混合时使用通用 `Animator`，不要让两个播放器同时驱动同一骨架。
+5. 给 `BoneIK2D` 指定从根到末端的链和目标对象，动画后可使用双骨、CCD 或 FABRIK 调整姿态。用 **Assets → Create → 2D → Sprite Library** 建立换装条目，在 `SpriteResolver` 上选择分类和标签；更换标签沿用同一网格与权重。
+
+蒙皮使用 CPU 计算姿态和包围盒，独立网格在剔除后上传。普通四边形继续走原合批路径。内置蒙皮不用于 Sliced / Tiled。Spine 骨骼动画由独立包（`com.xengine.spine` / `com.xengine.spine38`）提供。
 
 ## 程序化播放
 

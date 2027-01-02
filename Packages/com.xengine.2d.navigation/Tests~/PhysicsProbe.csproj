@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="PhysicsProbe.cs" />
+    <Compile Include="Box2DStepChecks.cs" />
+    <Compile Include="JointChecks.cs" />
+    <Compile Include="NavigationChecks.cs" />
+    <Compile Include="../Runtime/**/*.cs" />
+    <Compile Include="../../com.xengine.2d.tilemap/Runtime/**/*.cs" />
+    <ProjectReference Include="../../../XEngine.Runtime/XEngine.Runtime.csproj" />
+  </ItemGroup>
+</Project>

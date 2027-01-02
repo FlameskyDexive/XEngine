@@ -127,15 +127,20 @@ public class AbilitySystemComponent : MonoBehaviour, IAbilitySystemComponent, IG
             TickSimulation(Time.FixedDeltaTime);
     }
 
+    /// <summary>Opt-in for temporarily parked actors. Removal from a scene still clears all effects.</summary>
+    public bool SuspendEffectsOnDisable { get; set; }
+
     public override void OnDisable()
     {
+        ClearHitStop();
+        GasWorld.Current.Projectiles.CancelOwnedBy(this);
         GasWorld.Current.Unregister(this);
         if (_prepared)
         {
             _abilities!.CancelAllAbilities();
-            _effects!.Disable();
+            _effects!.Disable(SuspendEffectsOnDisable);
             _attributes!.Disable();
-            _effectGrantedAbilities.Clear();
+            if (!SuspendEffectsOnDisable) _effectGrantedAbilities.Clear();
         }
         base.OnDisable();
     }
@@ -229,6 +234,9 @@ public class AbilitySystemComponent : MonoBehaviour, IAbilitySystemComponent, IG
 
     // ---- Simulation Tick ----------------------------------------------------------------
 
+    /// <summary>Optional actor clock shared by visuals and ability simulation.</summary>
+    public ActionClock2D? ActionClock;
+
     public void TriggerHitStop(float seconds)
     {
         if (seconds <= 0f)
@@ -236,6 +244,7 @@ public class AbilitySystemComponent : MonoBehaviour, IAbilitySystemComponent, IG
         bool wasFrozen = _hitStopRemaining > 0f;
         if (seconds > _hitStopRemaining)
             _hitStopRemaining = seconds;
+        if (ActionClock is { IsDisposed: false }) ActionClock.SimulationPaused = true;
         if (!wasFrozen)
             OnHitStopChanged?.Invoke(true);
     }
@@ -245,6 +254,7 @@ public class AbilitySystemComponent : MonoBehaviour, IAbilitySystemComponent, IG
         if (_hitStopRemaining <= 0f)
             return;
         _hitStopRemaining = 0f;
+        if (ActionClock is { IsDisposed: false }) ActionClock.SimulationPaused = false;
         OnHitStopChanged?.Invoke(false);
     }
 
@@ -256,12 +266,12 @@ public class AbilitySystemComponent : MonoBehaviour, IAbilitySystemComponent, IG
 
         if (_hitStopRemaining > 0f)
         {
-            _hitStopRemaining = MathF.Max(0f, _hitStopRemaining - deltaTime);
-            if (_hitStopRemaining <= 0f)
-                OnHitStopChanged?.Invoke(false);
+            if (deltaTime >= _hitStopRemaining) ClearHitStop();
+            else _hitStopRemaining -= deltaTime;
             return;
         }
 
+        deltaTime *= ActionClock2D.Rate(ActionClock);
         _abilities!.Tick(deltaTime);
         _effects!.Tick(deltaTime);
     }
