@@ -67,6 +67,16 @@ internal sealed class CameraPreview : IDisposable
         if (_renderTarget != null)
             Graphics.DeferDispose(_renderTarget);
         _renderTarget = new RenderTexture(width, height, true, new[] { format });
+        _renderTarget.SetDebugName("Camera preview");
+        // Initialize newly allocated target memory so a failed/skipped preview never exposes
+        // undefined GPU contents on Vulkan/DX12.
+        using var commands = Graphics.GetCommandBuffer("CameraPreview.Clear");
+        commands.SetRenderTarget(_renderTarget.frameBuffer);
+        commands.SetViewport(0, 0, (uint)_renderTarget.Width, (uint)_renderTarget.Height);
+        commands.DisableScissor();
+        commands.ClearRenderTarget(ClearFlags.Color | ClearFlags.Depth, new XEngine.Vector.Color(0, 0, 0, 1));
+        Graphics.Submit(commands);
+        _renderTarget.MainTexture.Srgb = _renderTarget.MainTexture.ImageFormat == TextureImageFormat.Color4bSrgb;
     }
 
     public void Dispose()

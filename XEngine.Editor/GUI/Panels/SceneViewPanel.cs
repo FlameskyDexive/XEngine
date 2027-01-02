@@ -36,6 +36,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
     private EditorCamera? _editorCamera;
     private readonly GameViewRenderSchedule _renderSchedule = new();
+    private int _lastRenderTargetVersion;
 
     // Unity 7's Cameras overlay starts at 250x180. The Scene overlay chrome consumes 12px
     // horizontally and 53px vertically, so the camera image keeps its own size separately.
@@ -883,6 +884,11 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         uint rtWidth = (uint)MathF.Max(1, width);
         uint rtHeight = (uint)MathF.Max(1, height);
         _editorCamera.EnsureRenderTarget(rtWidth, rtHeight);
+        if (_editorCamera.RenderTargetVersion != _lastRenderTargetVersion)
+        {
+            _lastRenderTargetVersion = _editorCamera.RenderTargetVersion;
+            _renderSchedule.Invalidate();
+        }
         PublishGizmoFadeReference(rtHeight);
 
         var scene = Scene.Current;
@@ -1022,20 +1028,28 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                 }
             }
             long sceneVersion = EditorSceneManager.ChangeVersion ^ (combinedStructVer << 24);
+            // Key on-demand rendering to the actual allocated target dimensions, not the
+            // pre-debounce requested panel size. Otherwise the first resize frame caches the
+            // requested dimensions while EnsureRenderTarget keeps the old RT, and the frame that
+            // allocates the new RT after the 0.12s settle skips rendering and presents raw VRAM.
+            int targetWidth = rt is { IsDisposed: false } ? rt.Width : (int)rtWidth;
+            int targetHeight = rt is { IsDisposed: false } ? rt.Height : (int)rtHeight;
             bool scheduled = _renderSchedule.ShouldRender(
                 continuous,
                 scene,
                 sceneVersion,
                 QualitySettings.Version,
-                (int)rtWidth,
-                (int)rtHeight,
+                targetWidth,
+                targetHeight,
                 Selection.ChangeVersion + ((long)_editorCamera.PoseVersion << 20));
             dueForRender = EditorViewportRenderGate.ShouldRender(
                 panelVisible: true,
                 hostVisible: Window.IsVisible,
-                width: (int)rtWidth,
-                height: (int)rtHeight,
+                width: targetWidth,
+                height: targetHeight,
                 scheduled: scheduled) || gizmoMoved || cameraMoved;
+            if (scheduled && !dueForRender)
+                _renderSchedule.Invalidate();
 
             if (dueForRender)
             {
