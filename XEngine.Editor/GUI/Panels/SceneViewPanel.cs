@@ -955,17 +955,21 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                 }
             }
 
-            if (!sceneEditorConsumedInput && _editorCamera.ProcessInput(
-                (float)Time.UnscaledDeltaTime,
-                isHovered,
-                paper.PointerPos,
-                new Float2((float)_viewportAbsoluteRect.Min.X, (float)_viewportAbsoluteRect.Min.Y),
-                new Float2(width, height),
-                handToolActive: _handToolActive,
-                allowFocusShortcut: !shortcutsBlocked))
+            if (!sceneEditorConsumedInput)
             {
-                cameraMoved = true;
-                _renderSchedule.Invalidate();
+                float dt = (float)Time.UnscaledDeltaTime;
+                cameraMoved = _editorCamera.ProcessInput(
+                    dt, isHovered, paper.PointerPos,
+                    new Float2((float)_viewportAbsoluteRect.Min.X, (float)_viewportAbsoluteRect.Min.Y),
+                    new Float2(width, height),
+                    handToolActive: _handToolActive,
+                    allowFocusShortcut: !shortcutsBlocked);
+
+                // Wheel and drag gestures follow the pointer. Arrow keys stay with the focused panel.
+                if (!shortcutsBlocked)
+                    cameraMoved |= HandleArrowNavigation(paper, _editorCamera, dt);
+                if (cameraMoved)
+                    _renderSchedule.Invalidate();
             }
 
             if (!sceneEditorConsumedInput && !sceneEditorSuppressesGizmo)
@@ -1337,6 +1341,23 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     /// </summary>
     internal static ElementBuilder CreateViewportElement(Paper paper, float width, float height)
         => paper.Box("sv_viewport").Size(width, height).Clip();
+
+    internal bool HandleArrowNavigation(Paper paper, EditorCamera camera, float dt)
+    {
+        if (camera.IsNavigating) return false;
+
+        int horizontal = (paper.IsKeyDown(PaperKey.Right) ? 1 : 0) - (paper.IsKeyDown(PaperKey.Left) ? 1 : 0);
+        int vertical = (paper.IsKeyDown(PaperKey.Up) ? 1 : 0) - (paper.IsKeyDown(PaperKey.Down) ? 1 : 0);
+        if (horizontal == 0 && vertical == 0) return false;
+        if (!ShortcutManager.CanHandleArrowKeys(paper, this)
+            || paper.IsKeyDown(PaperKey.LeftControl) || paper.IsKeyDown(PaperKey.RightControl)
+            || paper.IsKeyDown(PaperKey.LeftAlt) || paper.IsKeyDown(PaperKey.RightAlt))
+            return false;
+
+        bool shift = paper.IsKeyDown(PaperKey.LeftShift) || paper.IsKeyDown(PaperKey.RightShift);
+        camera.MoveByArrowKeys(horizontal, vertical, shift, dt);
+        return true;
+    }
 
     /// <summary>
     /// True only when the pointer is over the render texture itself. Overlays are children of the

@@ -173,12 +173,11 @@ public sealed partial class FrameDebuggerPanel : DockPanel, IScriptReloadCleanup
 
         using (paper.Row("fd_body").Width(width).Height(bodyH).Clip().Enter())
         {
-            bool hovered = paper.IsParentHovered;
             DrawLeftColumn(paper, font, sidebar, bodyH);
             DrawVSplitter(paper, bodyH);
             float rightW = width - sidebar - SplitterSize;
             DrawRightColumn(paper, font, rightW, bodyH);
-            HandleKeyboard(paper, hovered);
+            HandleKeyboard(paper);
         }
     }
 
@@ -301,9 +300,8 @@ public sealed partial class FrameDebuggerPanel : DockPanel, IScriptReloadCleanup
         return null;
     }
 
-    private void HandleKeyboard(Paper paper, bool hovered)
+    private void HandleKeyboard(Paper paper)
     {
-        if (!hovered) return;
         FrameCapture? capture = FrameDebugger.LastCapture;
         if (capture == null || capture.LeafEvents.Count == 0) return;
 
@@ -312,6 +310,7 @@ public sealed partial class FrameDebuggerPanel : DockPanel, IScriptReloadCleanup
         bool left = paper.IsKeyPressed(PaperKey.Left);
         bool right = paper.IsKeyPressed(PaperKey.Right);
         if (!up && !down && !left && !right) return;
+        if (!ShortcutManager.CanHandleArrowKeys(paper, this)) return;
 
         if (up) Step(-1);
         else if (down) Step(1);
