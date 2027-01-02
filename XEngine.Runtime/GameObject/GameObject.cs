@@ -836,6 +836,9 @@ public class GameObject : EngineObject, ISerializable
     /// <returns>An IEnumerable of all MonoBehaviour components.</returns>
     public IEnumerable<MonoBehaviour> GetComponents() => _components;
 
+    /// <summary>Live indexed component view for allocation-free ordered queries. Do not mutate the object during iteration.</summary>
+    public IReadOnlyList<MonoBehaviour> GetComponentView() => _components;
+
     /// <summary>
     /// Tries to get the first component of type T attached to the GameObject.
     /// </summary>

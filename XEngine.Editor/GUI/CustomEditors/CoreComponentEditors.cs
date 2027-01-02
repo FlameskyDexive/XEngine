@@ -47,7 +47,7 @@ public class CameraEditor : CustomEditor
     /// <summary>Vertical extent of the frustum at <paramref name="distance"/> (ortho is distance-independent).</summary>
     public static float FrustumHeightAt(Camera camera, float distance)
         => camera.ProjectionMode == Camera.ProjectionType.Orthographic
-            ? camera.OrthographicSize * 2f
+            ? camera.OrthographicSize
             : 2f * distance * MathF.Tan(camera.FieldOfView * 0.5f * (MathF.PI / 180f));
 
     public override void OnGUI(Paper paper, string id, object target)
@@ -60,7 +60,7 @@ public class CameraEditor : CustomEditor
         Origami.Header(paper, id + "_cam_hdr", XEngine.Rosetta.Loc.Get("inspector.camera.frustum")).Underline().Show();
 
         string projection = camera.ProjectionMode == Camera.ProjectionType.Orthographic
-            ? "Orthographic — height " + (camera.OrthographicSize * 2f).ToString("F2")
+            ? "Orthographic — height " + (camera.OrthographicSize).ToString("F2")
             : "Perspective — " + camera.FieldOfView.ToString("F1") + "° vertical";
         Origami.Label(paper, id + "_cam_proj", projection).Show();
 

@@ -89,6 +89,8 @@ public class PlayerAssetBackend : PlayerAssetBackendBase
             var echo = LoadAssetData(assetId);
             if (echo == null) return null;
 
+            if (echo.TagType == EchoType.Compound && echo.TryGet(Resources.SpriteAtlasPixels.Key, out var copies))
+                Resources.SpriteAtlasPixels.Restore(echo, copies.ByteArrayValue, LoadAssetData);
             var obj = Serializer.Deserialize<EngineObject>(echo);
             if (obj != null)
             {

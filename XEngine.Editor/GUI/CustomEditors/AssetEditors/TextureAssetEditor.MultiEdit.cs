@@ -39,6 +39,7 @@ public partial class TextureAssetEditor
         internal required List<MultiTextureTarget> Targets;
         internal readonly HashSet<string> TouchedKeys = new(StringComparer.Ordinal);
         internal bool Dirty;
+        internal string? MapStatus;
         internal string? ConflictMessage;
 
         internal bool Matches(Project project, IReadOnlyList<EngineObject> assets)
@@ -100,6 +101,27 @@ public partial class TextureAssetEditor
                 Popup(paper, $"{id}_shape_v", ["2D"], 0, static _ => { });
         }, "What shape are these textures?");
         Space(paper, $"{id}_space1");
+
+        if (!typeMixed && firstType == TextureImportType.Sprite)
+        {
+            Origami.Button(paper, $"{id}_match_maps", "Find Missing Sprite Maps", () =>
+            {
+                int added = 0;
+                for (int i = 0; i < session.Targets.Count; i++)
+                {
+                    var target = session.Targets[i];
+                    var sprites = TextureSpriteMeta.ReadFrom(target.Settings);
+                    int count = FindMissingMaps(target.Guid, sprites);
+                    if (count == 0) continue;
+                    TextureSpriteMeta.WriteInto(target.Settings, sprites);
+                    added += count;
+                    session.TouchedKeys.Add("sprite");
+                    session.Dirty = true;
+                }
+                session.MapStatus = $"Matched {added} maps. Apply to reimport.";
+            }).Show();
+            if (session.MapStatus != null) Origami.Label(paper, $"{id}_matches", session.MapStatus).Show();
+        }
 
         // When all selected textures agree on Default, show its top-level color/alpha rows.
         bool showTopColorRows = !typeMixed && firstType == TextureImportType.Default;

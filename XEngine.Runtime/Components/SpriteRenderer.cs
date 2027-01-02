@@ -23,6 +23,41 @@ public partial class SpriteRenderer : MonoBehaviour
 {
     public AssetRef<Sprite> Sprite;
 
+    // An inspector may submit one frame per editor repaint. Expire automatically if the
+    // inspector closes or changes selection. Never touch the serialized Sprite reference.
+    [NonSerialized] private long _previewUntil = -1;
+    [NonSerialized] private AssetRef<Sprite> _preview;
+
+    public void PreviewSprite(AssetRef<Sprite> frame)
+    {
+        if (Application.IsPlaying) return;
+        _preview = frame;
+        _previewUntil = Time.FrameCount + 1;
+    }
+
+    public void ClearSpritePreview()
+    {
+        _previewUntil = -1;
+        _preview = default;
+    }
+
+    public Sprite? DisplayedSprite
+    {
+        get
+        {
+            if (_previewUntil >= 0)
+            {
+                if (!Application.IsPlaying && Time.FrameCount <= _previewUntil) return _preview.Res;
+                ClearSpritePreview();
+            }
+            return Sprite.Res;
+        }
+    }
+
+    internal Sprite? RenderSprite => DrawMode == SpriteDrawMode.Simple && Material.IsExplicitNull && !HasPropertyBlock()
+        ? SpriteAtlas.GetRenderSprite(DisplayedSprite, Skin == null && Size.X <= 0 && Size.Y <= 0 && !FlipX && !FlipY)
+        : DisplayedSprite;
+
     /// <summary>Tint multiplied into the sprite. Baked into vertex color.</summary>
     public Color Color = Color.White;
 
@@ -58,6 +93,7 @@ public partial class SpriteRenderer : MonoBehaviour
     public RenderingLayerMask RenderingLayers = RenderingLayerMask.Everything;
 
     [System.NonSerialized] private Mesh? _mesh;
+    [System.NonSerialized] private MeshRenderable? _meshRenderable;
     [System.NonSerialized] private PropertyState? _props;
     [System.NonSerialized] private PropertyState? _propertyBlock;
 
@@ -93,10 +129,11 @@ public partial class SpriteRenderer : MonoBehaviour
     {
         get
         {
-            Sprite? sprite = Sprite.Res;
+            Sprite? sprite = DisplayedSprite;
             if (sprite == null || sprite.Rect.Width <= 0 || sprite.Rect.Height <= 0)
                 return new AABB(Transform.Position, Transform.Position);
 
+            if (PreparedSkin is { } skin) return Transform.TransformAABB(skin.LocalBounds);
             Float2 size = GetDrawSize(sprite);
             float w = size.X, h = size.Y;
             Float2 pivot = sprite.Pivot;
@@ -147,17 +184,23 @@ public partial class SpriteRenderer : MonoBehaviour
 
     public override void OnRenderCollect(Camera camera, List<IRenderable> renderables, List<IRenderableLight> lights)
     {
-        if (SpriteRendererRegistry.TrySubmit(this, camera))
+        var skin = PreparedSkin;
+        if (skin == null && SpriteRendererRegistry.TrySubmit(this, camera))
             return;
 
-        Sprite? sprite = Sprite.Res;
+        Sprite? sprite = RenderSprite;
         if (sprite == null) return;
 
         Texture2D? tex = sprite.Texture.Res;
         if (tex == null || tex.Width == 0 || tex.Height == 0) return;
         if (sprite.Rect.Width <= 0 || sprite.Rect.Height <= 0) return;
 
-        EnsureMesh(sprite, tex);
+        if (skin != null) EnsureSkinnedMesh(skin, sprite, tex);
+        else
+        {
+            if (_bakedSkin != null) { _bakedSprite = null; _bakedSkin = null; }
+            EnsureMesh(sprite, tex);
+        }
         if (_mesh == null) return;
 
         Material? mat = Material.IsExplicitNull ? ResolveDefaultMaterial() : Material.Res;
@@ -179,15 +222,36 @@ public partial class SpriteRenderer : MonoBehaviour
         if (_propertyBlock != null && !_propertyBlock.IsEmpty)
             _props.ApplyOverride(_propertyBlock);
 
+        BindLitMaps(_props, mat);
         RenderableSortKey sortKey = SpriteSorting.ResolveSortKey(this, SortingLayer, SortingOrder);
         Float4x4 world = Transform.LocalToWorldMatrix;
 
-        var spriteRenderable = new MeshRenderable(_mesh, mat, world, GameObject.LayerIndex, _props,
-            renderingLayerMask: RenderingLayers.Mask,
-            sortKey: sortKey,
-            maskInteraction: MaskInteraction);
-        spriteRenderable.SetOwner(GameObject);
-        renderables.Add(spriteRenderable);
+        // Same lifetime as _props. Sliced, tiled and tight sprites retain their draw proxy too.
+        if (_meshRenderable == null)
+        {
+            _meshRenderable = new MeshRenderable(_mesh, mat, world, GameObject.LayerIndex, _props,
+                renderingLayerMask: RenderingLayers.Mask, sortKey: sortKey, maskInteraction: MaskInteraction);
+            _meshRenderable.SetOwner(GameObject);
+        }
+        else
+        {
+            _meshRenderable.Reset(_mesh, mat, world, GameObject.LayerIndex, _props,
+                subMeshIndex: -1, staticForShadows: false, shadowCasterVersion: 0,
+                renderingLayerMask: RenderingLayers.Mask, sortKey: sortKey, maskInteraction: MaskInteraction);
+        }
+        renderables.Add(_meshRenderable);
+    }
+
+    // Bind only ready maps. A streaming fallback must not turn into a tilted normal
+    // or a full-bright white emission. Explicit instance slots override material slots.
+    internal static void BindLitMaps(PropertyState props, Material? material)
+    {
+        if (material?.Shader is not { } shader || shader.GetPassIndex("SpriteLit") < 0) return;
+        float Ready(string name) => props.HasTexture(name)
+            ? props.GetTexture(name) != null ? 1f : 0f
+            : material.IsOverridden(name) && material._properties.GetTexture(name) != null ? 1f : 0f;
+        var flags = new Float4(Ready("_NormalMap"), Ready("_EmissionMap"), Ready("_MaskMap"), 0);
+        if (flags != Float4.Zero) props.SetVector("_SpriteMaps", flags);
     }
 
     private void EnsureMesh(Sprite sprite, Texture2D tex)
@@ -290,7 +354,7 @@ public partial class SpriteRenderer : MonoBehaviour
 
     public override void DrawGizmosSelected()
     {
-        Sprite? sprite = Sprite.Res;
+        Sprite? sprite = DisplayedSprite;
         if (sprite == null) return;
 
         Float2 size = GetDrawSize(sprite);
@@ -324,5 +388,7 @@ public partial class SpriteRenderer : MonoBehaviour
     {
         _mesh?.Dispose();
         _mesh = null;
+        _meshRenderable = null;
+        _props = null;
     }
 }

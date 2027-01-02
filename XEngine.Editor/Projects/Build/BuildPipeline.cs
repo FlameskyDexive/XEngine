@@ -15,6 +15,7 @@ using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Scripting;
 using XEngine.Editor.Projects.Settings;
 using XEngine.Runtime.AssetStreaming;
+using XEngine.Runtime.Resources;
 
 namespace XEngine.Editor.Build;
 
@@ -118,6 +119,8 @@ public abstract class BuildPipeline
         bool assetBundleOnly = false)
         => CollectAssets(context.Options, context.Profile, progress, assetBundleOnly);
 
+    private SpriteAtlasPage[] _atlasPages = [];
+
     private AssetCollector.CollectionResult CollectAssets(
         ResolvedBuildOptions options,
         BuildProfile? profile,
@@ -132,11 +135,13 @@ public abstract class BuildPipeline
             .Where(g => g != Guid.Empty)
             .ToList();
 
-        if (assetBundleOnly)
-            return CollectAssetBundleAssets(sceneGuids, progress);
-
-        bool depsOnly = options.AssetMode == AssetExportMode.DependenciesOnly;
-        return AssetCollector.Collect(sceneGuids, depsOnly, CollectSettingsAssetRoots(profile));
+        _atlasPages = [];
+        var pages = EditorAssetBackend.Instance?.GetBuildAtlasPages() ?? [];
+        var collection = assetBundleOnly
+            ? CollectAssetBundleAssets(sceneGuids, progress)
+            : AssetCollector.Collect(sceneGuids, options.AssetMode == AssetExportMode.DependenciesOnly, CollectSettingsAssetRoots(profile));
+        _atlasPages = BuildSpriteAtlasPayloads.Select(pages, collection, assetBundleOnly);
+        return collection;
     }
 
     // ExportSettings serializes these same live instances under the target profile overrides.
@@ -259,6 +264,7 @@ public abstract class BuildPipeline
         var db = EditorAssetBackend.Instance;
         BuildReport? activeReport = ActiveBuildReport;
 
+        var atlases = new BuildSpriteAtlasPayloads(_atlasPages, assets, mergedOverrides);
         var maps = BuildWorldPages.CollectTextureMaps(assets);
         var artifacts = WorldPageArtifacts.Store(project);
         bool compressMeshes = compressMeshesOverride ?? BuildMeshVertexCompression.Enabled;
@@ -276,7 +282,7 @@ public abstract class BuildPipeline
                 if (separateWorldPages)
                     payload = BuildWorldPages.Transform(payload, outputAssetsDir,
                         handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline), maps.Contains(guid), guid, artifacts, pageWritten);
-                payload = BuildTexturePayloadCompressor.Transform(payload);
+                payload = BuildTexturePayloadCompressor.Transform(atlases.Transform(guid, payload));
                 File.WriteAllBytes(destPath, payload);
                 if (activeReport != null)
                 {
@@ -297,6 +303,7 @@ public abstract class BuildPipeline
                 progress?.Log($"Copying assets... ({count}/{assets.Count})", 0.2f + 0.3f * count / assets.Count);
         }
 
+        atlases.Report();
         return count;
     }
 
@@ -327,6 +334,7 @@ public abstract class BuildPipeline
         Dictionary<Guid, byte[]>? mergedOverrides = PrepareBuildSceneOverrides(assets, payloadOverrides, progress?.CancellationToken ?? default);
         var db = EditorAssetBackend.Instance;
         BuildReport? activeReport = ActiveBuildReport;
+        var atlases = new BuildSpriteAtlasPayloads(_atlasPages, assets, mergedOverrides);
         var maps = BuildWorldPages.CollectTextureMaps(assets);
         var artifacts = WorldPageArtifacts.Store(project);
         bool compressMeshes = compressMeshesOverride ?? BuildMeshVertexCompression.Enabled;
@@ -345,9 +353,9 @@ public abstract class BuildPipeline
                 byte[] rawPayload = replacement ?? File.ReadAllBytes(cachePath);
                 if (compressMeshes)
                     rawPayload = BuildMeshVertexCompression.Transform(rawPayload);
-                byte[] transformedPayload = BuildTexturePayloadCompressor.Transform(
-                    BuildWorldPages.Transform(rawPayload, outputAssetsDir,
-                        handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline), maps.Contains(guid), guid, artifacts, pageWritten));
+                byte[] worldPayload = BuildWorldPages.Transform(rawPayload, outputAssetsDir,
+                    handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline), maps.Contains(guid), guid, artifacts, pageWritten);
+                byte[] transformedPayload = BuildTexturePayloadCompressor.Transform(atlases.Transform(guid, worldPayload));
                 if (!ReferenceEquals(transformedPayload, rawPayload) || replacement != null || compressMeshes)
                     replacement = transformedPayload;
                 long payloadLength = replacement?.LongLength ?? new FileInfo(cachePath).Length;
@@ -397,6 +405,7 @@ public abstract class BuildPipeline
             currentPak?.Dispose();
         }
 
+        atlases.Report();
         return count;
     }
 
@@ -457,6 +466,8 @@ public abstract class BuildPipeline
             // closure from the preflight set used for the player manifest.
             XEngine.Editor.AssetBundles.BuildPipeline.BundleBuildCollection? precollected = null;
             _precollectedAssetBundles?.TryGetValue(package, out precollected);
+            var atlasPayloads = precollected == null ? null : new BuildSpriteAtlasPayloads(_atlasPages,
+                new HashSet<Guid>(precollected.AssetToBundle.Keys), payloadOverrides, precollected.AssetToBundle);
             var result = XEngine.Editor.AssetBundles.Builder.AssetBundleBuilder.Build(package, new XEngine.Editor.AssetBundles.Builder.AssetBundleBuildOptions
             {
                 CancellationToken = progress?.CancellationToken ?? default,
@@ -464,9 +475,11 @@ public abstract class BuildPipeline
                 Platform = abPlatform,
                 Compression = XEngine.Runtime.AssetBundles.BundleCompressionMode.Lz4Block,
                 OutputRoot = outputAssetsDir,
-                PayloadTransform = transform,
+                PayloadTransform = atlasPayloads == null ? transform :
+                    (id, data) => transform(id, atlasPayloads.Transform(id, data)),
                 PrecollectedCollection = precollected,
             });
+            atlasPayloads?.Report();
             total += result.AssetCount;
             if (packedAssetGuids != null)
                 packedAssetGuids.UnionWith(result.AssetGuids);
@@ -581,6 +594,9 @@ public abstract class BuildPipeline
     {
         progress?.Log("Exporting settings...", 0.6f);
         Directory.CreateDirectory(outputSettingsDir);
+        var atlasCatalog = new SpriteAtlasCatalog { Pages = _atlasPages };
+        var atlasIndex = Serializer.Serialize(typeof(SpriteAtlasCatalog), atlasCatalog, TypeMode.None);
+        File.WriteAllText(Path.Combine(outputSettingsDir, "SpriteAtlases.yaml"), atlasIndex.WriteToYaml());
 
         // The target build profile may override individual Player Settings for this build only. The
         // scope mutates the live singletons that get serialized below and restores them afterwards,

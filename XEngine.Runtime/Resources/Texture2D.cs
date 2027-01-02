@@ -926,7 +926,7 @@ public sealed class Texture2D : Texture, ISerializable
 
     internal const string TextureFormatMustBeColor4bError = "The texture's format must be Color4b (RGBA)";
 
-    private static byte[] DecodeEncodedPixels(
+    internal static byte[] DecodeEncodedPixels(
         string encoding,
         byte[] encodedBytes,
         uint expectedWidth,

@@ -482,6 +482,7 @@ public static partial class Undo
     {
         CompleteAssetEdits(cancel: true);
         s_serializableFieldCache.Clear();
+        s_referenceFields.Clear();
         s_interactiveGateDepth = 0;
         s_interactiveGateAllowed = true;
         OnUndoRedo = null;

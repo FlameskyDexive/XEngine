@@ -60,6 +60,9 @@ public enum AnimatorCullingMode
 [ComponentIcon("\uf008")] // Film
 public partial class Animator : MonoBehaviour
 {
+    /// <summary>Cache a state or parameter id for the integer overloads of Play, SetFloat, SetBool and related APIs.</summary>
+    public static int StringToHash(string name) => AnimationNameHash.Hash(name);
+
     /// <summary>Clip played on enable when <see cref="PlayAutomatically"/> is set (code-driven mode).</summary>
     public AssetRef<AnimationClip> Clip;
 

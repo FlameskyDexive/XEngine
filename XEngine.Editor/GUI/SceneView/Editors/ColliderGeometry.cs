@@ -16,6 +16,7 @@ internal readonly record struct ColliderGeometry(Float3 Center, Float3 Size, int
 
     internal static ColliderGeometry Read(MonoBehaviour target)
     {
+        if (target is ShadowCaster2D) return new(Float3.Zero, Float3.Zero);
         Float3 center = target is Collider c ? c.Center : XYZ(((Collider2D)target).Offset);
         return target switch
         {

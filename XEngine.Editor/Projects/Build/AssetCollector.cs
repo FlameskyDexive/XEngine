@@ -38,7 +38,9 @@ public static class AssetCollector
         => db.Dependencies.GetTransitiveDependencies(roots,
             guid => db.GetEntry(guid) is { } entry
                 ? !IsTrackedWithoutAsset(entry) && !BuildProfileRegistry.IsProfilePath(entry.Path)
-                : !BuildProfileRegistry.IsProfilePath(db.GuidToPathIncludingSubAssets(guid)));
+                : !BuildProfileRegistry.IsProfilePath(db.GuidToPathIncludingSubAssets(guid)),
+            // The atlas importer's edges invalidate a bake. They are not player references to the inputs.
+            expand: guid => db.GetEntry(guid)?.ImporterType != nameof(Importers.SpriteAtlasImporter));
 
     /// <summary>
     /// Collect all assets needed for a set of scenes.
@@ -90,7 +92,7 @@ public static class AssetCollector
                 allAssets.Add(entry.Guid);
                 if (entry.SubAssets != null)
                     foreach (var sub in entry.SubAssets)
-                        allAssets.Add(sub.Guid);
+                        if (!db.IsPreviewAtlasPage(sub.Guid)) allAssets.Add(sub.Guid);
             }
         }
 
@@ -104,7 +106,7 @@ public static class AssetCollector
                 resourceGuids.Add(entry.Guid);
                 if (entry.SubAssets != null)
                     foreach (var sub in entry.SubAssets)
-                        allAssets.Add(sub.Guid);
+                        if (!db.IsPreviewAtlasPage(sub.Guid)) allAssets.Add(sub.Guid);
 
                 // Build the load path: everything after the last "Resources/" segment, no extension
                 string loadPath = GetResourceLoadPath(entry.Path);
@@ -135,7 +137,7 @@ public static class AssetCollector
             {
                 if (!allAssets.Contains(entry.Guid) || entry.SubAssets == null) continue;
                 foreach (var sub in entry.SubAssets)
-                    if (allAssets.Add(sub.Guid))
+                    if (!db.IsPreviewAtlasPage(sub.Guid) && allAssets.Add(sub.Guid))
                         newSubAssetGuids.Add(sub.Guid);
             }
 
@@ -239,7 +241,9 @@ public static class AssetCollector
         while (queue.Count > 0)
         {
             Guid current = queue.Dequeue();
-            IReadOnlyCollection<DependencyEdge> dependencies = db.Dependencies.GetDependenciesWithRoles(current);
+            AssetEntry? entry = db.GetEntry(current);
+            IReadOnlyCollection<DependencyEdge> dependencies = entry?.ImporterType == nameof(Importers.SpriteAtlasImporter)
+                ? Array.Empty<DependencyEdge>() : db.Dependencies.GetDependenciesWithRoles(current);
             var sortedDependencies = new List<DependencyEdge>(dependencies);
             sortedDependencies.Sort(static (left, right) =>
             {
@@ -254,7 +258,6 @@ public static class AssetCollector
                 AddEdge(current, dependency.Target, dependency.Role);
             }
 
-            AssetEntry? entry = db.GetEntry(current);
             if (entry?.SubAssets is not { Length: > 0 })
                 continue;
 

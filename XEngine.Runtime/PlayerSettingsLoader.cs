@@ -153,6 +153,7 @@ public static class PlayerSettingsLoader
 
     private static void ApplyAssetConfigCore(Func<string, EchoObject?> read)
     {
+        Resources.SpriteAtlas.LoadCatalog(read("SpriteAtlases"));
         var settings = read("Assets");
         if (settings == null) return;
 

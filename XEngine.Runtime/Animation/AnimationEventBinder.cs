@@ -14,7 +14,7 @@ namespace XEngine.Animation;
 /// <see cref="Action"/> slots. Reflection and delegate allocation happen here (cold);
 /// per-frame fire is an indexed invoke.
 /// </summary>
-internal static class AnimationEventBinder
+public static class AnimationEventBinder
 {
     public static AnimationClipEvent[] Bind(AnimationClip clip, Transform root)
     {

@@ -541,6 +541,7 @@ public class Mesh : EngineObject, ISerializable
             _changed = value;
             if (value)
             {
+                _spritePose = _positionsOnly = false;
                 _version++;
                 _preBakeConvexCollisionMesh = false;
                 _preBakeTriangleCollisionMesh = false;
@@ -817,6 +818,19 @@ public class Mesh : EngineObject, ISerializable
         // Buffers are only deleted when the mesh is disposed
     }
 
+    // The owner updates a retained position array in place. Defer until the ordinary
+    // post-cull Upload, and retain a pending full rebuild across any skipped frames.
+    [SerializeIgnore] private bool _spritePose, _positionsOnly;
+
+    internal void MarkSpritePose(AABB localBounds)
+    {
+        bool reuse = _spritePose && (!changed || _positionsOnly);
+        bounds = localBounds;
+        changed = true;
+        _spritePose = true;
+        _positionsOnly = reuse;
+    }
+
     public void Upload()
     {
         EnsureNotDisposed();
@@ -824,6 +838,16 @@ public class Mesh : EngineObject, ISerializable
         if (changed == false && vertexArrayObject != null)
             return;
 
+        if (_positionsOnly && vertexArrayObject != null && vertexStreamBuffers != null)
+        {
+            using var update = Graphics.GetCommandBuffer("Mesh.SpritePose");
+            update.UpdateBuffer<Float3>(vertexStreamBuffers[0], vertices);
+            Graphics.Submit(update);
+            Rendering.RenderStats.RecordMeshVertexUpload(vertices.Length * 12, 0);
+            Rendering.RenderStats.RecordSpriteSkinUpload(vertices.Length);
+            changed = false;
+            return;
+        }
         changed = false;
 
         // Invalid geometry is a data problem, not a programmer error: it commonly comes from a
@@ -882,6 +906,7 @@ public class Mesh : EngineObject, ISerializable
         int uploadedVertexBytes = 0;
         for (int i = 0; i < vertexBlobs.Length; i++)
             uploadedVertexBytes = checked(uploadedVertexBytes + vertexBlobs[i].Length);
+        if (_spritePose) Rendering.RenderStats.RecordSpriteSkinUpload(vertices.Length);
         Rendering.RenderStats.RecordMeshVertexUpload(uploadedVertexBytes, (floatStride - layout.Size) * vertices.Length);
 
         // Check if we can reuse existing buffers
@@ -1965,20 +1990,23 @@ public class Mesh : EngineObject, ISerializable
         if (mesh.HasUV4)
             elements.Add(new Element(VertexSemantic.TexCoord3, VertexType.Float, 2, stream: 1));
 
+        // Only a CPU-skinned sprite needs frequent position-only updates. Keep
+        // normal, color and tangent in the static UV stream for these meshes.
+        byte attributes = mesh._spritePose ? (byte)1 : (byte)0;
         if (mesh.HasNormals)
             elements.Add(mesh._compressVertexData && CanPack(mesh.normals)
-                ? new Element(VertexSemantic.Normal, VertexType.Short, 4, 0, true)
-                : new Element(VertexSemantic.Normal, VertexType.Float, 3, 0, true));
+                ? new Element(VertexSemantic.Normal, VertexType.Short, 4, 0, true, attributes)
+                : new Element(VertexSemantic.Normal, VertexType.Float, 3, 0, true, attributes));
 
         if (mesh.HasColors || mesh.HasColors32)
             elements.Add(mesh._compressVertexData && CanPackColors(mesh)
-                ? new Element(VertexSemantic.Color, VertexType.UnsignedByte, 4, 0, true)
-                : new Element(VertexSemantic.Color, VertexType.Float, 4));
+                ? new Element(VertexSemantic.Color, VertexType.UnsignedByte, 4, 0, true, attributes)
+                : new Element(VertexSemantic.Color, VertexType.Float, 4, stream: attributes));
 
         if (mesh.HasTangents)
             elements.Add(mesh._compressVertexData && CanPack(mesh.tangents)
-                ? new Element(VertexSemantic.Tangent, VertexType.Short, 4, 0, true)
-                : new Element(VertexSemantic.Tangent, VertexType.Float, 4, 0, true));
+                ? new Element(VertexSemantic.Tangent, VertexType.Short, 4, 0, true, attributes)
+                : new Element(VertexSemantic.Tangent, VertexType.Float, 4, 0, true, attributes));
 
         if (mesh.HasBoneWeights)
             elements.Add(new Element(VertexSemantic.BoneWeight, VertexType.Float, 4, stream: 2));

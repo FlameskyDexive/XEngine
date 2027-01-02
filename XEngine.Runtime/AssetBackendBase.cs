@@ -91,6 +91,9 @@ public abstract partial class AssetBackendBase
     // through TryGetLoaded/SetLoaded rather than touching this directly.
     protected readonly ConcurrentDictionary<Guid, EngineObject> _loadedAssets = new();
 
+    // A diagnostic peek must not keep unused pages alive.
+    internal bool IsResident(Guid guid) => _loadedAssets.TryGetValue(guid, out var obj) && !obj.IsDisposed;
+
     protected bool TryGetLoaded(Guid guid, out EngineObject obj)
     {
         if (_loadedAssets.TryGetValue(guid, out var found) && found != null && !found.IsDisposed)

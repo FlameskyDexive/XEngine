@@ -27,7 +27,7 @@ namespace XEngine.Editor.Inspector;
 /// the border + pivot are editable. Rects use corner + whole-edge resize handles, green border handles, and
 /// a draggable pivot. Apply writes the sprite settings and reimports the texture.
 /// </summary>
-public class SpriteEditorWindow : DockPanel
+public partial class SpriteEditorWindow : DockPanel
 {
     [MenuItem("Window/Tools/Sprite Editor", priority: 200)]
     static void Open() => EditorApplication.Instance?.OpenPanel(typeof(SpriteEditorWindow));
@@ -48,6 +48,7 @@ public class SpriteEditorWindow : DockPanel
     private AssetRef<Texture2D> _texture;
     private SpriteEditTarget _target = new();
     private SpriteImportSettings _settings => _target.Settings;
+    private Action? _duplicateAction, _deleteAction, _sliceAction, _reviewAction;
     private string? _applyError;
     private DialogModal? _closeDialog;
 
@@ -219,9 +220,13 @@ public class SpriteEditorWindow : DockPanel
     {
         if (!IsSingle || _texture.Res is not Texture2D tex) return;
         if (_settings.Slices.Count == 0)
-            _settings.Slices.Add(new SpriteSliceData { Alignment = _settings.GeneratedPivot });
+            _settings.Slices.Add(new SpriteSliceData
+            {
+                SpriteId = string.IsNullOrWhiteSpace(_settings.SingleSpriteId) ? SpriteSliceData.NewId() : _settings.SingleSpriteId,
+                Name = tex.Name,
+                Alignment = _settings.GeneratedPivot,
+            });
         var slice = _settings.Slices[0];
-        slice.Name = tex.Name;
         slice.Rect = new SpriteRect(0, 0, (int)tex.Width, (int)tex.Height);
         if (_settings.Slices.Count > 1) _settings.Slices = new List<SpriteSliceData> { slice };
         _selected = 0;
@@ -233,6 +238,7 @@ public class SpriteEditorWindow : DockPanel
 
     private sealed class EditSnapshot
     {
+        public SpriteMode Mode;
         public List<SpriteSliceData> Slices = new();
         public float PixelsPerUnit;
         public bool GenerateTightMesh;
@@ -240,14 +246,11 @@ public class SpriteEditorWindow : DockPanel
         public byte TightMeshAlphaThreshold;
     }
 
-    private static SpriteSliceData CloneSlice(SpriteSliceData s) => new()
-    {
-        Name = s.Name, Rect = s.Rect, Alignment = s.Alignment,
-        CustomPivot = s.CustomPivot, PivotUnit = s.PivotUnit, Border = s.Border,
-    };
+    private static SpriteSliceData CloneSlice(SpriteSliceData s) => s.Snapshot();
 
     private EditSnapshot Capture() => new()
     {
+        Mode = _settings.Mode,
         Slices = _settings.Slices.ConvertAll(CloneSlice),
         PixelsPerUnit = _settings.PixelsPerUnit,
         GenerateTightMesh = _settings.GenerateTightMesh,
@@ -257,6 +260,7 @@ public class SpriteEditorWindow : DockPanel
 
     private void Restore(EditSnapshot s)
     {
+        _settings.Mode = s.Mode;
         _settings.Slices = s.Slices.ConvertAll(CloneSlice);
         _settings.PixelsPerUnit = s.PixelsPerUnit;
         _settings.GenerateTightMesh = s.GenerateTightMesh;
@@ -314,6 +318,7 @@ public class SpriteEditorWindow : DockPanel
             if (Modal.Contains(_closeDialog)) return;
             _closeDialog = null;
         }
+        if (Modal.IsOpen) return;
         if ((Input.GetMouseButton(1) || Input.GetMouseButton(2)) && PointerInCanvas(paper))
         {
             _view.PanBy(paper.PointerDelta);
@@ -332,12 +337,21 @@ public class SpriteEditorWindow : DockPanel
 
     private void DeleteSelected()
     {
+        if (IsSingle || !Valid(_selected)) return;
         int idx = _selected;
-        Mutate("Delete Sprite", () =>
+        var slice = _settings.Slices[idx];
+        void Delete()
         {
-            _settings.Slices.RemoveAt(idx);
-            _selected = Math.Min(idx, _settings.Slices.Count - 1);
-        });
+            if (!Valid(idx) || !ReferenceEquals(_settings.Slices[idx], slice)) return;
+            Mutate("Delete Sprite", () =>
+            {
+                _settings.Slices.RemoveAt(idx);
+                _selected = Math.Min(idx, _settings.Slices.Count - 1);
+            });
+        }
+        var uses = SpriteReslicePlan.References(_textureGuid, slice.SpriteId);
+        if (uses.Length > 0) ConfirmRemoval(slice.Name, uses, Delete);
+        else Delete();
     }
 
     // --- Toolbar + slicing popup -----------------------------------------------------
@@ -398,8 +412,11 @@ public class SpriteEditorWindow : DockPanel
             .Enter())
         {
             DrawSlicingSettings(paper);
-            Origami.Button(paper, "se_slice_do", $"{EditorIcons.BorderAll}  Slice",
-                () => Mutate("Slice Sprites", RunSliceCore)).Primary().FullWidth().Show();
+            if (_settings.Slices.Count > 0)
+                Origami.Button(paper, "se_slice_review", "Review mappings", _reviewAction ??= () => RunSliceCore(true))
+                    .FullWidth().Tooltip("Review even exact matches if the artwork moved within an unchanged grid.").Show();
+            Origami.Button(paper, "se_slice_do", $"{EditorIcons.BorderAll}  Slice", _sliceAction ??= () => RunSliceCore(false))
+                .Primary().FullWidth().Show();
         }
     }
 
@@ -447,14 +464,16 @@ public class SpriteEditorWindow : DockPanel
         => EditorGUI.Row(paper, id, label, () =>
             Origami.Checkbox(paper, $"{id}_v", value, v => { set(v); _target.Dirty = true; }).Show());
 
-    private void RunSliceCore()
+    private void RunSliceCore(bool forceReview)
     {
         if (_texture.Res is not Texture2D tex) return;
         int texW = (int)tex.Width, texH = (int)tex.Height;
         byte[]? alpha = (_settings.SlicingTool == SpriteSlicingTool.Automatic || !_settings.KeepEmptyRects)
             ? SpriteSlicer.ReadAlpha(tex) : null;
-        _settings.Slices = SpriteSlicer.Slice(_settings, texW, texH, alpha, tex.Name);
-        _selected = -1;
+        _slicingOpen = false;
+        var generated = SpriteSlicer.Generate(_settings, texW, texH, alpha, tex.Name);
+        if (_settings.Slices.Count == 0) SetSlices(generated);
+        else ReviewSlices(generated, forceReview);
     }
 
     // --- Canvas ----------------------------------------------------------------------
@@ -734,8 +753,10 @@ public class SpriteEditorWindow : DockPanel
             if (dw >= 2 && dh >= 2)
             {
                 ClampDisplay(ref dx, ref dy, ref dw, ref dh, texW, texH);
+                if (_settings.Mode == SpriteMode.None) _settings.Mode = SpriteMode.Multiple;
                 _settings.Slices.Add(new SpriteSliceData
                 {
+                    SpriteId = SpriteSliceData.NewId(),
                     Name = $"{tex.Name}_{_settings.Slices.Count}",
                     Rect = ToSpriteRect(dx, dy, dw, dh, texH),
                     Alignment = _settings.GeneratedPivot,
@@ -1153,6 +1174,11 @@ public class SpriteEditorWindow : DockPanel
 
         if (!IsSingle)
         {
+            using (paper.Row("se_rect_ops").Height(26).RowBetween(4).Enter())
+            {
+                Origami.Button(paper, "se_duplicate", "Duplicate", _duplicateAction ??= DuplicateSelected).Width(94).Show();
+                Origami.Button(paper, "se_delete", "Delete", _deleteAction ??= DeleteSelected).Width(74).Show();
+            }
             SpriteRow("se_pos", "Position", () =>
                 Origami.Int2Field(paper, "se_pos_v", new Int2(s.Rect.X, s.Rect.Y), v =>
                     Mutate("Edit Position", () => { SpriteRect r = s.Rect; r.X = v.X; r.Y = v.Y; s.Rect = r; }, true)).Show());

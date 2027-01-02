@@ -386,6 +386,32 @@ public partial class TextureAssetEditor : AssetImporterEditor
 
     /// <summary>Unity's sprite rows: the mode, what a sprite is built from under it, and the Sprite Editor
     /// under those, for a single sprite as for several. The slicing itself is the Sprite Editor's.</summary>
+    private static readonly (string Slot, string Suffix)[] MapNames =
+    [
+        ("_NormalMap", "_Normal"), ("_NormalMap", "_NormalMap"), ("_NormalMap", "_N"),
+        ("_EmissionMap", "_Emission"), ("_EmissionMap", "_EmissionMap"), ("_EmissionMap", "_E"),
+        ("_MaskMap", "_Mask"), ("_MaskMap", "_MaskMap"), ("_MaskMap", "_M")
+    ];
+
+    /// <summary>Fill empty slots from imported siblings. The caller owns Apply, Revert and reimport.</summary>
+    public static int FindMissingMaps(Guid texture, SpriteImportSettings settings)
+    {
+        var db = EditorAssetBackend.Instance;
+        if (db?.GetEntry(texture) is not { } entry) return 0;
+        string ext = Path.GetExtension(entry.Path);
+        string stem = entry.Path[..^ext.Length];
+        int added = 0;
+        foreach (var (slot, suffix) in MapNames)
+        {
+            if (settings.SecondaryTextures.TryGetValue(slot, out var current) && !current.IsExplicitNull) continue;
+            var map = db.GetEntry(stem + suffix + ext);
+            if (map?.MainAssetType != typeof(Texture2D) || map.Guid == texture) continue;
+            settings.SecondaryTextures[slot] = new AssetRef<Texture2D>(map.Guid);
+            added++;
+        }
+        return added;
+    }
+
     private void DrawSprite(Paper paper, string id, SpriteEditTarget sprite)
     {
         SpriteImportSettings s = sprite.Settings;
@@ -413,6 +439,28 @@ public partial class TextureAssetEditor : AssetImporterEditor
                     "Choose a pivot preset or set exact X and Y coordinates in Sprite Editor.");
             }
         });
+        Origami.Button(paper, $"{id}_match_maps", "Find Missing Sprite Maps", () =>
+        {
+            if (FindMissingMaps(sprite.TextureGuid, s) > 0) sprite.Dirty = true;
+        }).Show();
+        Map("_NormalMap", "Normal Map");
+        Map("_EmissionMap", "Emission Map");
+        Map("_MaskMap", "Mask Map");
+        void Map(string slot, string label)
+        {
+            s.SecondaryTextures.TryGetValue(slot, out var current);
+            PropertyGridUtils.DrawField(paper, id + slot, label, typeof(AssetRef<Texture2D>), current, v =>
+            {
+                if (v is AssetRef<Texture2D> value && !value.IsExplicitNull)
+                {
+                    if (value.AssetID == sprite.TextureGuid) return;
+                    s.SecondaryTextures[slot] = value;
+                }
+                else s.SecondaryTextures.Remove(slot);
+                sprite.Dirty = true;
+            }, 0);
+        }
+
         Origami.Button(paper, $"{id}_sprite_editor", $"{EditorIcons.PenToSquare}  Sprite Editor",
             () => SpriteEditorWindow.OpenFor(sprite.TextureGuid)).Width(UnitValue.Stretch()).Show();
     }

@@ -8,6 +8,9 @@ using XEngine.Runtime.Resources;
 
 namespace XEngine.Runtime.Rendering;
 
+/// <summary>Inspect existing camera buffers, without rendering an additional shadow pass.</summary>
+public enum LightingDebugView2D : byte { None, FirstLightGroup, LastShadowMask }
+
 /// <summary>Ray-tracing debug visualization mode selectable in the Rendering Debugger (RT-8).</summary>
 public enum RayTracingDebugView : byte
 {
@@ -51,6 +54,7 @@ public sealed class RenderingDebugSnapshot
     public int DirectionalLights;
     public int PointLights;
     public int SpotLights;
+    public int VisibleLights2D, CulledLights2D, ShadowQuads2D, ShadowBatches2D, LightTargets2D;
     public int ShadowCasters;
     public int ShadowCascades;
     public int EnqueuedPasses;
@@ -90,6 +94,7 @@ public sealed class RenderingDebugSnapshot
 /// <summary>Captures pass list, Features, RTHandles, lighting, Ray Tracing, and Volume stack for M20/RT-8.</summary>
 public static class RenderingDebugger
 {
+    public static LightingDebugView2D ActiveLightingView2D { get; set; }
     private static readonly RenderPassEvent[] s_events = new RenderPassEvent[32];
 
     /// <summary>Active ray-tracing debug visualization overlay (None = normal lit output).</summary>
@@ -139,6 +144,11 @@ public static class RenderingDebugger
             DirectionalLights = frame.DirectionalLights,
             PointLights = frame.PointLights,
             SpotLights = frame.SpotLights,
+            VisibleLights2D = frame.VisibleLights2D,
+            CulledLights2D = frame.CulledLights2D,
+            ShadowQuads2D = frame.ShadowQuads2D,
+            ShadowBatches2D = frame.ShadowBatches2D,
+            LightTargets2D = frame.LightTargets2D,
             ShadowCasters = frame.ShadowCasters,
             ShadowCascades = frame.ShadowCascades,
             EnqueuedPasses = eventCount,

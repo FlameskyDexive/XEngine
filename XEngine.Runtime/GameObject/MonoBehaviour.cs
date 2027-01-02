@@ -465,6 +465,48 @@ public abstract class MonoBehaviour : EngineObject, ISerializationCallbackReceiv
     /// the colliders are no longer touching.</param>
     public virtual void OnCollisionExit(Collision collision) { }
 
+    /// <summary>Sent to enabled scripts on the joint owner once per break, after the solver step.</summary>
+    public virtual void OnJointBreak2D(Joint2D joint) { }
+
+    public virtual void OnCollisionEnter2D(Collision2D collision) { }
+    public virtual void OnCollisionStay2D(Collision2D collision) { }
+    public virtual void OnCollisionExit2D(Collision2D collision) { }
+    public virtual void OnTriggerEnter2D(Collider2D other) { }
+    public virtual void OnTriggerStay2D(Collider2D other) { }
+    public virtual void OnTriggerExit2D(Collider2D other) { }
+
+    internal void InternalPhysics2D(PhysicsEventPhase phase, bool trigger, in Collision2D collision)
+    {
+        if (!ShouldExecuteGameplay) return;
+        try
+        {
+            if (trigger)
+            {
+                if (collision.OtherCollider is not { } other) return;
+                switch (phase)
+                {
+                    case PhysicsEventPhase.Enter: OnTriggerEnter2D(other); break;
+                    case PhysicsEventPhase.Stay: OnTriggerStay2D(other); break;
+                    case PhysicsEventPhase.Exit: OnTriggerExit2D(other); break;
+                }
+            }
+            else
+            {
+                switch (phase)
+                {
+                    case PhysicsEventPhase.Enter: OnCollisionEnter2D(collision); break;
+                    case PhysicsEventPhase.Stay: OnCollisionStay2D(collision); break;
+                    case PhysicsEventPhase.Exit: OnCollisionExit2D(collision); break;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.LogError($"[{Name}/{GetType().Name}] Physics2D {phase} threw: {ex.Message}\n{ex.StackTrace}");
+        }
+    }
+
+
     /// <summary>
     /// Called from <see cref="CharacterController.Move"/> when the controller hits a collider.
     /// </summary>

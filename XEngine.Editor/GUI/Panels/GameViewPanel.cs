@@ -461,7 +461,8 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
             if (Application.IsPlaying && _rt != null)
             {
                 EnsureGamePaper(rtW, rtH);
-                _gamePaperRenderer!.UpdateProjection(rtW, rtH);
+                // The preview flips bottom-first targets as a whole, including game UI.
+                _gamePaperRenderer!.UpdateProjection(rtW, rtH, RenderTargetPreview.RequiresYFlip);
                 _gamePaperRenderer.SetRenderTarget(_rt.frameBuffer);
 
                 FrameDebugger.RegisterScopeFallbackTarget(FrameDebuggerScopeKind.GameView, _rt);

@@ -13,6 +13,8 @@ namespace XEngine.Runtime.Rendering;
 /// </summary>
 public sealed class RTHandleSystem : IDisposable
 {
+    internal LightTargets2D? LightGroups { get; private set; }
+    internal LightTargets2D GetLightGroups() => LightGroups ??= new(Light2D);
     public RTHandle CameraColor { get; } = new(RTHandleNames.CameraColor);
     public RTHandle CameraPrepass { get; } = new(RTHandleNames.CameraPrepass);
     public RTHandle CameraOpaque { get; } = new(RTHandleNames.CameraOpaque);
@@ -64,6 +66,7 @@ public sealed class RTHandleSystem : IDisposable
     public void ReleaseOpaque() => CameraOpaque.Release();
     public void ReleaseLight2D()
     {
+        LightGroups?.Release();
         Light2D.Release();
         Shadow2D.Release();
     }
@@ -75,6 +78,7 @@ public sealed class RTHandleSystem : IDisposable
         CameraColor.Release();
         CameraPrepass.Release();
         CameraOpaque.Release();
+        LightGroups?.Release();
         Light2D.Release();
         Shadow2D.Release();
         CameraResolve.Release();
@@ -87,6 +91,7 @@ public sealed class RTHandleSystem : IDisposable
         CameraColor.Dispose();
         CameraPrepass.Dispose();
         CameraOpaque.Dispose();
+        LightGroups?.Release(dispose: true);
         Light2D.Dispose();
         Shadow2D.Dispose();
         CameraResolve.Dispose();

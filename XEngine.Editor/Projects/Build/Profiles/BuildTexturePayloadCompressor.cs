@@ -132,7 +132,7 @@ internal static class BuildTexturePayloadCompressor
         return ms.ToArray();
     }
 
-    private static byte[] EncodeBrotli(byte[] raw)
+    internal static byte[] EncodeBrotli(byte[] raw)
     {
         int maxLen = BrotliEncoder.GetMaxCompressedLength(raw.Length);
         byte[] buffer = new byte[Math.Max(64, maxLen)];

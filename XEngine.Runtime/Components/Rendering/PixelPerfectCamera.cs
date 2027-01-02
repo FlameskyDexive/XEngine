@@ -98,30 +98,39 @@ public sealed class PixelPerfectCamera : MonoBehaviour
             pixelHeight = 1;
         if (zoom < 1)
             zoom = 1;
-        return pixelHeight / (float)(AssetsPPU * zoom);
+        return pixelHeight / ((float)AssetsPPU * zoom);
+    }
+
+    internal float GetLens(int width, int height, out int zoom, out float snapStep)
+    {
+        zoom = ComputeZoom(width, height);
+        int pixels = Upscale ? RefResolutionY : height;
+        float size = ComputeOrthographicSize(pixels, Upscale ? 1 : zoom);
+        snapStep = ShouldSnapPosition() ? size / Math.Max(1, pixels) : 0;
+        return size;
     }
 
     public void Apply(Camera camera, int pixelWidth, int pixelHeight)
     {
-        if (camera == null)
-            return;
-
-        Zoom = ComputeZoom(pixelWidth, pixelHeight);
+        if (camera == null) return;
+        camera.GetViewPixels(pixelWidth, pixelHeight, 1, this, out _, out _, out uint width,
+            out uint height, out _, out _);
         camera.ProjectionMode = Camera.ProjectionType.Orthographic;
-        int orthoHeight = Upscale ? RefResolutionY : pixelHeight;
-        int zoomForOrtho = Upscale ? 1 : Zoom;
-        camera.OrthographicSize = ComputeOrthographicSize(orthoHeight, zoomForOrtho);
-        if (!ShouldSnapPosition())
-            return;
+        camera.OrthographicSize = GetLens((int)width, (int)height, out int zoom, out float step);
+        Zoom = zoom;
+        if (!(step > 0)) return;
 
-        float unitsPerPixel = camera.OrthographicSize / MathF.Max(orthoHeight, 1);
-        if (unitsPerPixel <= 0f || !float.IsFinite(unitsPerPixel))
-            return;
-
+        // The follow component already snapped inside the valid interval. A second round
+        // could put part of a small room off center or push an edge outside its limits.
         Float3 p = camera.Transform.Position;
-        p.X = MathF.Round(p.X / unitsPerPixel) * unitsPerPixel;
-        p.Y = MathF.Round(p.Y / unitsPerPixel) * unitsPerPixel;
-        camera.Transform.Position = p;
+        var follow = Camera.FindComponent2D<CameraFollow2D>(camera.GameObject);
+        if (follow is { Enabled: true } && follow.OwnsPosition(p))
+        {
+            follow.RefreshViewport(pixelWidth, pixelHeight);
+            return;
+        }
+        Float3 snapped = new(MathF.Round(p.X / step) * step, MathF.Round(p.Y / step) * step, p.Z);
+        if (snapped != p) camera.Transform.Position = snapped;
     }
 
     /// <summary>True when the camera XY position should snap to whole pixels.</summary>
@@ -169,33 +178,9 @@ public sealed class PixelPerfectCamera : MonoBehaviour
     {
         if (camera == null)
             return;
-        PixelPerfectCamera? ppc = camera.GetComponent<PixelPerfectCamera>();
-        if (ppc == null || !ppc.Enabled)
-            return;
-
-        int width;
-        int height;
-        RenderTexture? target = camera.Target;
-        if (target != null && target.IsValid())
-        {
-            width = target.Width;
-            height = target.Height;
-        }
-        else
-        {
-            try
-            {
-                var size = Window.InternalWindow.FramebufferSize;
-                width = size.X;
-                height = size.Y;
-            }
-            catch (Exception)
-            {
-                return;
-            }
-        }
-
-        ppc.Apply(camera, width, height);
+        var ppc = Camera.FindComponent2D<PixelPerfectCamera>(camera.GameObject);
+        if (ppc is { Enabled: true } && camera.TryGetOutputSize(out int width, out int height))
+            ppc.Apply(camera, width, height);
     }
 
     /// <summary>
@@ -207,33 +192,11 @@ public sealed class PixelPerfectCamera : MonoBehaviour
         scale = 1f;
         if (camera == null)
             return false;
-        PixelPerfectCamera? ppc = camera.GetComponent<PixelPerfectCamera>();
-        if (ppc == null || !ppc.Enabled || !ppc.Upscale)
-            return false;
-
-        int width;
-        int height;
-        RenderTexture? target = camera.Target;
-        if (target != null && target.IsValid())
-        {
-            width = target.Width;
-            height = target.Height;
-        }
-        else
-        {
-            try
-            {
-                var size = Window.InternalWindow.FramebufferSize;
-                width = size.X;
-                height = size.Y;
-            }
-            catch (Exception)
-            {
-                return false;
-            }
-        }
-
-        scale = ppc.ComputeUpscaleRenderScale(width, height);
+        var ppc = Camera.FindComponent2D<PixelPerfectCamera>(camera.GameObject);
+        if (ppc is not { Enabled: true, Upscale: true } ||
+            !camera.TryGetOutputSize(out int width, out int height)) return false;
+        camera.GetViewPixels(width, height, 1, ppc, out _, out _, out uint w, out uint h, out _, out _);
+        scale = ppc.ComputeUpscaleRenderScale((int)w, (int)h);
         return true;
     }
 

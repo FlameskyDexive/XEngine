@@ -3681,6 +3681,7 @@ public partial class EditorApplication : Game
             EditorAssetBackend.Instance?.ProcessFileChanges();
             // Apply completed background imports (time-sliced; no-op when nothing pending).
             EditorAssetBackend.Instance?.ApplyCompletedImports(Theming.EditorSettings.Instance.AssetWorkSliceBudgetMs);
+            EditorAssetBackend.Instance?.RefreshSpriteAtlases();
             ScriptAssemblyManager.Update();
             ThumbnailGenerator.ProcessOne();
         }
@@ -4050,6 +4051,7 @@ public partial class EditorApplication : Game
                 scene.DrawGizmos();
                 if (PhysicsDebugger.AnyOverlayEnabled)
                     PhysicsDebugger.Draw(scene.Physics);
+                RenderingDebuggerPanel.DrawPhysics2D(scene);
             }
 
             if (Selection.Count > 0)

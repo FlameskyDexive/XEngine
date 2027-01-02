@@ -3,6 +3,7 @@
 
 using System;
 using XEngine.Vector;
+using XEngine.Runtime.Resources;
 
 namespace XEngine.Runtime.ParticleSystem.Modules;
 
@@ -13,7 +14,9 @@ namespace XEngine.Runtime.ParticleSystem.Modules;
 public enum UVAnimationMode
 {
     GridAnimation,  // Sprite sheet with rows and columns
-    CurveAnimation  // Manual UV curve animation
+    CurveAnimation, // Manual UV curve animation
+    /// <summary>Ordered sprite references, including automatically packed sprites.</summary>
+    Sprites
 }
 
 /// <summary>
@@ -24,6 +27,26 @@ public enum UVAnimationMode
 public class UVModule : ParticleSystemModule
 {
     public UVAnimationMode Mode = UVAnimationMode.GridAnimation;
+
+    /// <summary>Frames in playback order. Empty and unavailable frames are transparent.</summary>
+    public AssetRef<Sprite>[] Sprites = [];
+    /// <summary>Optional root sequence, including Aseprite subclips. Uses authored exposure times.</summary>
+    public AssetRef<AnimationClip> SpriteClip;
+    [NonSerialized] private AnimationClip.SpriteTrack? _sequence;
+    [NonSerialized] private float _duration;
+
+    internal void PrepareSequence()
+    {
+        _sequence = null;
+        if (!Enabled || Mode != UVAnimationMode.Sprites || SpriteClip.IsExplicitNull ||
+            SpriteClip.Res is not { IsDisposed: false, Duration: > 0 } clip) return;
+        _duration = clip.Duration;
+        _sequence = clip.RootSpriteTrack();
+    }
+    /// <summary>Frames per second. Zero uses normalized lifetime and CycleCount.</summary>
+    public float FramesPerSecond = 12;
+    /// <summary>Repeat the sequence or hold its last frame.</summary>
+    public bool Loop = true;
 
     // Grid animation settings
     public int TilesX = 1;              // Number of columns in sprite sheet
@@ -56,6 +79,11 @@ public class UVModule : ParticleSystemModule
         if (!Enabled)
             return;
 
+        if (Mode == UVAnimationMode.Sprites)
+        {
+            UpdateSprite(ref particle);
+            return;
+        }
         if (Mode == UVAnimationMode.GridAnimation && UseMinMaxCurves)
         {
             UpdateAuthoredGrid(ref particle);
@@ -81,6 +109,9 @@ public class UVModule : ParticleSystemModule
 
         switch (Mode)
         {
+            case UVAnimationMode.Sprites:
+                UpdateSprite(ref particle);
+                break;
             case UVAnimationMode.GridAnimation:
                 UpdateGridAnimation(ref particle, deltaTime);
                 break;
@@ -88,6 +119,40 @@ public class UVModule : ParticleSystemModule
                 UpdateCurveAnimation(ref particle);
                 break;
         }
+    }
+
+    [HotPath]
+    private void UpdateSprite(ref Particle p)
+    {
+        if (!SpriteClip.IsExplicitNull)
+        {
+            if (_sequence == null || _sequence.Keys.Count == 0) { p.UVFrame = -1; return; }
+            float time = p.TotalTime;
+            if (RandomStartFrame) time += _sequence.Keys[(int)(p.RandomSeed % (uint)_sequence.Keys.Count)].Time;
+            p.UVFrame = _sequence.FrameAt(Loop ? time % _duration : time);
+            return;
+        }
+        int count = Sprites.Length;
+        if (count == 0) { p.UVFrame = 0; return; }
+        float frame = FramesPerSecond > 0 ? p.TotalTime * FramesPerSecond
+            : (p.StartLifetime > 0 ? Math.Clamp(p.NormalizedLifetime, 0, 1) : 0) * count * Math.Max(1, CycleCount);
+        if (RandomStartFrame) frame += p.RandomSeed % (uint)count;
+        p.UVFrame = Loop ? frame % count : MathF.Min(frame, count - 1);
+    }
+
+    internal Texture2D? ResolveSprite(in Particle p, out Float4 tile)
+    {
+        tile = new(0, 0, 1, 1);
+        int frame = (int)p.UVFrame;
+        if ((uint)frame >= (uint)(_sequence?.Keys.Count ?? Sprites.Length)) return null;
+        var sprite = SpriteAtlas.GetRenderSprite((_sequence == null ? Sprites[frame] : _sequence.Keys[frame].Sprite).Res);
+        if (sprite?.Texture.Res is not { Width: > 0, Height: > 0 } tex) return null;
+        var r = sprite.Rect;
+        if (r.Width <= 0 || r.Height <= 0 || r.X < 0 || r.Y < 0 || r.MaxX > tex.Width || r.MaxY > tex.Height)
+            return null;
+        tile = new((FlipU ? r.MaxX : r.X) / (float)tex.Width, (FlipV ? r.MaxY : r.Y) / (float)tex.Height,
+            (FlipU ? -r.Width : r.Width) / (float)tex.Width, (FlipV ? -r.Height : r.Height) / (float)tex.Height);
+        return tex;
     }
 
     private void UpdateGridAnimation(ref Particle particle, float deltaTime)
@@ -177,6 +242,13 @@ public class UVModule : ParticleSystemModule
     /// </summary>
     public void GetUVCoordinates(Particle particle, out Float2 uvOffset, out Float2 uvScale)
     {
+        if (Enabled && Mode == UVAnimationMode.Sprites)
+        {
+            ResolveSprite(particle, out var tile);
+            uvOffset = new(tile.X, tile.Y);
+            uvScale = new(tile.Z, tile.W);
+            return;
+        }
         if (!Enabled || Mode != UVAnimationMode.GridAnimation)
         {
             uvOffset = Float2.Zero;

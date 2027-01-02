@@ -13,7 +13,7 @@ public enum GridLayout
     Hexagon = 2
 }
 
-/// <summary>Converts cell indices to local XY for a <see cref="Tilemap"/>. Rectangle layout first.</summary>
+/// <summary>Converts cell indices to local XY for grid-based layers.</summary>
 [AddComponentMenu("2D/Grid")]
 [ComponentIcon("\uf00a")]
 public sealed class Grid : MonoBehaviour

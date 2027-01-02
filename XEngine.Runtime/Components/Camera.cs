@@ -458,6 +458,58 @@ public partial class Camera : MonoBehaviour
         pixelHeight = (uint)Maths.Max(1, (int)(rectH * renderScale));
     }
 
+    // GetComponent(Type) enumerates a boxed collection on a cache hit. These tiny lists
+    // also allow adding and removing camera components while playing.
+    internal static T? FindComponent2D<T>(GameObject? owner) where T : MonoBehaviour
+    {
+        if (owner == null) return null;
+        var components = owner._components;
+        for (int i = 0; i < components.Count; i++)
+            if (components[i] is T { IsDisposed: false } match) return match;
+        return null;
+    }
+
+    internal bool TryGetOutputSize(out int width, out int height)
+    {
+        if (Target.IsValid())
+        {
+            width = Target.Width;
+            height = Target.Height;
+        }
+        else
+        {
+            // The editor can assign a temporary render target during rendering. During
+            // LateUpdate the simulated display describes that same game view.
+            if (Window.InternalWindow == null && !Application.IsEditor)
+            {
+                width = height = 0;
+                return false;
+            }
+            width = Screen.Width;
+            height = Screen.Height;
+        }
+        return width > 0 && height > 0;
+    }
+
+    internal float ViewAspect(uint width, uint height) =>
+        _customAspect ? _aspect : width / (float)height;
+
+    // All callers pass the full output dimensions. Crop inside the camera's split-screen rect.
+    internal void GetViewPixels(int width, int height, float scale, PixelPerfectCamera? pixel,
+        out int x, out int y, out uint w, out uint h, out uint scaledW, out uint scaledH)
+    {
+        ComputeViewrectPixels(Viewrect, width, height, scale, out x, out y, out w, out h, out scaledW, out scaledH);
+        if (pixel is not { Enabled: true, CropFrame: true }) return;
+        var viewport = pixel.GetPreview((int)w, (int)h, sceneView: false);
+        x += viewport.X;
+        y += viewport.Y;
+        w = (uint)viewport.Width;
+        h = (uint)viewport.Height;
+        scale = Math.Clamp(scale, .1f, 2f);
+        scaledW = (uint)Math.Max(1, (int)(w * scale));
+        scaledH = (uint)Math.Max(1, (int)(h * scale));
+    }
+
     public RenderTexture? UpdateRenderData()
     {
         // Since Scene Updating is guranteed to execute before rendering, we can setup camera data for this frame here
@@ -470,11 +522,8 @@ public partial class Camera : MonoBehaviour
         int height = camTarget?.Height ?? Window.InternalWindow.FramebufferSize.Y;
 
         Viewrect = ClampViewrect(Viewrect);
-        ComputeViewrectPixels(
-            Viewrect,
-            width,
-            height,
-            RenderScale,
+        var pixel = FindComponent2D<PixelPerfectCamera>(GameObject);
+        GetViewPixels(width, height, RenderScale, pixel,
             out int pixelRectX,
             out int pixelRectY,
             out uint pixelRectWidth,
@@ -489,7 +538,10 @@ public partial class Camera : MonoBehaviour
         PixelHeight = pixelHeight;
 
         if (!_customAspect)
-            _aspect = PixelWidth / (float)PixelHeight;
+            // Integer rounding of a scaled render target must not move the 2D camera edges.
+            _aspect = ProjectionMode == ProjectionType.Orthographic &&
+                (pixel is { Enabled: true } || FindComponent2D<CameraFollow2D>(GameObject) is { Enabled: true })
+                ? PixelRectWidth / (float)PixelRectHeight : PixelWidth / (float)PixelHeight;
 
         // Recompute the base projection unless the user set it manually
         if (!_customProjectionMatrix)

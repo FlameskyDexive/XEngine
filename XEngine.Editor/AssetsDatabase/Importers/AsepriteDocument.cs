@@ -8,20 +8,31 @@ using System.IO;
 using System.IO.Compression;
 using System.Text;
 
+using XEngine.Runtime;
+
 namespace XEngine.Editor.Importers;
 
 public readonly struct AsepriteTag
 {
     public AsepriteTag(string name, int fromFrame, int toFrame)
+        : this(name, fromFrame, toFrame, AsepriteTagDirection.Forward, 0)
+    {
+    }
+
+    public AsepriteTag(string name, int fromFrame, int toFrame, AsepriteTagDirection direction, int repeat)
     {
         Name = name;
         FromFrame = fromFrame;
         ToFrame = toFrame;
+        Direction = direction;
+        Repeat = repeat;
     }
 
     public string Name { get; }
     public int FromFrame { get; }
     public int ToFrame { get; }
+    public AsepriteTagDirection Direction { get; }
+    public int Repeat { get; }
 }
 
 /// <summary>One flattened Aseprite frame in top-left RGBA8 (length <c>Width * Height * 4</c>).</summary>
@@ -59,6 +70,7 @@ public sealed class AsepriteDocument
     private const ushort FrameMagic = 0xF1FA;
     private const ushort TagsChunk = 0x2018;
     private const ushort SliceChunk = 0x2022;
+    private const ushort LayerChunk = 0x2004;
     private const ushort CelChunk = 0x2005;
 
     public int Width { get; }
@@ -66,7 +78,7 @@ public sealed class AsepriteDocument
     public int FrameCount { get; }
     public IReadOnlyList<AsepriteTag> Tags { get; }
     public IReadOnlyList<AsepriteSlice> Slices { get; }
-    /// <summary>Per-frame flattened RGBA (top-left). Empty when the file has no drawable cels.</summary>
+    /// <summary>Per-frame flattened RGBA (top-left). Empty cels retain their frame duration.</summary>
     public IReadOnlyList<AsepriteFramePixels> FramePixels { get; }
 
     public AsepriteDocument(int width, int height, int frameCount)
@@ -100,7 +112,9 @@ public sealed class AsepriteDocument
         FramePixels = framePixels;
     }
 
-    public static AsepriteDocument Read(byte[] bytes)
+    public static AsepriteDocument Read(byte[] bytes) => Read(bytes, int.MaxValue);
+
+    public static AsepriteDocument Read(byte[] bytes, int maxTextureSize)
     {
         ArgumentNullException.ThrowIfNull(bytes);
         if (bytes.Length < 128)
@@ -116,39 +130,23 @@ public sealed class AsepriteDocument
         int height = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(10));
         int colorDepth = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(12));
 
-        if (AsepriteDotNetReader.TryRead(bytes, out AsepriteDocument? fromLibrary) && fromLibrary != null
-            && AnyOpaque(fromLibrary.FramePixels))
+        AsepriteSpriteSheet.Layout(width, height, frames, maxTextureSize);
+
+        // A timeline with only hidden layers is legitimately transparent. Falling back based on
+        // alpha would flatten the raw cels again and could make hidden artwork visible.
+        if (AsepriteDotNetReader.TryRead(bytes, out AsepriteDocument? fromLibrary))
             return fromLibrary;
 
+        if (colorDepth != 32)
+            throw new InvalidDataException($"Could not decode the {colorDepth}-bit Aseprite file. Try exporting it as RGBA.");
         var tags = new List<AsepriteTag>();
         var slices = new List<AsepriteSlice>();
         var pixels = new List<AsepriteFramePixels>();
-        ReadChunks(span, frames, width, height, colorDepth, tags, slices, pixels);
-
-        if (fromLibrary != null)
-        {
-            return new AsepriteDocument(fromLibrary.Width, fromLibrary.Height, fromLibrary.FrameCount,
-                fromLibrary.Tags.Count > 0 ? fromLibrary.Tags : tags,
-                fromLibrary.Slices.Count > 0 ? fromLibrary.Slices : slices,
-                AnyOpaque(pixels) ? pixels : fromLibrary.FramePixels);
-        }
+        ReadChunks(span, frames, width, height, tags, slices, pixels);
+        if (pixels.Count != frames)
+            throw new InvalidDataException($"Expected {frames} Aseprite frames, but only decoded {pixels.Count}.");
 
         return new AsepriteDocument(width, height, frames, tags, slices, pixels);
-    }
-
-    internal static bool AnyOpaque(IReadOnlyList<AsepriteFramePixels> frames)
-    {
-        for (int f = 0; f < frames.Count; f++)
-        {
-            byte[] rgba = frames[f].Rgba;
-            for (int i = 3; i < rgba.Length; i += 4)
-            {
-                if (rgba[i] > 0)
-                    return true;
-            }
-        }
-
-        return false;
     }
 
     private static void ReadChunks(
@@ -156,16 +154,17 @@ public sealed class AsepriteDocument
         int frameCount,
         int canvasWidth,
         int canvasHeight,
-        int colorDepth,
         List<AsepriteTag> tags,
         List<AsepriteSlice> slices,
         List<AsepriteFramePixels> pixels)
     {
         int offset = 128;
+        var visibleLayers = new List<bool>();
+        var visibleAtDepth = new List<bool>();
         for (int frame = 0; frame < frameCount && offset + 16 <= span.Length; frame++)
         {
             uint frameSize = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset));
-            if (frameSize < 16 || offset + (int)frameSize > span.Length)
+            if (frameSize < 16 || frameSize > span.Length - offset)
                 break;
 
             ushort frameMagic = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset + 4));
@@ -174,17 +173,19 @@ public sealed class AsepriteDocument
 
             int oldChunks = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset + 6));
             int durationMs = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset + 8));
-            int newChunks = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset + 14));
-            int chunkCount = newChunks != 0 ? newChunks : oldChunks;
+            uint newChunks = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset + 12));
+            uint chunkCount = newChunks != 0 ? newChunks : (uint)oldChunks;
             int chunkOffset = offset + 16;
             int frameEnd = offset + (int)frameSize;
             byte[]? canvas = null;
 
-            for (int c = 0; c < chunkCount && chunkOffset + 6 <= frameEnd; c++)
+            for (int c = 0; c < chunkCount; c++)
             {
+                if (frameEnd - chunkOffset < 6)
+                    throw new InvalidDataException($"Truncated chunk header in Aseprite frame {frame}.");
                 uint chunkSize = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(chunkOffset));
-                if (chunkSize < 6 || chunkOffset + (int)chunkSize > frameEnd)
-                    break;
+                if (chunkSize < 6 || chunkSize > frameEnd - chunkOffset)
+                    throw new InvalidDataException($"Invalid chunk size in Aseprite frame {frame}.");
 
                 ushort type = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(chunkOffset + 4));
                 ReadOnlySpan<byte> data = span.Slice(chunkOffset + 6, (int)chunkSize - 6);
@@ -192,26 +193,44 @@ public sealed class AsepriteDocument
                     ReadTags(data, tags);
                 else if (type == SliceChunk)
                     ReadSlice(data, slices);
-                else if (type == CelChunk && colorDepth == 32)
+                else if (type == LayerChunk)
                 {
-                    canvas ??= new byte[canvasWidth * canvasHeight * 4];
-                    ReadCel(data, canvasWidth, canvasHeight, canvas);
+                    if (data.Length < 6)
+                        throw new InvalidDataException("Truncated Aseprite layer.");
+                    int depth = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(4));
+                    if (depth > visibleAtDepth.Count)
+                        throw new InvalidDataException("Invalid Aseprite layer depth.");
+                    bool visible = (data[0] & 1) != 0 && (depth == 0 || visibleAtDepth[depth - 1]);
+                    if (depth < visibleAtDepth.Count)
+                        visibleAtDepth.RemoveRange(depth, visibleAtDepth.Count - depth);
+                    visibleAtDepth.Add(visible);
+                    visibleLayers.Add(visible);
+                }
+                else if (type == CelChunk)
+                {
+                    if (data.Length < 16)
+                        throw new InvalidDataException($"Truncated cel in Aseprite frame {frame}.");
+                    int layer = BinaryPrimitives.ReadUInt16LittleEndian(data);
+                    if (visibleLayers.Count != 0 && layer >= visibleLayers.Count)
+                        throw new InvalidDataException($"Invalid layer index in Aseprite frame {frame}.");
+                    if (visibleLayers.Count == 0 || visibleLayers[layer])
+                    {
+                        canvas ??= new byte[canvasWidth * canvasHeight * 4];
+                        ReadCel(data, canvasWidth, canvasHeight, canvas);
+                    }
                 }
 
                 chunkOffset += (int)chunkSize;
             }
 
-            if (canvas != null)
+            pixels.Add(new AsepriteFramePixels
             {
-                pixels.Add(new AsepriteFramePixels
-                {
-                    Index = frame,
-                    Width = canvasWidth,
-                    Height = canvasHeight,
-                    DurationMs = durationMs,
-                    Rgba = canvas,
-                });
-            }
+                Index = frame,
+                Width = canvasWidth,
+                Height = canvasHeight,
+                DurationMs = durationMs,
+                Rgba = canvas ?? Array.Empty<byte>(),
+            });
 
             offset = frameEnd;
         }
@@ -219,46 +238,38 @@ public sealed class AsepriteDocument
 
     private static void ReadCel(ReadOnlySpan<byte> data, int canvasW, int canvasH, byte[] canvas)
     {
-        if (data.Length < 16)
-            return;
-
         short x = BinaryPrimitives.ReadInt16LittleEndian(data.Slice(2));
         short y = BinaryPrimitives.ReadInt16LittleEndian(data.Slice(4));
         byte opacity = data[6];
         ushort celType = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(7));
         if (celType != 0 && celType != 2)
-            return;
+            throw new InvalidDataException($"Aseprite fallback decoder does not support cel type {celType}.");
         if (data.Length < 20)
-            return;
+            throw new InvalidDataException("Missing Aseprite cel dimensions.");
 
         int celW = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(16));
         int celH = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(18));
         if (celW <= 0 || celH <= 0)
             return;
+        if ((long)celW * celH > Array.MaxLength / 4)
+            throw new InvalidDataException($"Aseprite cel {celW}x{celH} is too large for an RGBA buffer.");
 
         ReadOnlySpan<byte> payload = data.Slice(20);
-        byte[] pixels;
+        int need = celW * celH * 4;
+        ReadOnlySpan<byte> pixels;
         if (celType == 0)
         {
-            int need = celW * celH * 4;
             if (payload.Length < need)
-                return;
-            pixels = payload.Slice(0, need).ToArray();
+                throw new InvalidDataException("Truncated Aseprite cel pixels.");
+            pixels = payload.Slice(0, need);
         }
         else
         {
-            try
-            {
-                using var input = new MemoryStream(payload.ToArray(), writable: false);
-                using var zlib = new ZLibStream(input, CompressionMode.Decompress);
-                using var output = new MemoryStream();
-                zlib.CopyTo(output);
-                pixels = output.ToArray();
-            }
-            catch
-            {
-                return;
-            }
+            using var input = new MemoryStream(payload.ToArray(), writable: false);
+            using var zlib = new ZLibStream(input, CompressionMode.Decompress);
+            var decoded = new byte[need];
+            zlib.ReadExactly(decoded);
+            pixels = decoded;
         }
 
         BlitSrcOver(canvas, canvasW, canvasH, pixels, celW, celH, x, y, opacity);
@@ -266,7 +277,7 @@ public sealed class AsepriteDocument
 
     private static void BlitSrcOver(
         byte[] canvas, int canvasW, int canvasH,
-        byte[] src, int srcW, int srcH,
+        ReadOnlySpan<byte> src, int srcW, int srcH,
         int destX, int destY, byte opacity)
     {
         for (int sy = 0; sy < srcH; sy++)
@@ -318,10 +329,12 @@ public sealed class AsepriteDocument
         {
             int from = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(offset));
             int to = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(offset + 2));
+            var direction = (AsepriteTagDirection)data[offset + 4];
+            int repeat = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(offset + 5));
             offset += 17;
             if (!TryReadString(data, ref offset, out string name))
                 break;
-            tags.Add(new AsepriteTag(name, from, to));
+            tags.Add(new AsepriteTag(name, from, to, direction, repeat));
         }
     }
 
