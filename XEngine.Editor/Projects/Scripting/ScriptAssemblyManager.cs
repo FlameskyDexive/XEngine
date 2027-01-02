@@ -7,12 +7,14 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
+using System.Threading;
 using System.Threading.Tasks;
 
 using XEngine.Echo;
 using XEngine.Editor.Core;
 using XEngine.Editor.GUI;
 using XEngine.Editor.GUI.SceneView;
+using XEngine.OrigamiUI;
 using XEngine.Rosetta;
 using XEngine.Runtime;
 using XEngine.Runtime.Resources;
@@ -22,18 +24,17 @@ namespace XEngine.Editor.Projects.Scripting;
 /// <summary>
 /// Manages script assembly compilation, loading, and hot-reload.
 /// Uses a collectible AssemblyLoadContext so assemblies can be fully unloaded
-/// and replaced. Falls back to an editor restart if unloading fails.
+/// and replaced. A failed reload never terminates the host process.
 /// </summary>
 public static class ScriptAssemblyManager
 {
-    private static bool _recompileRequested;
-    private static DateTime _lastScriptChange;
+    // File watchers run on worker threads. Consume only the request whose debounce expired.
+    private static long _recompileAt;
     private static bool _isCompiling;
     private static ScriptCompiler.CompileResult? _pendingResult;
-    private static bool _restartDeferred;
     private static bool _pendingHotReload;
     private static Core.Progress.ProgressHandle _updateCompileProgress;
-    private static TimeSpan DebounceDelay = TimeSpan.FromSeconds(1);
+    private const int DebounceMilliseconds = 1000;
 
     /// <summary>True while a watcher-triggered background compile is running (Unity's
     /// isCompiling): blocks Play-mode entry and shows the compiling progress card.</summary>
@@ -52,6 +53,9 @@ public static class ScriptAssemblyManager
     internal readonly record struct LoadedAssemblyStamp(long Length, long LastWriteUtcTicks);
 
     private static AssemblyLoadContext? s_scriptContext;
+    // Unload is irreversible. Only keep a weak handle for a later collection check,
+    // never load new assemblies into a context that has started unloading.
+    private static WeakReference? s_retiringContext;
     private static readonly List<Assembly> s_scriptAssemblies = [];
     private static readonly Dictionary<string, LoadedAssemblyStamp> s_loadedAssemblyStamps = new(StringComparer.OrdinalIgnoreCase);
     private const int MaxGCAttempts = 10;
@@ -60,7 +64,7 @@ public static class ScriptAssemblyManager
     // frozen while it spins. Without a wall-clock budget, ten full collections on a large editor
     // heap can stall the window for tens of seconds (Windows flags it "not responding"), and a
     // wedged finalizer can block GC.WaitForPendingFinalizers forever. Both are bounded here so a
-    // genuine leak degrades into a fast restart instead of a hang.
+    // persistent pin can be reported without an unbounded wait.
     private static readonly TimeSpan UnloadTimeBudget = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan FinalizerWaitTimeout = TimeSpan.FromSeconds(5);
 
@@ -77,8 +81,19 @@ public static class ScriptAssemblyManager
     /// <summary>Signal that scripts have changed and need recompilation.</summary>
     public static void RequestRecompile()
     {
-        _recompileRequested = true;
-        _lastScriptChange = DateTime.UtcNow;
+        Volatile.Write(ref _recompileAt, Environment.TickCount64 + DebounceMilliseconds);
+    }
+
+    // A save can precede the watcher notification (or still be in the debounce window).
+    // Never enter Play with stale code, even if an external build updated the files first.
+    internal static bool CanEnterPlayMode()
+    {
+        if (IsCompiling || IsReloadPending || IsStartupLoadInProgress) return false;
+        if (Project.Current is not { } project) return true;
+        if (!ScriptCompiler.IsCompilationStale(project) && !HasLoadedAssemblyChangedOnDisk(project))
+            return LastCompileError == null;
+        if (Volatile.Read(ref _recompileAt) == 0) RequestRecompile();
+        return false;
     }
 
     /// <summary>Call once per frame. Triggers compilation after debounce period.</summary>
@@ -88,6 +103,13 @@ public static class ScriptAssemblyManager
         // before the blocking save/unload/GC/restore sequence runs.
         if (_pendingHotReload)
         {
+            if (Application.IsPlaying || PrefabEditingMode.IsEditing)
+            {
+                _pendingHotReload = false;
+                GUI.Popups.BusyDialog.Close();
+                RequestRecompile();
+                return;
+            }
             if (EditorApplication.Instance?.Ipc?.PrepareReload() == false)
             {
                 if (Environment.TickCount64 - _reloadRequestedAt < 10000) return;
@@ -100,13 +122,8 @@ public static class ScriptAssemblyManager
             _pendingHotReload = false;
             try
             {
-                if (!TryHotReload(Project.Current!))
-                {
-                    Runtime.Debug.LogWarning("[ScriptAssemblyManager] Hot-reload failed. Restarting editor...");
-                    GUI.Popups.BusyDialog.Close();
-                    RestartEditor(Project.Current!);
-                    return;
-                }
+                if (Project.Current is { } projectToReload && !TryHotReload(projectToReload))
+                    Toasts.Warning(Loc.Get("progress.reload.failed"), Loc.Get("progress.reload.retry"), RequestRecompile);
             }
             finally
             {
@@ -118,37 +135,28 @@ public static class ScriptAssemblyManager
         // Check if background compilation finished
         if (_pendingResult.HasValue)
         {
-            // A compile that kicked off during the debounce window can finish after the user
-            // has entered play mode. Restarting now would snapshot the in-play scene over
-            // the user's saved scene, so park the result until play mode ends.
-            if (Application.IsPlaying)
-            {
-                if (!_restartDeferred)
-                {
-                    _restartDeferred = true;
-                    Runtime.Debug.Log("[ScriptAssemblyManager] Compilation finished during play. Restart deferred until play mode ends.");
-                }
-                return;
-            }
-
+            // Do not leave the compilation card blocking the user from exiting a prefab stage.
+            // Scheduling below checks for play and prefab editing again before touching the scene.
             var result = _pendingResult.Value;
             _pendingResult = null;
             LastCompileError = result.Success ? null : CompileError(result);
             _isCompiling = false;
-            _restartDeferred = false;
             Core.Progress.EditorProgress.Finish(_updateCompileProgress, success: result.Success);
             _updateCompileProgress = default;
+            EditorAssetBackend.Instance?.RefreshScriptInputWatchers();
 
             if (result.Success)
             {
-                if (result.RequiresReload)
+                // A previous partial or external build can have changed loaded DLLs even if
+                // this incremental compile found no work.
+                if (result.RequiresReload || (Project.Current is { } current && HasLoadedAssemblyChangedOnDisk(current)))
                 {
                     ScheduleHotReload("[ScriptAssemblyManager] Compilation successful. Attempting hot-reload...");
                     return;
                 }
                 else
                 {
-                    Runtime.Debug.LogSuccess("[ScriptAssemblyManager] Packages restored.");
+                    Runtime.Debug.LogSuccess("[ScriptAssemblyManager] Script assemblies unchanged.");
                 }
             }
             else
@@ -158,7 +166,8 @@ public static class ScriptAssemblyManager
             return;
         }
 
-        if (!_recompileRequested || _isCompiling) return;
+        long due = Volatile.Read(ref _recompileAt);
+        if (due == 0 || _isCompiling) return;
         if (Project.Current == null) return;
 
         // A frame-sliced asset-db initialization is mid-flight: importing scripts can request a
@@ -172,13 +181,11 @@ public static class ScriptAssemblyManager
         // minimized forever, so the focus gate would postpone its recompiles indefinitely.
         if (!Window.IsFocused && !Program.Serve && EditorApplication.Instance?.Ipc == null) return;
 
-        // Only compile when not Playing
-        if (Application.IsPlaying) return;
+        // Never close a prefab stage (which can discard edits) to apply a script change.
+        if (Application.IsPlaying || PrefabEditingMode.IsEditing) return;
 
         // Wait for debounce
-        if (DateTime.UtcNow - _lastScriptChange < DebounceDelay) return;
-
-        _recompileRequested = false;
+        if (Environment.TickCount64 < due || Interlocked.CompareExchange(ref _recompileAt, 0, due) != due) return;
 
         var project = Project.Current;
         // The source set spans Assets and every resolved package root. In particular, a blank
@@ -186,9 +193,14 @@ public static class ScriptAssemblyManager
         bool hasCompilationSources = ScriptCompiler.HasCompilationSources(project);
         bool hasNuGetPackages = ScriptCompiler.ProjectDeclaresPackages(project);
 
-        // Nothing to build and no NuGet packages to restore, so there is nothing to do.
+        // Deleting the last script also needs to unload its old code.
         if (!hasCompilationSources && !hasNuGetPackages)
         {
+            if (s_loadedAssemblyStamps.Count != 0)
+            {
+                ScheduleHotReload("[ScriptAssemblyManager] Last script removed. Attempting hot-reload...");
+                return;
+            }
             Runtime.Debug.Log("[ScriptAssemblyManager] No scripts or packages found, skipping compilation.");
             return;
         }
@@ -211,6 +223,7 @@ public static class ScriptAssemblyManager
                 ScheduleHotReload("[ScriptAssemblyManager] Script assemblies changed on disk. Attempting hot-reload...");
                 return;
             }
+            LastCompileError = null;
             Runtime.Debug.Log("[ScriptAssemblyManager] Script assemblies are up to date; skipping recompile.");
             return;
         }
@@ -421,10 +434,10 @@ public static class ScriptAssemblyManager
         LoadCompiledAssemblies(project);
     }
 
-    private static void LoadCompiledAssemblies(Project project)
+    private static void LoadCompiledAssemblies(Project project, List<string>? assemblyPaths = null)
     {
         RefreshPluginResolution(project);
-        var assemblyPaths = ScriptCompiler.GetEditorAssemblyPaths(project);
+        assemblyPaths ??= ScriptCompiler.GetEditorAssemblyPaths(project);
 
         if (s_scriptContext == null)
         {
@@ -530,17 +543,16 @@ public static class ScriptAssemblyManager
 
     private static void ScheduleHotReload(string message)
     {
-        // The CLR keeps collectible assemblies alive for the whole debug session, so an
-        // unload under a debugger ALWAYS fails. Attempting it anyway needlessly destroys
-        // the scene/references, stalls the UI in the GC loop, then restarts the editor
-        // (killing the debug session). Skip the reload instead and keep editing - the
-        // compiled changes apply the next time the editor starts.
+        if (Application.IsPlaying || PrefabEditingMode.IsEditing)
+        {
+            RequestRecompile();
+            return;
+        }
+
         if (System.Diagnostics.Debugger.IsAttached)
         {
-            Runtime.Debug.LogWarning("[ScriptAssemblyManager] Debugger attached - skipping hot-reload. " +
-                                     "The CLR cannot unload collectible assemblies while a debugger is attached, " +
-                                     "so attempting it would force an editor restart. Run without the debugger " +
-                                     "(Ctrl+F5) for true hot-reload; compiled changes apply on next editor start.");
+            LastCompileError = "Script changes pending. Detach the debugger and use Assets > Refresh to apply them.";
+            Runtime.Debug.LogWarning("[ScriptAssemblyManager] " + LastCompileError);
             return;
         }
 
@@ -561,23 +573,22 @@ public static class ScriptAssemblyManager
         IReadOnlyDictionary<string, LoadedAssemblyStamp> loadedStamps,
         IEnumerable<string> diskAssemblyPaths)
     {
-        if (loadedStamps.Count == 0)
-            return false;
-
+        // The build plan has one path per assembly. A removed unit may leave its old DLL
+        // on disk, so compare the plan itself as well as the files still in it.
+        int matched = 0;
         foreach (string dll in diskAssemblyPaths)
         {
             string fullPath = Path.GetFullPath(dll);
             var info = new FileInfo(fullPath);
-            if (!info.Exists)
-                continue;
-            if (!loadedStamps.TryGetValue(fullPath, out var stamp)
+            if (!info.Exists || !loadedStamps.TryGetValue(fullPath, out var stamp)
                 || stamp.Length != info.Length
                 || stamp.LastWriteUtcTicks != info.LastWriteTimeUtc.Ticks)
             {
                 return true;
             }
+            matched++;
         }
-        return false;
+        return matched != loadedStamps.Count;
     }
 
     private static void LoadAssembly(string dllPath, string label)
@@ -644,7 +655,7 @@ public static class ScriptAssemblyManager
 
     /// <summary>
     /// Unload the script assembly context, then verify it is truly gone via a forced GC loop.
-    /// Returns false if it survives (caller should restart). The strong reference to the context
+    /// Returns false if the old generation still has live references. The strong reference to the context
     /// is confined entirely to <see cref="UnloadContext"/>: this method only ever holds the
     /// <see cref="WeakReference"/>, so no live local roots the context across the GC loop.
     /// </summary>
@@ -654,25 +665,19 @@ public static class ScriptAssemblyManager
     /// reference is reported live for the whole method. That is exactly how the previous version
     /// pinned the context - the <c>foreach (var asm in s_scriptAssemblies)</c> temp stayed on the
     /// frame through the GC loop (gcdump root: [local vars] → RuntimeAssembly → LoaderAllocator),
-    /// so every hot-reload fell back to a restart. With full opts the JIT tracks lifetimes precisely,
-    /// and the assembly-touching work is split into <see cref="PrepareAssembliesForUnload"/> so no
-    /// assembly reference is ever a local of this frame at all.
+    /// so every hot-reload failed. With full opts the JIT tracks lifetimes precisely.
+    /// Only access the weak assembly targets after the GC loop has finished.
     /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
     private static bool UnloadScriptAssemblies()
     {
-        if (s_scriptContext == null)
+        if (s_scriptContext == null && s_retiringContext == null)
             return true;
 
-        string[] assemblyNames = PrepareAssembliesForUnload();
-        WeakReference weakCtx = UnloadContext();
+        var previous = PrepareAssembliesForUnload();
+        WeakReference weakCtx = s_retiringContext ?? UnloadContext();
 
-        // Forced GC loop. Collect, run finalizers, collect again so anything resurrected for
-        // finalization is reclaimed within the same iteration.
-        // In this section, it's useless to re-assign s_scriptContext as it pins down the ALC and, if it fails to reload,
-        // the editor will restart anyway so there's no need to have it here.
-        // An unload either succeeds within the first couple of iterations or a real pin exists and
-        // more attempts will not help, so the loop is bounded by BOTH attempts and elapsed time.
+        // An unload either succeeds within the first couple of iterations or a real pin exists.
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         int attempts = 0;
         for (; attempts < MaxGCAttempts && weakCtx.IsAlive; attempts++)
@@ -697,20 +702,21 @@ public static class ScriptAssemblyManager
 
         if (weakCtx.IsAlive)
         {
-            string hint = System.Diagnostics.Debugger.IsAttached
-                ? " A DEBUGGER IS ATTACHED - the CLR keeps collectible assemblies alive for the whole debug " +
-                  "session, so hot-reload cannot unload while debugging. Run without the debugger (Ctrl+F5 / " +
-                  "launch the built exe) to get true hot-reload; under the debugger the editor restarts instead."
-                : " No debugger attached - a live reference is still rooting the script assemblies. The engine " +
-                  "clears its reflection caches, static event subscriptions, and pending XTask operators on " +
-                  "unload; the usual remaining culprits are script-created threads, timers, or native callbacks " +
-                  "that are still running user code. Falling back to editor restart.";
-            Debug.LogError($"[ScriptAssemblyManager] Script context still alive after {attempts} GC attempts " +
-                           $"({stopwatch.Elapsed.TotalSeconds:F1}s). Pinned assemblies: {string.Join(", ", assemblyNames)}. " + hint);
+            // The old types are still visible to AppDomain and Echo. Loading a second set with
+            // the same names could bind scene components to the wrong version. Keep the existing
+            // ones available for editing and check for collection again on the next refresh.
+            s_retiringContext = weakCtx;
+            for (int i = 0; i < previous.Length; i++)
+                if (previous[i].TryGetTarget(out var assembly))
+                    s_scriptAssemblies.Add(assembly);
+            Debug.LogWarning($"[ScriptAssemblyManager] Script context still alive after {attempts} GC attempts " +
+                             $"({stopwatch.Elapsed.TotalSeconds:F1}s). Check script threads, timers and callbacks.");
             HoldForRootDiagnostics();
             return false;
         }
 
+        s_retiringContext = null;
+        s_loadedAssemblyStamps.Clear();
         Debug.Log("[ScriptAssemblyManager] Unload successful.");
         return true;
     }
@@ -720,7 +726,7 @@ public static class ScriptAssemblyManager
     /// the process stays alive (OS queue pumped) for that long after the unload verdict, so a heap
     /// dump can be taken while the collectible context is still rooted
     /// (<c>dotnet-dump collect -p PID</c>, then <c>dumpheap -type LoaderAllocator</c> / <c>gcroot</c>).
-    /// Without the variable the restart fallback proceeds immediately.
+    /// Without the variable editing resumes immediately.
     /// </summary>
     private static void HoldForRootDiagnostics()
     {
@@ -736,23 +742,21 @@ public static class ScriptAssemblyManager
     }
 
     /// <summary>
-    /// Snapshots the assembly names for failure diagnostics, drops framework reflection caches
-    /// keyed off the user assemblies, and clears the assembly list. Kept out of
-    /// <see cref="UnloadScriptAssemblies"/> so the only frame alive during the GC loop never holds
-    /// an <see cref="Assembly"/> reference (see the remarks there).
+    /// Preserve load order without keeping any scripts alive across the collection check.
+    /// Keep the old disk stamps until collection succeeds so Assets > Refresh can retry.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static string[] PrepareAssembliesForUnload()
+    private static WeakReference<Assembly>[] PrepareAssembliesForUnload()
     {
-        string[] assemblyNames = new string[s_scriptAssemblies.Count];
-        for (int i = 0; i < s_scriptAssemblies.Count; i++)
-            assemblyNames[i] = s_scriptAssemblies[i].GetName().Name ?? s_scriptAssemblies[i].FullName;
-
-        foreach (var asm in s_scriptAssemblies)
-            TypeDescriptor.Refresh(asm);
+        var previous = new WeakReference<Assembly>[s_scriptAssemblies.Count];
+        for (int i = 0; i < previous.Length; i++)
+        {
+            var assembly = s_scriptAssemblies[i];
+            previous[i] = new WeakReference<Assembly>(assembly);
+            TypeDescriptor.Refresh(assembly);
+        }
         s_scriptAssemblies.Clear();
-        s_loadedAssemblyStamps.Clear();
-        return assemblyNames;
+        return previous;
     }
 
     /// <summary>
@@ -780,218 +784,157 @@ public static class ScriptAssemblyManager
            && Directory.EnumerateFiles(project.ScriptAssemblyPath, "*.dll").Any();
 
     /// <summary>
-    /// Attempt to hot-reload script assemblies without restarting the editor.
-    /// Saves the scene, unloads old assemblies, loads new ones, reinitializes
-    /// registries, and restores the scene. Returns false if unloading fails.
+    /// Apply compiled scripts in process. Keep the scene intact until the snapshot succeeds,
+    /// then restore it even when the previous assembly context cannot yet be collected.
     /// </summary>
-    private static bool TryHotReload(Project project)
+    internal static bool TryHotReload(Project project)
     {
+        var app = EditorApplication.Instance;
+        bool released = false;
+        bool initialized = false;
+        bool hasSnapshot = false;
+        bool dirty = EditorSceneManager.IsSceneDirty(Scene.Current);
         try
         {
-            // 1. Save the current scene state
-            SaveSceneForRestart(project);
-            EditorApplication.Instance?.SaveProjectState();
+            if (Application.IsPlaying || PrefabEditingMode.IsEditing || ScriptCompiler.IsCompilationStale(project))
+            {
+                RequestRecompile();
+                app?.ResumeIpcAfterCancelledReload();
+                return true;
+            }
+
+            // Detect missing or invalid external build outputs before unloading working code.
+            var paths = ScriptCompiler.GetEditorAssemblyPaths(project);
+            for (int i = 0; i < paths.Count; i++)
+                if (!string.Equals(AssemblyName.GetAssemblyName(paths[i]).Name,
+                        Path.GetFileNameWithoutExtension(paths[i]), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"Unexpected assembly identity in {paths[i]}");
+
+            hasSnapshot = SaveSceneForReload(project);
+            if (Window.InternalWindow != null)
+                app?.SaveProjectState();
             XEngine.Runtime.Window.PumpOsMessages();
 
-            // 2. Drop every editor/runtime strong reference into the old assemblies. Without this
-            //    the collectible context stays rooted and the unload below fails, forcing a restart.
-            EditorApplication.Instance?.ReleaseScriptReferences();
+            released = true;
+            app?.ReleaseScriptReferences();
+            bool unloaded = UnloadScriptAssemblies();
+            if (unloaded)
+            {
+                XEngine.Runtime.Window.PumpOsMessages();
+                LoadCompiledAssemblies(project, paths);
+            }
 
-            // 3. Unload old assemblies - if this fails, caller will restart.
-            if (!UnloadScriptAssemblies())
+            app?.ReinitializeAfterReload();
+            initialized = true;
+            if (unloaded)
+                EditorAssetBackend.Instance?.ReimportStalePostprocessorAssets();
+
+            XEngine.Runtime.Window.PumpOsMessages();
+            RestoreAfterReload(app, project, hasSnapshot, dirty);
+            if (!unloaded)
+            {
+                LastCompileError = "Previous scripts still referenced. Release the references and use Assets > Refresh.";
                 return false;
-
-            DebounceDelay = TimeSpan.FromSeconds(1);
-            XEngine.Runtime.Window.PumpOsMessages();
-
-            // 4. Load the new assemblies into a fresh context.
-            LoadAssemblies(project);
-
-            // 5. Reinitialize all editor registries (re-scans assemblies for attributes)
-            EditorApplication.Instance?.ReinitializeAfterReload();
-            EditorAssetBackend.Instance?.ReimportStalePostprocessorAssets();
-            XEngine.Runtime.Window.PumpOsMessages();
-
-            // 6. Restore the scene
-            string autoSavePath = project.AutoSaveScenePath;
-            if (File.Exists(autoSavePath))
-                EditorApplication.Instance?.RestoreAutoSavedScene(autoSavePath);
-
-            EditorApplication.Instance?.RestoreSelectionAfterReload();
+            }
+            if (s_scriptAssemblies.Count != paths.Count)
+            {
+                LastCompileError = "Some script assemblies failed to load. See Logs/Editor.log and retry with Assets > Refresh.";
+                return false;
+            }
 
             Importers.AssetPostprocessorPipeline.DispatchAllAssets(
                 Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(),
                 didDomainReload: true);
 
+            LastCompileError = null;
             Runtime.Debug.LogSuccess("[ScriptAssemblyManager] Hot-reload successful!");
             return true;
         }
         catch (Exception ex)
         {
-            Runtime.Debug.LogError($"[ScriptAssemblyManager] Hot-reload failed: {ex.Message}\n{ex.StackTrace}");
+            LastCompileError = $"Hot-reload failed: {ex.Message}";
+            Runtime.Debug.LogError($"[ScriptAssemblyManager] {LastCompileError}\n{ex.StackTrace}");
+            try
+            {
+                if (!released)
+                    app?.ResumeIpcAfterCancelledReload();
+                else
+                {
+                    if (!initialized)
+                        app?.ReinitializeAfterReload();
+                    if (Scene.Current == null && hasSnapshot)
+                        RestoreAfterReload(app, project, true, dirty);
+                }
+            }
+            catch (Exception recoveryError)
+            {
+                Runtime.Debug.LogError($"[ScriptAssemblyManager] Recovery failed: {recoveryError.Message}. Snapshot: {project.AutoSaveScenePath}");
+            }
             return false;
         }
     }
 
-    // ================================================================
-    //  Editor Restart (fallback)
-    // ================================================================
-
-    /// <summary>Save all state and restart the editor process.</summary>
-    private static void RestartEditor(Project project)
+    private static void RestoreAfterReload(EditorApplication? app, Project project, bool hasSnapshot, bool dirty)
     {
-        // Make sure restart diagnostics reach Logs/Editor.log even after a failed hot-reload
-        // unload (where Debug.ClearLogSubscribers cleared Debug.OnLog and [OnAssemblyLoad] never ran).
-        Core.EditorLog.EnsureSubscribed();
-
-        SaveSceneForRestart(project);
-        EditorApplication.Instance?.SaveProjectState();
-
-        string? exePath = Environment.ProcessPath;
-        if (string.IsNullOrEmpty(exePath))
+        if (hasSnapshot)
         {
-            // The scene was already auto-saved above, but the in-memory state (scene, registries,
-            // script references) has been torn down by the failed reload. Lingering would leave a
-            // half-broken, effectively hung editor - exiting is the safer fallback.
-            Runtime.Debug.LogError("[ScriptAssemblyManager] Cannot determine editor executable path for restart. Exiting (scene was auto-saved).");
-            Core.EditorLog.Flush();
-            Environment.Exit(1);
-            return;
+            app?.RestoreAutoSavedScene(project.AutoSaveScenePath);
+            if (Scene.Current == null || File.Exists(project.AutoSaveScenePath))
+                throw new InvalidOperationException($"Could not restore the scene from {project.AutoSaveScenePath}");
+            EditorSceneManager.SetSceneDirty(Scene.Current, dirty);
         }
-
-        string args = $"--project \"{project.RootPath}\" --restart-parent {Environment.ProcessId}";
-        if (File.Exists(project.AutoSaveScenePath))
-            args += $" --restore-scene \"{project.AutoSaveScenePath}\"";
-        if (!string.IsNullOrEmpty(Program.RunMenuPath))
-            args += $" --run-menu \"{Program.RunMenuPath}\"";
-
-        try
-        {
-            System.Diagnostics.Process? child;
-
-            if (System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.OSX)
-                && TryFindAppBundle(exePath, out string? appBundle))
-            {
-                string openArgs = $"-n -a \"{appBundle}\" --args {args}";
-                Runtime.Debug.Log($"[ScriptAssemblyManager] Restarting via open: {openArgs}");
-                child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = "/usr/bin/open",
-                    Arguments = openArgs,
-                    UseShellExecute = false,
-                });
-            }
-            else
-            {
-                Runtime.Debug.Log($"[ScriptAssemblyManager] Restarting: {exePath} {args}");
-                child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = exePath,
-                    Arguments = args,
-                    UseShellExecute = false,
-                });
-            }
-
-            if (child != null)
-                Runtime.Debug.Log($"[ScriptAssemblyManager] Spawned PID {child.Id}");
-        }
-        catch (Exception ex)
-        {
-            // Same reasoning as above: the failed reload already destroyed the live state, so keep
-            // going and exit rather than strand the user in a broken editor window.
-            Runtime.Debug.LogError($"[ScriptAssemblyManager] Failed to restart ({ex.Message}). Exiting; the auto-saved scene can be recovered manually.");
-            Core.EditorLog.Flush();
-            Environment.Exit(1);
-            return;
-        }
-
-        // Intentional restart handoff: remove the session sentinel and flush/close Editor.log
-        // before Environment.Exit(0) so the replacement process does not misclassify this clean
-        // restart as a NativeOrAbruptExit crash.
-        Core.BugReport.CrashSessionSentinel.MarkCleanExit();
-        Core.EditorLog.Shutdown();
-        Environment.Exit(0);
+        app?.RestoreSelectionAfterReload();
     }
 
-    private static bool TryFindAppBundle(string executablePath, out string? appBundle)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool SaveSceneForReload(Project project)
     {
-        appBundle = null;
-        var dir = new DirectoryInfo(Path.GetDirectoryName(executablePath) ?? "");
-        while (dir != null)
-        {
-            if (dir.Extension.Equals(".app", StringComparison.OrdinalIgnoreCase))
-            {
-                appBundle = dir.FullName;
-                return true;
-            }
-            dir = dir.Parent;
-        }
-        return false;
-    }
-
-    // ================================================================
-    //  Scene Save/Restore
-    // ================================================================
-
-    private static void SaveSceneForRestart(Project project)
-    {
-        if (PrefabEditingMode.IsEditing)
-            PrefabEditingMode.Exit();
-
         var scene = Scene.Current;
-        if (scene == null) return;
+        if (scene == null) return false;
 
+        Guid savedId = scene.AssetID;
+        EchoObject echo;
         try
         {
-            var savedId = scene.AssetID;
             scene.AssetID = Guid.Empty;
-
-            var echo = Serializer.Serialize(scene);
-            scene.AssetID = savedId;
-
-            if (echo != null)
-            {
-                File.WriteAllText(project.AutoSaveScenePath, echo.WriteToString());
-
-                string? originalPath = EditorSceneManager.CurrentScenePath;
-                string sidecar = (originalPath ?? "") + "\n" + savedId.ToString();
-                File.WriteAllText(project.AutoSaveScenePath + ".meta", sidecar);
-
-                // Persist full multi-scene layout when >1 scenes (or unloaded stubs) are open.
-                var multiSnap = EditorSceneManager.CaptureMemorySnapshot();
-                string multiPath = project.AutoSaveScenePath + ".multiscene";
-                if (multiSnap.Entries.Count > 1)
-                {
-                    var root = EchoObject.NewCompound();
-                    root["activeIndex"] = new EchoObject(multiSnap.ActiveIndex);
-                    var list = EchoObject.NewList();
-                    for (int i = 0; i < multiSnap.Entries.Count; i++)
-                    {
-                        var e = multiSnap.Entries[i];
-                        var item = EchoObject.NewCompound();
-                        item["path"] = new EchoObject(e.Path ?? "");
-                        item["displayName"] = new EchoObject(e.DisplayName);
-                        item["isLoaded"] = new EchoObject(e.IsLoaded);
-                        item["isDirty"] = new EchoObject(e.IsDirty);
-                        item["guid"] = new EchoObject(e.AssetGuid.ToString());
-                        if (e.SerializedScene != null)
-                            item["scene"] = e.SerializedScene;
-                        list.ListAdd(item);
-                    }
-                    root["entries"] = list;
-                    File.WriteAllText(multiPath, root.WriteToString());
-                }
-                else if (File.Exists(multiPath))
-                {
-                    File.Delete(multiPath);
-                }
-
-                Runtime.Debug.Log("[ScriptAssemblyManager] Scene auto-saved for restart.");
-            }
+            echo = Serializer.Serialize(scene) ?? throw new InvalidOperationException("Could not serialize the active scene.");
         }
-        catch (Exception ex)
+        finally { scene.AssetID = savedId; }
+
+        File.WriteAllText(project.AutoSaveScenePath, echo.WriteToString());
+
+        string? originalPath = EditorSceneManager.CurrentScenePath;
+        string sidecar = (originalPath ?? "") + "\n" + savedId.ToString();
+        File.WriteAllText(project.AutoSaveScenePath + ".meta", sidecar);
+
+        // Persist full multi-scene layout when >1 scenes (or unloaded stubs) are open.
+        string multiPath = project.AutoSaveScenePath + ".multiscene";
+        if (EditorSceneManager.SceneCount > 1)
         {
-            Runtime.Debug.LogWarning($"[ScriptAssemblyManager] Failed to auto-save scene: {ex.Message}");
+            var multiSnap = EditorSceneManager.CaptureMemorySnapshot();
+            var root = EchoObject.NewCompound();
+            root["activeIndex"] = new EchoObject(multiSnap.ActiveIndex);
+            var list = EchoObject.NewList();
+            for (int i = 0; i < multiSnap.Entries.Count; i++)
+            {
+                var e = multiSnap.Entries[i];
+                var item = EchoObject.NewCompound();
+                item["path"] = new EchoObject(e.Path ?? "");
+                item["displayName"] = new EchoObject(e.DisplayName);
+                item["isLoaded"] = new EchoObject(e.IsLoaded);
+                item["isDirty"] = new EchoObject(e.IsDirty);
+                item["guid"] = new EchoObject(e.AssetGuid.ToString());
+                if (e.SerializedScene != null)
+                    item["scene"] = e.SerializedScene;
+                list.ListAdd(item);
+            }
+            root["entries"] = list;
+            File.WriteAllText(multiPath, root.WriteToString());
         }
+        else if (File.Exists(multiPath))
+        {
+            File.Delete(multiPath);
+        }
+        return true;
     }
 }

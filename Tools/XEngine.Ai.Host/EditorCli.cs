@@ -10,7 +10,8 @@ internal static class EditorCli
     [
         "xengine create PATH [--open [--headless]] | open [PATH] [--headless | --focus] | info | status | close | restart",
         "xengine open --headless [--graphics auto|metal|vulkan|d3d11|d3d12] supports editing, play and stop without a window.",
-        "Headless screenshots render a 1920x1080 PNG on demand. macOS defaults to Metal. Windows defaults to Vulkan and also supports d3d11 and d3d12.",
+        "Headless screenshots render a 1920x1080 PNG on demand. OpenGL requires a window and does not support headless screenshots.",
+        "Omit --graphics for Metal on macOS or Vulkan on Windows and Linux. Windows also supports d3d11 and d3d12, and macOS supports Vulkan via MoltenVK.",
         "Editor launches stay in the background by default. Use --focus to bring the editor forward.",
         "xengine play | stop | logs | screenshot",
         "xengine command [NAME [JSON]] | list",

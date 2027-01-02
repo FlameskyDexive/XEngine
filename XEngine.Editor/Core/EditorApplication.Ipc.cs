@@ -105,6 +105,14 @@ public partial class EditorApplication
         }
     }
 
+    internal void ResumeIpcAfterCancelledReload()
+    {
+        // PrepareReload cancelled the current tool lifetime before the snapshot was attempted.
+        if (Ipc == null) return;
+        Ipc.Unmount();
+        MountIpcTools();
+    }
+
     private void MountIpcTools()
     {
         if (Ipc == null) return;

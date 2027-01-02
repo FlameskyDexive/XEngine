@@ -546,6 +546,8 @@ public static class Window
                 PumpIdleWait(33);
                 continue;
             }
+            // Freeze the wheel sample through both gameplay Update and Scene View rendering.
+            WindowInputHandler?.BeginScrollFrame();
             Update?.Invoke(delta);
             if (Graphics.DeviceLossReported) continue;
             WindowInputHandler?.LateUpdate();
@@ -772,6 +774,8 @@ public static class Window
     public static void ApplyEditorIcon(IWindow window)
     {
         ArgumentNullException.ThrowIfNull(window);
+        // Cocoa has no per-window GLFW icon. The editor sets its application icon through AppKit.
+        if (OperatingSystem.IsMacOS()) return;
         Silk.NET.Core.RawImage[]? icons = LoadEditorIcons();
         if (icons == null || icons.Length == 0) return;
         try { window.SetWindowIcon(icons); }

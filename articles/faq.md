@@ -7,6 +7,10 @@
 后端；启动时加 `--graphics=vulkan|d3d12|opengl` 可显式指定。遇到渲染异常时，先切换后端
 是常用的排查手段。详见[安装与环境要求](getting-started/installation.md#图形后端)。
 
+## 为什么用 OpenGL 启动无头编辑器会返回 `invalid_arguments`？
+
+XEngine 的 OpenGL 后端需要窗口，无法用于无头截图。在工程目录执行 `xengine open --headless`，再执行 `xengine screenshot`。Windows 默认用 Vulkan，也可以指定 `--graphics d3d11` 或 `--graphics d3d12`。其他平台和切换命令见[无头截图](getting-started/cli-and-mcp.md#无头截图)。
+
 ## 打开某个 `.asset` 报 "Invalid value found while reading" 怎么办？
 
 先看路径：`Assets/` 下的源资产是 Echo **文本**格式，可直接读取；而 `Library/cache/` 下的

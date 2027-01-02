@@ -57,9 +57,9 @@ View Mode 切到 **Simulator** 后，画面被装进一个设备外壳：
 
 ## 画面捕获
 
-Game 视图是截图与录制数据的来源：`xengine-cli` 与编辑器内 AI 工具通过活动 Game 视图
-取帧（见 [xengine-cli 与 MCP](../getting-started/cli-and-mcp.md)）。Frame Debugger
-打开时会借用 Game 视图的渲染目标做逐事件回放预览。
+在图形编辑器中，`xengine screenshot` 和 MCP 工具 `runtime_screenshot` 从 Game 视图取帧。Frame Debugger 也会借用该视图的渲染目标做逐事件回放预览。
+
+在无头编辑器中，这两个命令按需渲染一帧，无需打开 Game 视图。OpenGL 需要窗口，无法用于[无头截图](../getting-started/cli-and-mcp.md#无头截图)。
 
 ## 相关页面
 

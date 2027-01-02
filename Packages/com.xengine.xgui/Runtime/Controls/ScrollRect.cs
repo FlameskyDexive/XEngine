@@ -197,7 +197,8 @@ public class ScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDrag
         if (_content == null) return;
 
         Float2 candidate = _content.AnchoredPosition;
-        if (_vertical) candidate.Y += e.ScrollDelta * _scrollSensitivity;
+        // Canvas +Y is up. Wheel-up reveals the top by moving the content down.
+        if (_vertical) candidate.Y -= e.ScrollDelta * _scrollSensitivity;
         else if (_horizontal) candidate.X += e.ScrollDelta * _scrollSensitivity;
 
         Float2 target = ApplyMovement(candidate, forDrag: false);

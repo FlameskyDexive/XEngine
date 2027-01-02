@@ -74,12 +74,28 @@ xengine close
 
 `xengine play` 运行当前场景，包含尚未保存的修改。进入 Play 前请先关闭 Prefab。`xengine stop` 会恢复运行前的场景和未保存状态，运行期间的改动不会写入场景文件。
 
-在编辑或 Play 时执行 `xengine screenshot`，可截取显示器 1 的游戏相机画面。Play 时还会合成游戏 UI。命令返回 1920×1080 的 PNG 路径，文件保存在工程的 `.xengine/screenshots/`。首次截图时才创建图形设备，可能需要编译着色器。设备会复用到工程关闭，仅请求截图时渲染。
+#### 无头截图
 
-- Windows 默认使用 Vulkan。执行 `xengine open --headless --graphics d3d11` 选择 Direct3D 11，也可用 `--graphics d3d12` 选择 Direct3D 12。
-- macOS 默认使用 Metal。执行 `xengine open --headless --graphics vulkan` 可通过 MoltenVK 使用 Vulkan。
+**OpenGL 不支持无头截图。** XEngine 的 OpenGL 后端需要窗口，因此 `xengine open --headless --graphics opengl` 会在启动前返回 `invalid_arguments`。启动新会话时，省略 `--graphics` 或指定 `--graphics auto` 即可使用平台默认后端。
 
-切换已打开工程的后端前，请先保存改动，再运行 `xengine restart --headless --graphics vulkan` 等命令。直接执行 `xengine restart` 会保留所选后端。`xengine status` 的 `captureBackend` 显示当前选择，截图后用 `xengine command runtime_state` 的 `graphicsDevice` 核对实际设备。若指定的后端不可用，截图会报错。
+| 平台 | 默认截图后端 | 其他可选后端 |
+|---|---|---|
+| Windows | Vulkan（`vulkan`） | Direct3D 11（`d3d11`）、Direct3D 12（`d3d12`） |
+| macOS | Metal（`metal`） | 通过 MoltenVK 使用 Vulkan（`vulkan`） |
+| Linux | Vulkan（`vulkan`） | 无 |
+
+在 Windows 上，可以从工程目录用 Direct3D 11 打开工程并截图。
+
+```sh
+xengine open --headless --graphics d3d11
+xengine screenshot
+```
+
+工程已打开时，先保存改动，再用 `xengine restart --headless --graphics vulkan` 切换到 Vulkan。直接执行 `xengine restart` 会保留当前无头会话的后端。
+
+`xengine screenshot` 和 MCP 工具 `runtime_screenshot` 在编辑和 Play 模式下都能截图，Play 模式下还会合成游戏 UI。两者都返回 1920×1080 的 PNG 路径，文件保存在工程的 `.xengine/screenshots/`。如果提示 `No active camera for Display 1`，请启用一台输出到显示器 1 且未设置目标纹理的相机。
+
+首次截图时才会创建图形设备，可能需要编译着色器。编辑器会复用该设备直到工程关闭，仅在请求截图时渲染。用 `xengine status` 查看所选的 `captureBackend`，截图后用 `xengine command runtime_state` 核对实际的 `graphicsDevice`。若所选后端不可用，截图会报错，不会自动切换后端。
 
 ### 指定工程和编辑器
 

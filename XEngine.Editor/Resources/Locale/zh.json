@@ -893,6 +893,8 @@
   "progress.import.done": "已导入 {{count}} 个资源",
   "progress.import.remount": "正在更新包",
   "progress.reload.title": "正在重载程序集…",
+  "progress.reload.failed": "脚本更改尚未生效",
+  "progress.reload.retry": "原因见控制台。点击重试，或选择“资产 → 刷新”。",
   "progress.compile.playblocked": "正在编译脚本",
   "progress.compile.playblocked_msg": "编译完成后才能进入播放模式。",
   "progress.demo.indeterminate": "不确定进度演示任务",

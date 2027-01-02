@@ -76,7 +76,13 @@ public class DefaultInputHandler : IInputHandler, ITextInputService, IDisposable
         }
     }
     public Float2 MouseDelta => (Float2)(MousePosition - PrevMousePosition);
-    public float MouseWheelDelta => Mice[0].ScrollWheels[0].Y;
+    private DesktopScroll _scroll;
+    public float MouseWheelDelta { get; private set; }
+    /// <inheritdoc/>
+    public bool IsMouseWheelPrecise { get; private set; }
+
+    internal void BeginScrollFrame()
+        => (MouseWheelDelta, IsMouseWheelPrecise) = _scroll.Consume(Mice.Count > 0 ? Mice[0] : null);
 
     // Enum.GetValues allocates a fresh array per call; these tables are per-frame hot.
     private static readonly KeyCode[] s_allKeys = GetDistinctKeys();
@@ -373,6 +379,7 @@ public class DefaultInputHandler : IInputHandler, ITextInputService, IDisposable
         mouse.MouseDown += OnMouseDown;
         mouse.MouseUp += OnMouseUp;
         mouse.MouseMove += OnMouseMove;
+        mouse.Scroll += OnScroll;
     }
 
     private void OnDeviceConnectionChanged(IInputDevice device, bool connected)
@@ -396,6 +403,7 @@ public class DefaultInputHandler : IInputHandler, ITextInputService, IDisposable
             mouse.MouseDown -= OnMouseDown;
             mouse.MouseUp -= OnMouseUp;
             mouse.MouseMove -= OnMouseMove;
+            mouse.Scroll -= OnScroll;
             _eventMousePositions.Remove(mouse);
         }
     }
@@ -408,6 +416,8 @@ public class DefaultInputHandler : IInputHandler, ITextInputService, IDisposable
 
     private void OnMouseMove(IMouse mouse, System.Numerics.Vector2 position)
         => _eventMousePositions[mouse] = ToPlayerPixels((Float2)position);
+
+    private void OnScroll(IMouse mouse, ScrollWheel wheel) => _scroll.Add(wheel.Y);
 
     private void RecordDeviceMouseTransition(IMouse mouse, Silk.NET.Input.MouseButton button, bool pressed)
     {
@@ -772,6 +782,7 @@ public class DefaultInputHandler : IInputHandler, ITextInputService, IDisposable
             mouse.MouseDown -= OnMouseDown;
             mouse.MouseUp -= OnMouseUp;
             mouse.MouseMove -= OnMouseMove;
+            mouse.Scroll -= OnScroll;
         }
         _subscribedMice.Clear();
         _eventMousePositions.Clear();

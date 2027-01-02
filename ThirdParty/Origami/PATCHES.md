@@ -12,6 +12,10 @@ Retrieve any baseline file with `git show v2.8.6:Origami/<path>`.
 
 ## Local patches (preserved — the editor chrome is built on them)
 
+- `Widgets/ScrollView.cs` follows precise input directly, eases discrete wheel steps
+  over 140 ms and requests a repaint after dispatch. Each axis keeps its animation
+  state in Paper storage. Nested views pass unconsumed wheel events to parents.
+
 - `OrigamiCheckboxStyle.cs` and `Widgets/Toggle.cs` (2026-11-01): optional
   DPI-aware checkbox providers receive the Paper framebuffer scale. Existing
   providers keep their original interface and rendering behavior.

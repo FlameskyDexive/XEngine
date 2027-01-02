@@ -124,7 +124,7 @@ internal static class GameViewViewportNavigation
     }
 
     internal static float ZoomByWheel(float scale, float delta, float minimum, float maximum)
-        => delta == 0f ? scale : Math.Clamp(scale * MathF.Max(0.01f, 1f + delta * 0.01f), minimum, maximum);
+        => delta == 0f ? scale : Math.Clamp(scale * MathF.Pow(1.01f, delta), minimum, maximum);
 
     internal static bool WheelZoomSnapDelayElapsed(double lastWheelTime, double now)
         => double.IsFinite(lastWheelTime) && double.IsFinite(now)
@@ -361,8 +361,17 @@ public partial class GameViewPanel
             _minimumScale = range.Minimum;
             _maximumScale = range.Maximum;
             ApplyViewportZoom(zoom, anchor, new Float2(width, height), content, paper.DpiScale, bezel);
+            paper.RequestFollowUpFrame();
         }
         e.StopPropagation();
+
+        // A trackpad already settles at the user's chosen scale. Snapping after
+        // its momentum tail would undo small adjustments and shift the anchor.
+        if (paper.IsPointerWheelPrecise)
+        {
+            _wheelZoomSnap.Cancel();
+            return;
+        }
 
         _wheelSnapViewport = viewport;
         _wheelSnapTargetPixels = content;

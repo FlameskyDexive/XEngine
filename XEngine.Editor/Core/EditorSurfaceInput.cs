@@ -30,12 +30,11 @@ internal sealed class EditorSurfaceInput : IDisposable, IClipboardHandler
     private Vector2 _callbackPosition;
     private Vector2 _deliveredPosition;
     private bool _pointerDirty;
-    private float _wheel;
-    private bool _hasWheelCallbacks;
+    private DesktopScroll _scroll;
     private bool _disposed;
 
     public bool HasPendingInput => _mouseTransitions.Count > 0 || _pointerDirty
-        || _pendingKeyTransitions > 0 || _characters.Count > 0 || _wheel != 0f;
+        || _pendingKeyTransitions > 0 || _characters.Count > 0 || _scroll.HasPending;
 
     public bool HasActiveButtonDown
     {
@@ -51,7 +50,7 @@ internal sealed class EditorSurfaceInput : IDisposable, IClipboardHandler
     public void SuppressPointerMove()
     {
         _pointerDirty = false;
-        _wheel = 0f;
+        _scroll.Clear();
     }
 
     public string GetClipboardText()
@@ -157,7 +156,7 @@ internal sealed class EditorSurfaceInput : IDisposable, IClipboardHandler
         Array.Clear(_keyTransitions);
         _pendingKeyTransitions = 0;
         _pointerDirty = false;
-        _wheel = 0f;
+        _scroll.Clear();
         _context.Dispose();
     }
 
@@ -168,7 +167,7 @@ internal sealed class EditorSurfaceInput : IDisposable, IClipboardHandler
             _mouseTransitions.Clear();
             TrimDrainedQueue(_mouseTransitions);
             _pointerDirty = false;
-            _wheel = 0f;
+            _scroll.Clear();
             _deliveredPosition = new Vector2(-1f, -1f);
             paper.SetPointerPosition(-1f, -1f);
             for (int i = 0; i < _buttonStates.Length; i++)
@@ -210,11 +209,8 @@ internal sealed class EditorSurfaceInput : IDisposable, IClipboardHandler
         _deliveredPosition = position;
         _pointerDirty = position != polledPosition;
 
-        float wheel = _wheel;
-        _wheel = 0f;
-        if (!_hasWheelCallbacks && _mouse is { ScrollWheels.Count: > 0 })
-            wheel = _mouse.ScrollWheels[0].Y;
-        if (wheel != 0f) paper.SetPointerWheel(wheel);
+        var (wheel, precise) = _scroll.Consume(_mouse);
+        if (wheel != 0f) paper.SetPointerWheel(wheel, precise);
     }
 
     private void OnMouseDown(IMouse _, Silk.NET.Input.MouseButton button)
@@ -236,11 +232,7 @@ internal sealed class EditorSurfaceInput : IDisposable, IClipboardHandler
         _mouseTransitions.Enqueue(new MouseTransition(button, down, position));
     }
 
-    private void OnScroll(IMouse _, ScrollWheel wheel)
-    {
-        _hasWheelCallbacks = true;
-        _wheel += wheel.Y;
-    }
+    private void OnScroll(IMouse _, ScrollWheel wheel) => _scroll.Add(wheel.Y);
 
     private void OnKeyDown(IKeyboard _, Silk.NET.Input.Key key, int scanCode) => RecordKey(key, true);
     private void OnKeyUp(IKeyboard _, Silk.NET.Input.Key key, int scanCode) => RecordKey(key, false);

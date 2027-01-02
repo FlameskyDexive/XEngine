@@ -48,12 +48,28 @@ Run `xengine editor refresh` after external asset changes. For script changes, u
 
 `xengine play` runs the current scene, including unsaved changes. Close any prefab first. `xengine stop` restores the pre-Play scene and its unsaved state. Changes made during Play are temporary.
 
-`xengine screenshot` captures the active cameras on Display 1 at 1920×1080 in Edit or Play mode. Play captures include game UI. The command returns a PNG path under `.xengine/screenshots/` in the project. The first capture creates the graphics device and may compile shaders. The session reuses the device until close and renders only on request.
+### Headless screenshots
 
-- Windows defaults to Vulkan. Run `xengine open --headless --graphics d3d11` for Direct3D 11 or use `--graphics d3d12` for Direct3D 12.
-- macOS defaults to Metal. Run `xengine open --headless --graphics vulkan` to use Vulkan through MoltenVK.
+**OpenGL does not support headless screenshots.** XEngine’s OpenGL backend requires a window, so `xengine open --headless --graphics opengl` returns `invalid_arguments` before launch. When starting a new session, omit `--graphics` or use `--graphics auto` to select the platform default.
 
-To switch backends for an open project, save changes and run a command such as `xengine restart --headless --graphics vulkan`. A plain `xengine restart` keeps the selected backend. Check `captureBackend` in `xengine status` and, after a capture, `graphicsDevice` in `xengine command runtime_state`. Capture fails if the selected backend is unavailable.
+| Platform | Default capture backend | Other options |
+|---|---|---|
+| Windows | Vulkan (`vulkan`) | Direct3D 11 (`d3d11`), Direct3D 12 (`d3d12`) |
+| macOS | Metal (`metal`) | Vulkan via MoltenVK (`vulkan`) |
+| Linux | Vulkan (`vulkan`) | None |
+
+On Windows, run these commands from the project directory to open the editor with Direct3D 11 and capture a frame.
+
+```sh
+xengine open --headless --graphics d3d11
+xengine screenshot
+```
+
+If the project is already open, save changes and run `xengine restart --headless --graphics vulkan` to switch to Vulkan. A plain `xengine restart` keeps the current headless session’s backend.
+
+Both `xengine screenshot` and the MCP tool `runtime_screenshot` work in Edit and Play modes. Play mode captures include game UI. Both tools return the path to a 1920×1080 PNG under `.xengine/screenshots/` in the project. If you see `No active camera for Display 1`, enable a camera that renders to Display 1 and has no target texture.
+
+The first capture creates the graphics device and may compile shaders. The session reuses the device until close and renders only on request. Check `captureBackend` in `xengine status` for the selected backend. After capture, check `graphicsDevice` in `xengine command runtime_state` for the actual device. If the selected backend is unavailable, capture fails without switching backends.
 
 ## Editions
 

@@ -79,6 +79,7 @@ public static class Input
         ? new Float2(InputInjector.MousePosition.X - InputInjector.PreviousMousePosition.X,
             InputInjector.MousePosition.Y - InputInjector.PreviousMousePosition.Y)
         : Current.MouseDelta;
+    /// <summary>Vertical wheel units this frame, positive for up. May be fractional.</summary>
     public static float MouseWheelDelta => Current.MouseWheelDelta;
 
     // Keyboard

@@ -144,7 +144,8 @@ public sealed class ScrollViewBuilder
     public ScrollViewBuilder TrapScroll(bool trap = true) { _trapScroll = trap; return this; }
 
     /// <summary>
-    /// When true (default) the content eases to the scroll offset (0.33s). Turn OFF for virtualized
+    /// When true (default) the content eases to the scroll offset. Precise gestures always track
+    /// native motion directly. Turn OFF for virtualized
     /// content: the visible window is computed from the target offset, so easing the content toward it
     /// would leave the rows mismatched (blank gaps) mid-animation. Virtualized lists snap instead.
     /// </summary>
@@ -242,27 +243,26 @@ public sealed class ScrollViewBuilder
                 if (!outerHandle.IsValid) return;
                 bool shift = _paper.IsKeyDown(PaperKey.LeftShift) || _paper.IsKeyDown(PaperKey.RightShift);
 
-                if (_horizontal && (shift || !_vertical))
+                bool horizontal = _horizontal && (shift || !_vertical);
+                if (!horizontal && !_vertical) return;
+
+                string key = horizontal ? "scrollX" : "scrollY";
+                float viewport = horizontal ? _width : _height;
+                float content = _paper.GetElementStorage(outerHandle, horizontal ? "contentW" : "contentH", viewport);
+                float scroll = _paper.GetElementStorage(outerHandle, key, 0f);
+                float target = Clamp(scroll - e.Delta * _wheelStep, 0f, MathF.Max(0f, content - viewport));
+                if (target == scroll) return;
+
+                _paper.SetElementStorage(outerHandle, key, target);
+                if (_smoothScroll)
                 {
-                    float scroll = _paper.GetElementStorage(outerHandle, "scrollX", 0f);
-                    float contentW = _paper.GetElementStorage(outerHandle, "contentW", _width);
-                    float maxScroll = MathF.Max(0f, contentW - _width);
-                    scroll -= (float)e.Delta * _wheelStep;
-                    scroll = Clamp(scroll, 0f, maxScroll);
-                    _paper.SetElementStorage(outerHandle, "scrollX", scroll);
-                    // Don't let an ancestor scroll view also consume this wheel event.
-                    if (_trapScroll && maxScroll > 0f) e.StopPropagation();
+                    // The OS already supplies every step of a gesture, including its inertial tail.
+                    var animation = GetAnimation(outerHandle, horizontal, scroll);
+                    animation.MoveTo(target, _paper.IsPointerWheelPrecise ? 0f : 0.14f);
                 }
-                else if (_vertical)
-                {
-                    float scroll = _paper.GetElementStorage(outerHandle, "scrollY", 0f);
-                    float contentH = _paper.GetElementStorage(outerHandle, "contentH", _height);
-                    float maxScroll = MathF.Max(0f, contentH - _height);
-                    scroll -= (float)e.Delta * _wheelStep;
-                    scroll = Clamp(scroll, 0f, maxScroll);
-                    _paper.SetElementStorage(outerHandle, "scrollY", scroll);
-                    if (_trapScroll && maxScroll > 0f) e.StopPropagation();
-                }
+                // Wheel dispatch follows layout. Paint the new offset even if the pointer stays still.
+                _paper.RequestFollowUpFrame();
+                if (_trapScroll) e.StopPropagation();
             });
 
         using (outer.Enter())
@@ -342,19 +342,10 @@ public sealed class ScrollViewBuilder
             _paper.SetElementStorage(outerHandle, "scrollY", scrollY);
             _paper.SetElementStorage(outerHandle, "scrollX", scrollX);
 
-            float animScrollX = EaseScrollAxis(outerHandle, "X", scrollX, draggingX);
-            float animScrollY = EaseScrollAxis(outerHandle, "Y", scrollY, draggingY);
-            if (_contentWidth.HasValue)
-            {
-                animScrollX = Clamp(animScrollX, 0f, maxScrollX);
-                _paper.SetElementStorage(outerHandle, "animScrollX", animScrollX);
-            }
-            // An old animated offset may lie outside a newly collapsed virtual extent.
-            if (_contentHeight.HasValue)
-            {
-                animScrollY = Clamp(animScrollY, 0f, maxScrollY);
-                _paper.SetElementStorage(outerHandle, "animScrollY", animScrollY);
-            }
+            float animScrollX = _smoothScroll
+                ? GetAnimation(outerHandle, true, scrollX).Advance(scrollX, maxScrollX, _paper.DeltaTime, draggingX) : scrollX;
+            float animScrollY = _smoothScroll
+                ? GetAnimation(outerHandle, false, scrollY).Advance(scrollY, maxScrollY, _paper.DeltaTime, draggingY) : scrollY;
 
             // Content area: SelfDirected so we can offset it by (-animScrollX, -animScrollY).
             // Width is Auto when horizontal scroll is enabled (content can extend), otherwise
@@ -477,36 +468,43 @@ public sealed class ScrollViewBuilder
             });
     }
 
-    private float EaseScrollAxis(ElementHandle outerHandle, string axis, float target, bool dragging)
+    private ScrollAnimation GetAnimation(ElementHandle handle, bool horizontal, float initial)
     {
-        if (!_smoothScroll) return target;
-
-        const float duration = 0.33f;
-        float prevTarget = _paper.GetElementStorage(outerHandle, $"animTarget{axis}", target);
-        float time = _paper.GetElementStorage(outerHandle, $"animTime{axis}", duration);
-        float start = _paper.GetElementStorage(outerHandle, $"animStart{axis}", target);
-
-        if (dragging)
+        string key = horizontal ? "scrollAnimationX" : "scrollAnimationY";
+        var animation = _paper.GetElementStorage<ScrollAnimation?>(handle, key);
+        if (animation == null)
         {
-            // Finish the animation at the grabbed position so release cannot resume an old tween.
-            start = target;
-            time = duration;
+            animation = new ScrollAnimation(initial);
+            _paper.SetElementStorage(handle, key, animation);
         }
-        else if (target != prevTarget)
+        return animation;
+    }
+
+    // Retain one state per axis instead of formatting keys and boxing animation values every frame.
+    private sealed class ScrollAnimation
+    {
+        private float _value, _start, _target, _time, _duration;
+
+        internal ScrollAnimation(float initial) => _value = _target = initial;
+
+        internal void MoveTo(float target, float duration)
         {
-            start = _paper.GetElementStorage(outerHandle, $"animScroll{axis}", target);
-            time = 0f;
+            _start = _value;
+            _target = target;
+            _duration = duration;
+            _time = 0f;
         }
 
-        time += (float)_paper.DeltaTime;
-
-        float value = time >= duration ? target : start + (target - start) * Easing.EaseOut(time / duration);
-
-        _paper.SetElementStorage(outerHandle, $"animTarget{axis}", target);
-        _paper.SetElementStorage(outerHandle, $"animStart{axis}", start);
-        _paper.SetElementStorage(outerHandle, $"animTime{axis}", time);
-        _paper.SetElementStorage(outerHandle, $"animScroll{axis}", value);
-        return value;
+        internal float Advance(float target, float maximum, float dt, bool dragging)
+        {
+            // Dragging takes over at the displayed offset, including on the release frame.
+            if (dragging) MoveTo(target, 0f);
+            else if (target != _target) MoveTo(target, 0.33f); // Programmatic scroll.
+            _time += dt;
+            _value = _time >= _duration ? target
+                : Clamp(_start + (target - _start) * Easing.EaseOut(_time / _duration), 0f, maximum);
+            return _value;
+        }
     }
 
     private static float Clamp(float v, float lo, float hi) => MathF.Max(lo, MathF.Min(hi, v));

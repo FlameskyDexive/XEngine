@@ -173,6 +173,7 @@ jobs:
           PUB="./publish/${{ matrix.runtime }}/XEngine"
           APP="./publish/${{ matrix.runtime }}/XEngine.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          mv "$PUB/xengine.icns" "$APP/Contents/Resources/"
           for item in "$PUB"/*; do
             name="$(basename "$item")"
             if [ "$name" = "tools" ] || [ "$name" = "harness" ]; then continue; fi
@@ -199,6 +200,7 @@ jobs:
               <key>CFBundleName</key><string>XEngine</string>
               <key>CFBundleDisplayName</key><string>XEngine Editor</string>
               <key>CFBundleExecutable</key><string>XEngine.Editor</string>
+              <key>CFBundleIconFile</key><string>xengine.icns</string>
               <key>CFBundleIdentifier</key><string>com.xengineengine.editor</string>
               <key>CFBundlePackageType</key><string>APPL</string>
               <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>

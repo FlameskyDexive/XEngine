@@ -70,7 +70,10 @@ Drawn in code, no image files (listed for provenance):
 ## Editor icon set
 
 - Author and license for this set are XEngine and MIT, respectively. The second edition uses
-  a 32-unit drawing grid with separate small-size artwork. The X symbol uses the existing project mark.
+  a 32-unit drawing grid with separate small-size artwork.
+- The `Types.XEngineLogo` PNGs are downscaled from the supplied `黑色主题xengine-logo.png`
+  and `xengine-cube-light-transparent.png` artwork. The macOS bundle icon
+  `XEngine.Editor/xengine.icns` and the Dock icon use the light artwork.
 - `XEngine.Editor/Resources/Icons/png/Chrome/` contains white alpha masks colored by the
   active theme. `XEngine.Editor/Resources/Icons/png/Types/` contains full-color artwork.
   Each key has a transparent 256 px master and 16, 20, 24 and 32 px renders. The catalog

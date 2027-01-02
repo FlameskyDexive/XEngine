@@ -201,6 +201,8 @@ public partial class EditorApplication : Game
         // following the OS light/dark personalization until Initialize() gets there.
         Window.InternalWindow.Load += () =>
         {
+            if (OperatingSystem.IsMacOS())
+                Runtime.Platforms.macOS.MacApplicationIcon.Apply("xengine.icns");
             EditorWindowChrome.Apply(Window.InternalWindow);
             if (Program.StartInBackground)
                 EditorNativeSurfaceManager.ShowInBackground(Window.InternalWindow);
@@ -2457,7 +2459,7 @@ public partial class EditorApplication : Game
     ///
     /// Anything that survives this call and transitively reaches a user type (a live instance, a
     /// <see cref="Type"/> handle, a delegate bound to user code, a <see cref="FieldInfo"/>) pins
-    /// the old context and forces a full editor restart instead of a hot-reload.
+    /// the old context and delays applying new scripts until those references are released.
     /// </summary>
     public void ReleaseScriptReferences()
     {
@@ -2481,9 +2483,10 @@ public partial class EditorApplication : Game
         ReleaseLibraryReflectionCaches();
 
         CaptureSelectionForReload();
+        ReleasePaperRetainedCallbacks();
 
         // 1. Live object graph: the scene's GameObjects hold user MonoBehaviour instances.
-        //    The scene was already serialized to disk by SaveSceneForRestart().
+        //    The scene was already serialized to disk by SaveSceneForReload().
         Selection.Clear();
         Undo.Clear();
         Runtime.Resources.Scene.Unload();
@@ -2495,9 +2498,8 @@ public partial class EditorApplication : Game
                 if (panel is IScriptReloadCleanup cleanup)
                     try { cleanup.OnScriptReloadCleanup(); } catch { }
 
-        // Release Paper callbacks as they might otherwise pin ALC types across a reload.
-        ReleasePaperRetainedCallbacks();
-
+        // Closed windows may also have returned script captures to the shared pools.
+        Paper.ClearHandlerPoolsForReload();
 
         // 2. Play-mode leftovers (normally empty outside play mode; cleared defensively).
         _savedEditorScene = null;
@@ -2513,32 +2515,25 @@ public partial class EditorApplication : Game
 
         // Debug.ClearLogSubscribers() clears Debug.OnLog on unload to drop script subscribers.
         // Re-attach EditorLog immediately (a non-collectible static editor handler cannot pin
-        // the script ALC) so UnloadScriptAssemblies diagnostics, TryHotReload exceptions, and
-        // fallback RestartEditor logs still reach Logs/Editor.log if [OnAssemblyLoad] never runs.
+        // the script ALC) so reload diagnostics reach Logs/Editor.log even before [OnAssemblyLoad].
         Core.EditorLog.EnsureSubscribed();
     }
 
     private void ReleasePaperRetainedCallbacks()
     {
         _shellPaint.Dispose();
-        try
+        // Cancel bindings while their original scene and undo targets are still alive.
+        if (_mainSurfaceHost != null)
+            Release(PaperInstance);
+        for (int i = 0; i < _workspace.Hosts.Count; i++)
+            if (_workspace.Hosts[i].Paper is { } paper)
+                Release(paper);
+
+        static void Release(Paper paper)
         {
-            var paper = PaperInstance;
-            if (paper == null) return;
-
-            Type t = paper.GetType();
-            const BindingFlags BF = BindingFlags.NonPublic | BindingFlags.Instance;
-
-            if (t.GetField("_elements", BF)?.GetValue(paper) is not Array elements) return;
-
-            int count = t.GetField("_elementCount", BF)?.GetValue(paper) is int c ? c : 0;
-            count = Math.Clamp(count, 0, elements.Length);
-            if (count < elements.Length)
-                Array.Clear(elements, count, elements.Length - count);
-        }
-        catch (Exception ex)
-        {
-            Runtime.Debug.LogWarning($"[EditorApplication] Could not reset PaperUI retained callbacks: {ex.Message}");
+            try { paper.CancelDragEdit(); }
+            catch (Exception ex) { Debug.LogWarning($"[EditorApplication] Cancelling drag during reload failed: {ex.Message}"); }
+            paper.DiscardFrameForReload();
         }
     }
 
@@ -2564,8 +2559,7 @@ public partial class EditorApplication : Game
     /// <c>ConditionalWeakTable</c> keyed by the options instance - which is itself static, so the
     /// weak key never dies.</item>
     /// </list>
-    /// Both are cleared reflectively; a missing member only logs, the reload then falls back to the
-    /// restart path exactly as before.
+    /// Both are cleared reflectively. A missing member only logs a warning.
     /// </summary>
     private static void ReleaseLibraryReflectionCaches()
     {
@@ -2734,7 +2728,7 @@ public partial class EditorApplication : Game
             return false;
         try
         {
-            // SaveSceneForRestart owns exactly this pair. Explicit --restore-scene inputs
+            // SaveSceneForReload owns exactly this pair. Explicit --restore-scene inputs
             // can live anywhere, including the project's Temp and Library directories.
             StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             if (!Path.GetFullPath(path).Equals(project.AutoSaveScenePath, cmp)
@@ -2764,7 +2758,7 @@ public partial class EditorApplication : Game
     {
         try
         {
-            // Check for multi-scene restart sidecar first (written by SaveSceneForRestart when >1 scene slots are open).
+            // Check for the multi-scene sidecar first when more than one scene slot was open.
             string multiScenePath = path + ".multiscene";
             if (Project.Current != null
                 && TryReadRestartSceneIdentity(path, Project.Current, out _, out _)
@@ -3270,7 +3264,7 @@ public partial class EditorApplication : Game
 
         // Unity's isCompiling behavior: entering play during a script compile would snapshot and
         // serialize a scene that is about to be torn down by the reload — defer with a toast.
-        if (Projects.Scripting.ScriptAssemblyManager.IsCompiling)
+        if (!ScriptAssemblyManager.CanEnterPlayMode())
         {
             Toasts.Show(Loc.Get("progress.compile.playblocked"), Loc.Get("progress.compile.playblocked_msg"), ToastType.Info, 4f);
             return;

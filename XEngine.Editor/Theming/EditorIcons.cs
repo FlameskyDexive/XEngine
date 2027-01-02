@@ -51,9 +51,8 @@ public class EditorIcons
     // Original faceted XEngine geometric X emblem (viewBox 0 0 100 100, even-odd).
     private const string LogoPathData = "M10 10 L31 10 L50 37 L69 10 L90 10 L61 50 L90 90 L69 90 L50 63 L31 90 L10 90 L39 50 Z M23 18 L45 50 L23 82 L28 82 L49 52 L28 18 Z M77 18 L72 18 L51 48 L72 82 L77 82 L55 50 Z";
 
-    // XEngine geometric X mark (viewBox 0 0 100 100, even-odd). Rendered through Quill's SVG parser
-    // via EditorSvgIcon and tintable like any other icon.
-    public static readonly IOrigamiIcon XEngineLogo = new EditorSvgIcon(LogoPathData, 100f, 100f);
+    public static readonly IOrigamiIcon XEngineLogo =
+        (IOrigamiIcon?)EditorRasterIcon.TryLoad("Types.XEngineLogo") ?? new EditorSvgIcon(LogoPathData, 100f, 100f);
 
     public const int IconMin = 0xe005;
     public const int IconMax16 = 0xf8ff;

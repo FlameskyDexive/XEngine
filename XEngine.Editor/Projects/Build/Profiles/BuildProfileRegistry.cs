@@ -188,8 +188,11 @@ public static class BuildProfileRegistry
     public static PlatformBuildProfile? CreatePlatformSettings(string pipelineId)
     {
         Type? pipelineType = ResolvePipelineType(pipelineId);
-        if (pipelineType == null) return null;
+        return pipelineType == null ? null : CreatePlatformSettings(pipelineType);
+    }
 
+    internal static PlatformBuildProfile? CreatePlatformSettings(Type pipelineType)
+    {
         foreach (var type in ScriptAssemblyManager.GetAllTypes())
         {
             if (!type.IsSubclassOf(typeof(PlatformBuildProfile)) || type.IsAbstract) continue;
