@@ -2020,49 +2020,71 @@ public partial class EditorApplication : Game
 
         var systemFonts = PaperInstance.EnumerateSystemFonts(
             EditorTheme.DefaultFont?.SizeMode ?? Scribe.FontSizeMode.Em).ToArray();
+        var preferredStyle = EditorTheme.DefaultFont?.Style ?? Scribe.FontStyle.Regular;
         int loaded = 0;
+        bool hasCjkCoverage = false;
 
         foreach (var family in fallbackFamilies)
         {
-            // Style is a preference, not a requirement — collection first faces and localized
-            // style naming vary per installer, and a Bold-only face still renders Chinese.
-            var font = systemFonts.FirstOrDefault(f =>
-                f.FamilyName.Equals(family, StringComparison.OrdinalIgnoreCase));
+            // Style is a preference, not a requirement — collection faces and localized style
+            // naming vary per installer, and a Bold-only face still renders Chinese.
+            Scribe.FontFile? font = null;
+            Scribe.FontFile? styleFallback = null;
+            for (int i = 0; i < systemFonts.Length; i++)
+            {
+                var candidate = systemFonts[i];
+                if (!candidate.FamilyName.Equals(family, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                styleFallback ??= candidate;
+                if (candidate.Style == preferredStyle)
+                {
+                    font = candidate;
+                    break;
+                }
+            }
+            font ??= styleFallback;
 
             if (font != null)
             {
                 AddFallbackFont(font);
                 loaded++;
+                if (CoversSimplifiedChinese(font))
+                    hasCjkCoverage = true;
             }
         }
 
-        // Coverage-probe fallback: on stock zh-CN Windows the named candidates above live in
-        // collections whose family name may not round-trip exactly, and a bare system may only
-        // carry SimSun/SimHei. Accept ANY installed face that actually draws simplified Chinese
-        // rather than shipping tofu.
-        if (loaded == 0)
+        // Coverage-probe fallback: named candidates may be absent, live in collections whose
+        // family name does not round-trip, or resolve to a non-CJK face (e.g. "Noto Sans").
+        // Only a face that actually draws simplified Chinese counts as CJK coverage — never let
+        // an unrelated fallback suppress the probe and leave the editor rendering tofu.
+        if (!hasCjkCoverage)
         {
             foreach (var font in systemFonts)
             {
-                if (font.FindGlyphIndex(ProbeCodepointZh) != 0 && font.FindGlyphIndex(ProbeCodepointZh2) != 0)
-                {
-                    Runtime.Debug.Log($"CJK fallback via coverage probe: {font.FamilyName}.");
-                    AddFallbackFont(font);
-                    loaded++;
-                    break;
-                }
+                if (!CoversSimplifiedChinese(font))
+                    continue;
+
+                Runtime.Debug.Log($"CJK fallback via coverage probe: {font.FamilyName}.");
+                AddFallbackFont(font);
+                loaded++;
+                hasCjkCoverage = true;
+                break;
             }
         }
 
         if (loaded > 0)
             Runtime.Debug.Log($"Loaded {loaded} system fallback font(s) for international text.");
-        else
+        if (!hasCjkCoverage)
             Runtime.Debug.Log("No CJK-capable system fallback font found; non-Latin text may render as boxes.");
     }
 
     /// <summary>Probe glyphs: 中 (U+4E2D) and 国 (U+56FD) — simplified-Chinese coverage canary.</summary>
     private const int ProbeCodepointZh = 0x4E2D;
     private const int ProbeCodepointZh2 = 0x56FD;
+
+    private static bool CoversSimplifiedChinese(Scribe.FontFile font)
+        => font.FindGlyphIndex(ProbeCodepointZh) != 0
+           && font.FindGlyphIndex(ProbeCodepointZh2) != 0;
 
     /// <summary>
     /// Register a fallback face on the main Paper instance and remember it in
