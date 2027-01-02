@@ -116,9 +116,13 @@ public class EditorCamera : IDisposable
     }
 
     private int _poseVersion;
+    private int _renderTargetVersion;
 
     /// <summary>Bumps whenever the editor camera moves, so a Scene view that caches its RT knows to redraw.</summary>
     public int PoseVersion => _poseVersion;
+
+    /// <summary>Bumps whenever the Scene view render target is allocated or replaced.</summary>
+    internal int RenderTargetVersion => _renderTargetVersion;
     public bool ShowGizmos { get; set; } = true;
     /// <summary>Keeps the active Edit Collider wireframe visible when scene gizmos are toggled off.</summary>
     public bool ForceActiveColliderGizmo { get; set; }
@@ -232,14 +236,15 @@ public class EditorCamera : IDisposable
     {
         if (width == 0 || height == 0) return;
 
-        if (_renderTarget != null && _renderTarget.Width == width && _renderTarget.Height == height)
+        if (_renderTarget != null && !_renderTarget.IsDisposed
+            && _renderTarget.Width == width && _renderTarget.Height == height)
         {
             _pendingTargetWidth = 0;
             _pendingTargetHeight = 0;
             return;
         }
 
-        if (_renderTarget != null)
+        if (_renderTarget != null && !_renderTarget.IsDisposed)
         {
             if (_pendingTargetWidth != width || _pendingTargetHeight != height)
             {
@@ -259,10 +264,26 @@ public class EditorCamera : IDisposable
             (int)width, (int)height, true,
             new[] { TextureImageFormat.Color4b });
         _renderTarget.SetDebugName("Scene view");
+        // A newly allocated target must never expose undefined GPU contents (e.g. uninitialized
+        // VRAM / CCS metadata on Intel Gen12 Vulkan) if rendering is skipped, deferred, or enters
+        // via LoadOp.Load.
+        ClearRenderTarget(_renderTarget, _camera.ClearColor);
 
         _pendingTargetWidth = 0;
         _pendingTargetHeight = 0;
+        _renderTargetVersion++;
         _camera.Target = _renderTarget;
+    }
+
+    private static void ClearRenderTarget(RenderTexture target, Color clearColor)
+    {
+        using var commands = Graphics.GetCommandBuffer("SceneView.Clear");
+        commands.SetRenderTarget(target.frameBuffer);
+        commands.SetViewport(0, 0, (uint)target.Width, (uint)target.Height);
+        commands.DisableScissor();
+        commands.ClearRenderTarget(ClearFlags.Color | ClearFlags.Depth, clearColor);
+        Graphics.Submit(commands);
+        target.MainTexture.Srgb = target.MainTexture.ImageFormat == TextureImageFormat.Color4bSrgb;
     }
 
     /// <summary>

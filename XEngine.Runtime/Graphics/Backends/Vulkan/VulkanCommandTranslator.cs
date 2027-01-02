@@ -1796,29 +1796,30 @@ internal sealed unsafe class VulkanCommandTranslator
 
         int width = srcWidth - srcX;
         int height = srcHeight - srcY;
-        bool directCopy = false;
-        // Preserve the original blit path unless a Windows D24 image actually fell
-        // back to D32. D32S8 can support transfers without supporting BLIT_DST.
-        if (OperatingSystem.IsWindows() &&
-            (sourceImage.Format != VulkanFormats.ToVkFormat(sourceImage.EngineFormat) ||
-             destinationImage.Format != VulkanFormats.ToVkFormat(destinationImage.EngineFormat)))
+        if (sourceImage.SampleCount != destinationImage.SampleCount)
+            throw new NotSupportedException("Vulkan depth copies require matching sample counts.");
+        // Prefer exact vkCmdCopyImage whenever the depth transfer is a matching-extent,
+        // non-flipped copy on matching formats/samples. Depth images are guaranteed to support
+        // TRANSFER_SRC/DST, whereas vkCmdBlitImage on depth-stencil formats (including Intel
+        // Gen12 native D24 and Windows D32S8 fallbacks) may lack BLIT_DST or suffer driver quirks.
+        bool directCopy = ShouldUseDirectDepthCopy(
+            srcX, srcY, srcWidth, srcHeight,
+            dstX, dstY, dstWidth, dstHeight,
+            sourceImage.SampleCount, destinationImage.SampleCount);
+        if (!directCopy)
         {
-            if (sourceImage.SampleCount != destinationImage.SampleCount)
-                throw new NotSupportedException("Vulkan depth copies require matching sample counts.");
-            directCopy = width == dstWidth - dstX && height == dstHeight - dstY;
-            if (!directCopy)
-            {
-                const FormatFeatureFlags blit = FormatFeatureFlags.BlitSrcBit | FormatFeatureFlags.BlitDstBit;
-                _device.Vk.GetPhysicalDeviceFormatProperties(_device.PhysicalDevice, sourceImage.Format, out FormatProperties properties);
-                if (sourceImage.IsMultisampled || (properties.OptimalTilingFeatures & blit) != blit)
-                    throw new NotSupportedException($"Vulkan cannot scale or flip depth images with format {sourceImage.Format} and {sourceImage.SampleCount} samples.");
-            }
+            const FormatFeatureFlags blit = FormatFeatureFlags.BlitSrcBit | FormatFeatureFlags.BlitDstBit;
+            _device.Vk.GetPhysicalDeviceFormatProperties(_device.PhysicalDevice, sourceImage.Format, out FormatProperties properties);
+            if (sourceImage.IsMultisampled || (properties.OptimalTilingFeatures & blit) != blit)
+                throw new NotSupportedException($"Vulkan cannot scale or flip depth images with format {sourceImage.Format} and {sourceImage.SampleCount} samples.");
         }
 
         ImageLayout sourceLayout = sourceImage.Layout;
         ImageLayout destinationLayout = destinationImage.Layout;
-        GetDepthLayoutSynchronization(sourceLayout, out AccessFlags sourceAccess, out PipelineStageFlags sourceStage);
-        GetDepthLayoutSynchronization(destinationLayout, out AccessFlags destinationAccess, out PipelineStageFlags destinationStage);
+        GetDepthTransferSourceSync(sourceLayout, out AccessFlags sourcePreAccess, out PipelineStageFlags sourcePreStage);
+        GetDepthTransferSourceSync(destinationLayout, out AccessFlags destinationPreAccess, out PipelineStageFlags destinationPreStage);
+        GetDepthTransferDestinationSync(sourceLayout, out AccessFlags sourcePostAccess, out PipelineStageFlags sourcePostStage);
+        GetDepthTransferDestinationSync(destinationLayout, out AccessFlags destinationPostAccess, out PipelineStageFlags destinationPostStage);
 
         ImageAspectFlags sourceBarrierAspect = VulkanFormats.AspectFor(sourceImage.EngineFormat);
         ImageAspectFlags destinationBarrierAspect = VulkanFormats.AspectFor(destinationImage.EngineFormat);
@@ -1829,7 +1830,7 @@ internal sealed unsafe class VulkanCommandTranslator
             0,
             sourceLayout,
             ImageLayout.TransferSrcOptimal,
-            sourceAccess,
+            sourcePreAccess,
             AccessFlags.TransferReadBit,
             sourceBarrierAspect);
         barriers[1] = CreateMipBarrier(
@@ -1838,12 +1839,12 @@ internal sealed unsafe class VulkanCommandTranslator
             0,
             destinationLayout,
             ImageLayout.TransferDstOptimal,
-            destinationAccess,
+            destinationPreAccess,
             AccessFlags.TransferWriteBit,
             destinationBarrierAspect);
         _device.Vk.CmdPipelineBarrier(
             vkCmd,
-            sourceStage | destinationStage,
+            sourcePreStage | destinationPreStage,
             PipelineStageFlags.TransferBit,
             0,
             0,
@@ -1885,7 +1886,7 @@ internal sealed unsafe class VulkanCommandTranslator
             ImageLayout.TransferSrcOptimal,
             sourceLayout,
             AccessFlags.TransferReadBit,
-            sourceAccess,
+            sourcePostAccess,
             sourceBarrierAspect);
         barriers[1] = CreateMipBarrier(
             destinationImage.Image,
@@ -1894,12 +1895,12 @@ internal sealed unsafe class VulkanCommandTranslator
             ImageLayout.TransferDstOptimal,
             destinationLayout,
             AccessFlags.TransferWriteBit,
-            destinationAccess,
+            destinationPostAccess,
             destinationBarrierAspect);
         _device.Vk.CmdPipelineBarrier(
             vkCmd,
             PipelineStageFlags.TransferBit,
-            sourceStage | destinationStage,
+            sourcePostStage | destinationPostStage,
             0,
             0,
             null,
@@ -1909,7 +1910,56 @@ internal sealed unsafe class VulkanCommandTranslator
             barriers);
     }
 
-    private static void GetDepthLayoutSynchronization(
+    internal static bool ShouldUseDirectDepthCopy(
+        int srcX,
+        int srcY,
+        int srcWidth,
+        int srcHeight,
+        int dstX,
+        int dstY,
+        int dstWidth,
+        int dstHeight,
+        uint sourceSampleCount,
+        uint destinationSampleCount)
+    {
+        if (sourceSampleCount != destinationSampleCount)
+            return false;
+        int srcDeltaX = srcWidth - srcX;
+        int srcDeltaY = srcHeight - srcY;
+        int dstDeltaX = dstWidth - dstX;
+        int dstDeltaY = dstHeight - dstY;
+        return srcDeltaX != 0 && srcDeltaY != 0
+            && srcDeltaX == dstDeltaX
+            && srcDeltaY == dstDeltaY;
+    }
+
+    internal static void GetDepthTransferSourceSync(
+        ImageLayout layout,
+        out AccessFlags access,
+        out PipelineStageFlags stage)
+    {
+        switch (layout)
+        {
+            case ImageLayout.DepthStencilAttachmentOptimal:
+                access = AccessFlags.DepthStencilAttachmentReadBit | AccessFlags.DepthStencilAttachmentWriteBit;
+                stage = PipelineStageFlags.EarlyFragmentTestsBit | PipelineStageFlags.LateFragmentTestsBit;
+                return;
+            case ImageLayout.ShaderReadOnlyOptimal:
+                // Custom render passes leave depth attachments in ShaderReadOnlyOptimal via FinalLayout
+                // without synchronizing against TransferBit. Include prior depth-attachment writes so
+                // transfer reads/writes wait for and flush the preceding depth pass (mirrors DoBlit).
+                access = AccessFlags.ShaderReadBit | AccessFlags.DepthStencilAttachmentWriteBit;
+                stage = PipelineStageFlags.VertexShaderBit
+                    | PipelineStageFlags.FragmentShaderBit
+                    | PipelineStageFlags.EarlyFragmentTestsBit
+                    | PipelineStageFlags.LateFragmentTestsBit;
+                return;
+            default:
+                throw new InvalidOperationException($"Vulkan depth framebuffer blit does not support {layout} attachments.");
+        }
+    }
+
+    internal static void GetDepthTransferDestinationSync(
         ImageLayout layout,
         out AccessFlags access,
         out PipelineStageFlags stage)
