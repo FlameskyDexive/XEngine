@@ -775,7 +775,7 @@ public class EditorCamera : IDisposable
                 // Scroll adjusts fly speed while RMB is held.
                 if (scroll != 0f)
                 {
-                    _moveSpeed *= 1f + scroll * 0.15f;
+                    _moveSpeed *= MathF.Pow(1.15f, scroll);
                     _moveSpeed = MathF.Max(0.5f, MathF.Min(100f, _moveSpeed));
                     _speedChangedTime = Runtime.Time.UnscaledTotalTime;
                 }
@@ -946,9 +946,13 @@ public class EditorCamera : IDisposable
     internal void ApplyDollyZoom(float zoomDelta)
     {
         if (zoomDelta == 0f || !float.IsFinite(zoomDelta)) return;
-        float nextDist = Math.Clamp(_orbitDistance - zoomDelta, MinOrbitDistance, MaxOrbitDistance);
-        float actualDolly = _orbitDistance - nextDist;
-        if (actualDolly == 0f) return;
+        SetOrbitDistance(_orbitDistance - zoomDelta);
+    }
+
+    private void SetOrbitDistance(float distance)
+    {
+        float nextDist = Math.Clamp(distance, MinOrbitDistance, MaxOrbitDistance);
+        if (_orbitDistance == nextDist) return;
         _orbitDistance = nextDist;
         _position = _orbitPivot - GetForwardFromAngles() * _orbitDistance;
         SyncClipPlanes();
@@ -982,10 +986,12 @@ public class EditorCamera : IDisposable
     {
         if (scroll == 0f || !float.IsFinite(scroll)) return;
 
+        // A burst delivered in one frame must zoom as far as the same motion
+        // spread over several frames. Opposite wheel deltas undo one another.
+        float factor = MathF.Pow(0.9f, scroll);
         if (IsOrthographic)
         {
             float oldSize = _camera.OrthographicSize;
-            float factor = MathF.Max(0.05f, 1f - scroll * 0.1f);
             float newSize = Math.Clamp(oldSize * factor, MinOrbitDistance, MaxOrbitDistance);
             float actualRatio = oldSize > 1e-6f ? newSize / oldSize : factor;
             _orbitDistance = Math.Clamp(_orbitDistance * actualRatio, MinOrbitDistance, MaxOrbitDistance);
@@ -1008,7 +1014,7 @@ public class EditorCamera : IDisposable
             return;
         }
 
-        ApplyDollyZoom(scroll * _orbitDistance * 0.1f);
+        SetOrbitDistance(_orbitDistance * factor);
     }
 
     public void FocusSelection()

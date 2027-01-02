@@ -133,6 +133,8 @@ public class GameViewInputHandler : IInputHandler
         }
     }
     public float MouseWheelDelta => ShouldFilter ? 0f : _real.MouseWheelDelta;
+    /// <inheritdoc/>
+    public bool IsMouseWheelPrecise => !ShouldFilter && _real.IsMouseWheelPrecise;
     public bool GetMouseButton(int button) => ShouldFilter ? false : _real.GetMouseButton(button);
     public bool GetMouseButtonDown(int button) => ShouldFilter ? false : _real.GetMouseButtonDown(button);
     public bool GetMouseButtonUp(int button) => ShouldFilter ? false : _real.GetMouseButtonUp(button);

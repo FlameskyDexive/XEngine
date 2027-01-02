@@ -128,6 +128,8 @@ namespace XEngine.PaperUI
         // Mouse wheel
         /// <summary> Cumulative mouse wheel scroll value since the last reset. Positive values indicate forward/up scrolling, negative indicates backward/down. </summary>
         public float PointerWheel { get; private set; } = 0;
+        /// <summary>True for continuous wheel input that already includes native motion and momentum.</summary>
+        public bool IsPointerWheelPrecise { get; private set; }
 
         // Derived properties
         /// <summary>
@@ -436,6 +438,7 @@ namespace XEngine.PaperUI
 
             // Reset transient values
             PointerWheel = 0;
+            IsPointerWheelPrecise = false;
             PreviousPointerPos = PointerPos;
             _pointerWrap = Float2.Zero;
             InputString.Clear();
@@ -481,6 +484,7 @@ namespace XEngine.PaperUI
             PreviousPointerPos = _pointerPos;
             _pointerPos = Float2.Zero;
             PointerWheel = 0;
+            IsPointerWheelPrecise = false;
         }
 
         #endregion
@@ -548,9 +552,13 @@ namespace XEngine.PaperUI
         }
 
         /// <summary> Sets the mouse wheel scroll delta for the current frame. </summary>
-        public void SetPointerWheel(float wheel)
+        public void SetPointerWheel(float wheel) => SetPointerWheel(wheel, false);
+
+        /// <summary>Sets the wheel delta and indicates whether the device supplies continuous motion.</summary>
+        public void SetPointerWheel(float wheel, bool precise)
         {
             PointerWheel = wheel;
+            IsPointerWheelPrecise = precise;
         }
 
         /// <summary> Adds one character to the input queue, converting carriage returns to newlines. </summary>

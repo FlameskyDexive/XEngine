@@ -15,6 +15,8 @@ public interface IInputHandler
     Float2 MouseDelta { get; }
     Int2 MousePosition { get; set; }
     float MouseWheelDelta { get; }
+    /// <summary>True when this frame includes continuous scrolling with native motion or momentum.</summary>
+    bool IsMouseWheelPrecise => false;
     Int2 PrevMousePosition { get; }
 
     event Action<KeyCode, bool> OnKeyEvent;

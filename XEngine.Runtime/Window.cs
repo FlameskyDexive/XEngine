@@ -546,6 +546,8 @@ public static class Window
                 PumpIdleWait(33);
                 continue;
             }
+            // Freeze the wheel sample through both gameplay Update and Scene View rendering.
+            WindowInputHandler?.BeginScrollFrame();
             Update?.Invoke(delta);
             if (Graphics.DeviceLossReported) continue;
             WindowInputHandler?.LateUpdate();

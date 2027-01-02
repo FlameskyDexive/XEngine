@@ -36,7 +36,7 @@ public sealed class PointerEventData
     /// </summary>
     public Float2 DesignPosition;
 
-    /// <summary>Scroll wheel delta (Y) for this frame.</summary>
+    /// <summary>Vertical scroll this frame, positive towards the top. May be fractional.</summary>
     public float ScrollDelta;
 
     /// <summary>The GameObject currently under the pointer (topmost UI hit). Null if none.</summary>

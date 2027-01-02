@@ -125,12 +125,15 @@ public class UIScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDr
         if (_content == null) return;
 
         Float2 pos = _content.AnchoredPosition;
-        // Wheel scrolls the vertical axis when it exists, otherwise the horizontal one.
-        if (_vertical) pos.Y += e.ScrollDelta * _scrollSensitivity;      // +Y up: wheel-up moves content up, revealing lower content
+        // Canvas +Y is up. Wheel-up reveals the top by moving the content down.
+        if (_vertical) pos.Y -= e.ScrollDelta * _scrollSensitivity;
         else if (_horizontal) pos.X += e.ScrollDelta * _scrollSensitivity;
 
+        Float2 target = ClampContent(pos);
+        if (target == _content.AnchoredPosition) return; // Let a parent scroll at the edge.
+
         _velocity = Float2.Zero;
-        SetContentPosition(ClampContent(pos));
+        SetContentPosition(target);
         e.Use();
     }
 
