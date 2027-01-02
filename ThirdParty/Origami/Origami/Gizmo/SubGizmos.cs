@@ -23,6 +23,7 @@ public class RotationSubGizmo : ISubGizmo
 
     private readonly RotationParams _params;
     private RotationState _state;
+    private Quaternion _rotationAtPick;
     private readonly TransformGizmo _gizmo;
     internal bool focused;
 
@@ -46,10 +47,10 @@ public class RotationSubGizmo : ISubGizmo
         var radius = ArcRadius();
         var origin = _gizmo.Translation;
         var normal = GizmoUtils.GizmoNormal(_gizmo, _params.Direction);
-        var tangent = Tangent();
-
         var (planeT, distFromGizmoOrigin) = GizmoUtils.RayToPlaneOrigin(normal, origin, ray.Origin, ray.Direction);
         var distFromGizmoEdge = MathF.Abs(distFromGizmoOrigin - radius);
+        t = planeT;
+        if (!(distFromGizmoEdge <= _gizmo.FocusDistance)) return false;
 
         var hitPos = ray.Origin + ray.Direction * planeT;
         var dirToOrigin = Float3.Normalize(origin - hitPos);
@@ -57,11 +58,14 @@ public class RotationSubGizmo : ISubGizmo
 
         var offset = Float3.Normalize(nearestCirclePos - origin);
 
+        var halfArc = ArcAngle();
         float angle;
-        if (_params.Direction == GizmoDirection.View)
+        if (halfArc == MathF.PI || _params.Direction == GizmoDirection.View)
         {
+            // A full ring has no hidden seam. Use the same fixed tangent as the drawn
+            // sector, since a head-on camera has no direction in the ring plane.
+            var tangent = Tangent();
             angle = Atan2(Float3.Dot(Cross(tangent, normal), offset), Float3.Dot(tangent, offset));
-            //Console.WriteLine($"radius: {radius}");
         }
         else
         {
@@ -70,13 +74,13 @@ public class RotationSubGizmo : ISubGizmo
         }
 
         var rotationAngle = RotationAngle(screenPos) ?? 0.0f;
+        _rotationAtPick = _gizmo.Rotation;
         _state.StartAxisAngle = angle;
         _state.StartRotationAngle = rotationAngle;
         _state.LastRotationAngle = rotationAngle;
         _state.CurrentDelta = 0;
 
-        t = planeT;
-        return distFromGizmoEdge <= _gizmo.FocusDistance && MathF.Abs(angle) < ArcAngle();
+        return halfArc == MathF.PI || MathF.Abs(angle) < halfArc;
     }
 
     public GizmoResult? Update(Ray ray, Float2 screenPos)
@@ -114,7 +118,8 @@ public class RotationSubGizmo : ISubGizmo
 
     public void Draw(XEngine.Quill.Canvas canvas)
     {
-        var transform = RotationMatrix();
+        var halfArc = ArcAngle();
+        var transform = RotationMatrix(halfArc == MathF.PI);
 
         using (_gizmo.Draw3D.Matrix(_gizmo.ViewProjection * transform))
         {
@@ -125,8 +130,7 @@ public class RotationSubGizmo : ISubGizmo
 
             if (!focused)
             {
-                var angle = ArcAngle();
-                _gizmo.Draw3D.Arc(radius, (MathF.PI / 2 - angle) * GizmoUtils.Rad2Deg, (MathF.PI / 2 + angle) * GizmoUtils.Rad2Deg, stroke);
+                _gizmo.Draw3D.Arc(radius, (MathF.PI / 2 - halfArc) * GizmoUtils.Rad2Deg, (MathF.PI / 2 + halfArc) * GizmoUtils.Rad2Deg, stroke);
             }
             else
             {
@@ -231,7 +235,7 @@ public class RotationSubGizmo : ISubGizmo
         return Float4x4.FromAxisAngle(axis, angle);
     }
 
-    private Float4x4 RotationMatrix()
+    private Float4x4 RotationMatrix(bool fullCircle)
     {
         if (_params.Direction == GizmoDirection.View)
         {
@@ -251,9 +255,15 @@ public class RotationSubGizmo : ISubGizmo
 
         if (_gizmo.Orientation == GizmoOrientation.Local)
         {
-            //rotation = Float4.Transform(new Float4(rotation, 0), _gizmo.Rotation).Xyz;
-            rotation = Float4x4.CreateFromQuaternion(_gizmo.Rotation) * rotation;
+            // SetTransform feeds the rotated object back each frame. Keep the full
+            // ring's sector anchored at the picked tangent as CurrentDelta grows.
+            var basis = fullCircle && focused ? _rotationAtPick : _gizmo.Rotation;
+            rotation = Float4x4.CreateFromQuaternion(basis) * rotation;
         }
+
+        // Only a partial arc needs its center aligned to the visible side.
+        if (fullCircle)
+            return Float4x4.CreateTranslation(_gizmo.Translation) * rotation;
 
         var tangent = Tangent();
         var normal = GizmoUtils.GizmoNormal(_gizmo, _params.Direction);
