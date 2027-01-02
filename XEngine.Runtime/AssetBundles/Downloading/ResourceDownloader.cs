@@ -62,7 +62,7 @@ internal readonly struct DownloadResult
 }
 
 /// <summary>
-/// A bounded-concurrency bundle downloader. Add items via the constructor, StartDownload to enqueue,
+/// A bounded-concurrency bundle downloader. Add items via the constructor, use AsyncOperationSystem.StartOperation,
 /// then pump AsyncOperationSystem (XAssets.Tick) to advance. Emits progress/start/error/completed
 /// events. Pausing stops launching new downloads (in-flight ones finish); cancel aborts them.
 /// </summary>
@@ -190,38 +190,67 @@ public sealed class ResourceDownloader : AsyncOperationBase
         }
     }
 
+    // A private, unscheduled downloader can also run as one background operation. Awaiting
+    // Parallel.ForEachAsync joins all writers, including after a failed or canceled transfer.
+    internal Task DownloadPendingAsync(CancellationToken cancellation) =>
+        Parallel.ForEachAsync(_pending, new ParallelOptions
+        {
+            MaxDegreeOfParallelism = _maxConcurrency,
+            CancellationToken = cancellation,
+        }, TransferAsync);
+
     private async Task DownloadOneAsync(DownloadItem item)
     {
+        try
+        {
+            await TransferAsync(item, _cts!.Token).ConfigureAwait(false);
+            _results.Enqueue(new DownloadResult(item, succeeded: true, error: null));
+        }
+        catch (Exception ex)
+        {
+            // Timeouts and URL lookup failures must also retire their in-flight slot.
+            _results.Enqueue(new DownloadResult(item, succeeded: false, error: ex.Message));
+        }
+    }
+
+    private async ValueTask TransferAsync(DownloadItem item, CancellationToken cancellation)
+    {
         var urls = _remote.GetRemoteUrls(item.FileName);
+        // A failed transfer must not look like a cached *.bundle after a restart.
+        string temp = Path.Combine(_store.RootPath, item.Bundle.BundleGuid + ".download");
         Exception? lastError = null;
 
         foreach (var url in urls)
         {
             try
             {
+                cancellation.ThrowIfCancellationRequested();
                 DownloadFileStarted?.Invoke(this, new DownloadFileStartedEventArgs(item.FileName, item.Bundle.FileSize));
-                var finalPath = _store.GetCacheFilePath(item.Bundle.BundleGuid) ?? Path.Combine(_store.RootPath, item.FileName);
-                long reportedBefore = 0;
-                await _backend.DownloadAsync(url, finalPath, new Progress<DownloadProgress>(p =>
-                {
-                    long delta = p.BytesReceived - reportedBefore;
-                    reportedBefore = p.BytesReceived;
-                    if (delta > 0) System.Threading.Interlocked.Add(ref UnsafeDownloadedBytesAddend, delta);
-                }), _cts!.Token).ConfigureAwait(false);
+                var progress = _cts != null ? CreateProgressReporter() : null;
+                await _backend.DownloadAsync(url, temp, progress, cancellation).ConfigureAwait(false);
 
                 // Verify + promote into the store (CRC/hash check, temp->final). If verification fails
                 // the store throws and we treat it as a download error to retry from the next URL.
-                await _store.VerifyAndPromoteAsync(item.Bundle, finalPath, _cts.Token).ConfigureAwait(false);
-
-                _results.Enqueue(new DownloadResult(item, succeeded: true, error: null));
+                await _store.VerifyAndPromoteAsync(item.Bundle, temp, cancellation).ConfigureAwait(false);
                 return;
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
             catch (Exception ex) { lastError = ex; /* try next URL */ }
         }
 
-        // All URLs failed.
-        _results.Enqueue(new DownloadResult(item, succeeded: false, error: lastError?.Message ?? "unknown download error"));
+        throw lastError ?? new IOException($"No download URL for {item.FileName}.");
+    }
+
+    // Only the frame-driven downloader publishes progress. Background preparation just awaits completion.
+    private IProgress<DownloadProgress> CreateProgressReporter()
+    {
+        long reportedBefore = 0;
+        return new Progress<DownloadProgress>(p =>
+        {
+            long delta = p.BytesReceived - reportedBefore;
+            reportedBefore = p.BytesReceived;
+            if (delta > 0) Interlocked.Add(ref UnsafeDownloadedBytesAddend, delta);
+        });
     }
 
     // Backing field for the cross-thread bytes counter; DownloadedBytes reads it via Interlocked.

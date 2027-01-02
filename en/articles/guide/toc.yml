@@ -6,6 +6,8 @@
   href: assets-importing.md
 - name: AssetBundles & packing
   href: assetbundles.md
+- name: Addressable loading and content updates
+  href: addressable-loading.md
 - name: Standard Render Pipeline
   href: rendering-pipeline.md
 - name: Lighting & global illumination

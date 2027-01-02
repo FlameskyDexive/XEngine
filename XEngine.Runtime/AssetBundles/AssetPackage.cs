@@ -25,13 +25,14 @@ public sealed class AssetPackage
     private AssetManager? _manager;
     private PackageManifest? _manifest;
     private AssetPlayMode _playMode = AssetPlayMode.None;
-    private bool _initialized;
+    private volatile bool _initialized;
 
     public string Name => _name;
     public AssetPlayMode PlayMode => _playMode;
     public bool IsInitialized => _initialized;
     public PackageManifest? ActiveManifest => _manifest;
-    public string? PackageVersion { get; private set; }
+    /// <summary>The version actually activated. A pending or failed manifest load leaves it unchanged.</summary>
+    public string? PackageVersion => _manifest?.PackageVersion;
 
     internal AssetPackage(string name) { _name = name ?? throw new ArgumentNullException(nameof(name)); }
 
@@ -88,7 +89,6 @@ public sealed class AssetPackage
     public AsyncOperationBase<PackageManifest?> LoadPackageManifestAsync(string version, IManifestDecryptor? decryptor = null)
     {
         if (_storageHost == null) throw NotInitialized();
-        PackageVersion = version;
         var op = _storageHost.LoadPackageManifestAsync(version, decryptor);
         // Wire the manifest into SetActiveManifest on completion.
         op.Completed += _ =>
@@ -163,7 +163,7 @@ public sealed class AssetPackage
     // ----------------------------------------------------------------
 
     /// <summary>Build a downloader for every bundle the active manifest needs that no storage has yet.
-    /// Caller invokes StartDownload then pumps XAssets.Tick. Returns null if the package has no
+    /// Caller invokes AsyncOperationSystem.StartOperation then pumps XAssets.Tick. Returns null if the package has no
     /// sandbox storage configured (i.e. not in Host mode).</summary>
     public ResourceDownloader? CreateResourceDownloader(IDownloadBackend backend, IRemoteService remote, int maxConcurrency = 8)
     {
@@ -211,6 +211,8 @@ public sealed class AssetPackage
     public AssetBundleManifest? GetManifest()
         => _manifest != null ? new AssetBundleManifest(_manifest) : null;
 
+    internal void Retire(Action onRetired) => Manager().Retire(onRetired);
+
     /// <summary>Tear down the package: unload everything and clear the storages.</summary>
     public void Destroy()
     {
@@ -219,18 +221,15 @@ public sealed class AssetPackage
         _storageHost?.OnDestroy();
         _storageHost = null;
         _manifest = null;
-        _initialized = false;
         _playMode = AssetPlayMode.None;
+        _initialized = false;
     }
 
     internal System.Threading.Tasks.Task<Echo.EchoObject?> ReadSceneAsync(Guid guid) => Manager().ReadSceneAsync(guid);
 
-    private AssetManager Manager()
-    {
-        if (_manager == null) throw new InvalidOperationException(
+    private AssetManager Manager() =>
+        _manager ?? throw new InvalidOperationException(
             $"Package '{_name}' has no active manifest. Call LoadPackageManifestAsync (or SetActiveManifest) before loading assets.");
-        return _manager;
-    }
 
     private InvalidOperationException NotInitialized()
         => new($"Package '{_name}' is not initialized. Call Initialize(...) first.");

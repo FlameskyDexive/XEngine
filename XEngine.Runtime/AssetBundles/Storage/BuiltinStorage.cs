@@ -40,6 +40,7 @@ public sealed class BuiltinStorage : IAssetStorage
     }
 
     public bool CanAcceptBundle(BundleInfo bundle) => _store?.IsCached(bundle.BundleGuid) ?? false;
+    internal string? GetBundlePath(BundleInfo bundle) => _store?.GetCacheFilePath(bundle.BundleGuid);
     public bool IsDownloadRequired(BundleInfo bundle) => false; // builtin never downloads
 
     public async Task InitializeStores(AssetBundlePlatform platform)

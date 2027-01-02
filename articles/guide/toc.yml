@@ -6,6 +6,8 @@
   href: assets-importing.md
 - name: AssetBundle 与打包收集
   href: assetbundles.md
+- name: 地址化加载与内容更新
+  href: addressable-loading.md
 - name: Standard Render Pipeline
   href: rendering-pipeline.md
 - name: 光照与全局光照

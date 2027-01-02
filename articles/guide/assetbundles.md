@@ -26,8 +26,8 @@ XEngine 的运行时资产分发有四种打包模式（`AssetPackagingMode`）�
   - `AssetTypeFilter`——类型过滤（空 = 全收）；
   - `PackRule`——装箱粒度：整目录一个 bundle / 每个顶层资产一个 bundle / 每个子目录一个
     bundle / 全组合并；
-  - `AddressRule`——可寻址地址的来源：相对路径（无扩展名）/ 文件名 / GUID / 禁用
-    （仅按 GUID 加载）/ 工程相对路径；
+  - `AddressRule`——启用地址化时，可选收集根相对路径、文件名、GUID 或工程相对路径。
+    路径和文件名去掉扩展名，`NoAddress` 使用 GUID 字符串；
   - `FilterRule`——收主资产、主资产 + 子资产、还是仅子资产；
   - `Tags`——给收集到的资产打标签（可驱动下载分组）。
 
@@ -51,49 +51,47 @@ Echo 二进制 blob，与编辑器导入缓存字节完全一致——同一资�
 
 ## 运行时 API
 
-运行时入口是 `XAssets`（`XEngine.Runtime.AssetBundles` 命名空间）：创建命名包、逐帧驱动
-异步调度（`XAssets.Tick`）、按帧时间片限制（默认 2 ms）执行加载操作。
+以收集了 `live` 包的 AssetBundle 播放器为例。播放器在启动时注册包并设置清单，游戏循环每帧
+调用 `XAssets.Tick()`。在包就绪后按地址加载，复制出文本后由 `using` 释放句柄。
 
 ```csharp
+using System.IO;
 using XEngine.Async;
 using XEngine.Runtime.AssetBundles;
+using XEngine.Runtime.Resources;
 
-XAssets.Initialize();
-var package = XAssets.CreatePackage("default");
+static async XTask<string> ReadWelcomeAsync(AssetPackage package)
+{
+    const string key = "ui/welcome";
+    if (!package.IsLocationValid(key))
+        throw new InvalidDataException($"{package.Name} / {package.ActiveManifest?.PackageVersion} / {key}");
 
-// 1) 请求版本号，2) 加载清单，然后即可按地址/GUID 加载。
-//    异步操作实现了 GetAwaiter，可直接 await（也可 WaitForCompletion 同步等待）。
-string? version = await package.RequestPackageVersionAsync();
-PackageManifest? manifest = await package.LoadPackageManifestAsync(version);
-package.SetActiveManifest(manifest);
+    using var handle = package.LoadAssetAsync<TextAsset>(key);
+    while (!handle.IsDone) await XTask.NextFrame();
+    if (!handle.IsValid || handle.GetAssetObject<TextAsset>() is not { } asset)
+        throw new InvalidDataException(handle.Error ?? key);
+    return asset.Text;
+}
 
-var handle = package.LoadAssetAsync<PrefabAsset>("Assets/Prefabs/Enemy.prefab");
-while (!handle.IsDone)                          // 或轮询 IsDone/Progress，或 WaitForAsyncComplete()
-    await XTask.NextFrame();
-GameObject? go = handle.GetAssetObject<PrefabAsset>()?.Instantiate();
-scene.Add(go);
-
-handle.Release();                              // 用完释放引用
-package.UnloadUnusedAssets();                  // 引用计数归零的资产与 bundle 卸载
-XAssets.UnloadAllUnusedAssets();               // 全局兜底（如小程序内存告警）
+string welcome = await ReadWelcomeAsync(XAssets.GetPackage("live"));
 ```
 
-三种播放模式（`AssetPlayMode`）：
+`LoadAssetAsync<T>` 和 `LoadAssetSync<T>` 都接受地址或 `Guid`。纹理等对象仍在使用时要保留
+句柄，所有使用者释放后再调用 `package.UnloadUnusedAssets()`。
 
-- **EditorSimulate**——编辑器模拟：不建包、不读包，存储层直连工程资产库；Play 即可用
-  收集规则验证地址与依赖，且强制走真实收集结果（不回退未收集资产）；
-- **Offline**——全部 bundle 随包体分发（内置存储），无下载；
-- **Host**——内置 bundle 作基线 + 沙箱目录放下发更新；清单来自远端版本端点，缺失的 bundle
-  由 `CreateResourceDownloader` 下载（并发数可调，HTTP 后端可替换）。
+- **EditorSimulate** 用实际构建或复用的包进入 Play，验证收集范围与依赖。
+- **Offline** 只使用随播放器分发的内容。
+- **Host** 可组合内置包和可写沙箱。当前 `SandboxStorage` 从本地读取版本和清单，
+  使用 `AddressablePackage` 可以拉取远端清单、准备差异并在指定时机提交更新。
 
-加载面：`LoadAssetAsync<T>(location | guid)` / `LoadAssetSync<T>`，返回引用计数的
-`AssetHandle`；地址由收集器的 AddressRule 决定，未地址化的资产按 GUID 加载。
+[地址化加载与内容更新](addressable-loading.md) 介绍如何配置 `ui/welcome`、初始化独立包、
+发布清单，以及在更新失败时保留旧版本。
 
 ## 存储与流式
 
-存储层由可插拔的 `IAssetStreamProvider` 组成：本地目录、只读目录、Zip 包、HTTP 远端、以及
-**资产虚拟文件系统**（把多个提供者挂载到 `Assets/Bundles/...` 这样的统一路径下）。下载落盘
-走内容寻址缓存：按期望的 SHA-256 命名、校验后原子落位，重复下载自动复用。
+播放器可以用 `IAssetStreamProvider` 从目录、Zip、HTTP 或虚拟文件系统读取资产。
+`ContentAddressedAssetCache` 提供 SHA-256 缓存。Host 的 `ResourceDownloader` 另走
+`SandboxBundleStore`，默认校验整文件 CRC32 和 `BundleHash`，按 `BundleGuid` 存储。
 
 ## 编辑器工具
 
