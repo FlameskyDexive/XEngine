@@ -1699,7 +1699,7 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
     /// Arrow keys move the active selection through the visible entries: ±1 horizontally,
     /// ±columns vertically in grid mode (±1 in list mode). Shift extends the range.
     /// </summary>
-    private void HandleArrowNavigation(Paper paper, List<ContentItem> entries, float width, bool isList)
+    internal void HandleArrowNavigation(Paper paper, List<ContentItem> entries, float width, bool isList)
     {
         if (entries.Count == 0) return;
         int dx = 0, dy = 0;
@@ -1708,6 +1708,7 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
         else if (paper.IsKeyPressedOrRepeating(PaperKey.Up)) dy = -1;
         else if (paper.IsKeyPressedOrRepeating(PaperKey.Down)) dy = 1;
         if (dx == 0 && dy == 0) return;
+        if (!ShortcutManager.CanHandleArrowKeys(paper, this)) return;
 
         // Column count mirrors the flex-wrap math of DrawGridView: cellSize-wide cards with a
         // 6px gap inside a 9px-margined container.

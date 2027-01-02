@@ -6,6 +6,8 @@ using System.Linq;
 using System.Text;
 
 using XEngine.Editor.Theming;
+using XEngine.OrigamiUI;
+using XEngine.PaperUI;
 using XEngine.Runtime;
 
 namespace XEngine.Editor.Core;
@@ -108,6 +110,13 @@ public static class ShortcutManager
     // ================================================================
     //  Querying
     // ================================================================
+
+    // Panels poll the same keyboard state. Only the focused panel on the active surface
+    // may navigate, even when the pointer is over another panel.
+    internal static bool CanHandleArrowKeys(Paper paper, DockPanel panel)
+        => ReferenceEquals(DockSpace.FocusedPanel, panel)
+            && !IsRebinding && !paper.WantsCaptureKeyboard && !ContextMenu.IsOpen && !Modal.IsOpen
+            && EditorPopupMapping.IsSurfaceFocused(paper);
 
     /// <summary>
     /// Returns true if the shortcut was triggered this frame.

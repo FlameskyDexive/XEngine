@@ -546,7 +546,7 @@ public class EditorCamera : IDisposable
         bool handToolActive = false, bool allowFocusShortcut = true)
     {
         if (_is2DMode)
-            return Process2DInput(dt, isHovered, mousePos, panelOrigin, panelSize, handToolActive, allowFocusShortcut);
+            return Process2DInput(isHovered, mousePos, panelOrigin, panelSize, handToolActive, allowFocusShortcut);
 
         float navDt = MathF.Min(MathF.Max(dt, 0f), MaxNavigationDeltaSeconds);
         bool windowFocused = Window.InternalWindow == null || Window.IsFocused;
@@ -789,28 +789,6 @@ public class EditorCamera : IDisposable
                 break;
         }
 
-        // Unity alignment: Arrow keys move the SceneView camera when hovered and not typing/in a popup.
-        if (allowFocusShortcut && isHovered && _navMode == NavigationMode.None && !Input.IsCtrlPressed && !altHeld)
-        {
-            Float3 arrowMove = Float3.Zero;
-            Float3 forward = _cameraObject.Transform.Forward;
-            Float3 right = _cameraObject.Transform.Right;
-            if (Input.GetKey(KeyCode.Up)) arrowMove += forward;
-            if (Input.GetKey(KeyCode.Down)) arrowMove -= forward;
-            if (Input.GetKey(KeyCode.Right)) arrowMove += right;
-            if (Input.GetKey(KeyCode.Left)) arrowMove -= right;
-
-            if (Float3.LengthSquared(arrowMove) > 0f)
-            {
-                float speed = _moveSpeed * navDt * (Input.IsShiftPressed ? 3f : 1f);
-                Float3 shift = Float3.Normalize(arrowMove) * speed;
-                _position += shift;
-                _orbitPivot += shift;
-                UpdateTransform();
-                consumed = true;
-            }
-        }
-
         // F = focus on selection
         if (allowFocusShortcut && isHovered && _navMode == NavigationMode.None && ShortcutManager.IsPressed("Scene/Focus"))
         {
@@ -821,7 +799,7 @@ public class EditorCamera : IDisposable
         return consumed;
     }
 
-    private bool Process2DInput(float dt, bool isHovered, Float2 mousePos, Float2 panelOrigin, Float2 panelSize,
+    private bool Process2DInput(bool isHovered, Float2 mousePos, Float2 panelOrigin, Float2 panelSize,
         bool handToolActive, bool allowFocusShortcut)
     {
         ReleaseLookLock();
@@ -833,7 +811,6 @@ public class EditorCamera : IDisposable
             return false;
         }
 
-        float navDt = MathF.Min(MathF.Max(dt, 0f), MaxNavigationDeltaSeconds);
         bool altHeld = Input.IsAltPressed;
         bool lmbHeld = Input.GetMouseButton(0);
         bool rmbHeld = Input.GetMouseButton(1);
@@ -919,25 +896,6 @@ public class EditorCamera : IDisposable
             consumed = true;
         }
 
-        // Arrow keys pan in 2D mode.
-        if (allowFocusShortcut && isHovered && _navMode == NavigationMode.None && !Input.IsCtrlPressed && !altHeld)
-        {
-            Float3 move2D = Float3.Zero;
-            if (Input.GetKey(KeyCode.Right)) move2D += _cameraObject.Transform.Right;
-            if (Input.GetKey(KeyCode.Left)) move2D -= _cameraObject.Transform.Right;
-            if (Input.GetKey(KeyCode.Up)) move2D += _cameraObject.Transform.Up;
-            if (Input.GetKey(KeyCode.Down)) move2D -= _cameraObject.Transform.Up;
-            if (Float3.LengthSquared(move2D) > 0f)
-            {
-                float speed = MathF.Max(1f, _camera.OrthographicSize * 0.5f) * navDt * (Input.IsShiftPressed ? 3f : 1f);
-                Float3 shift = Float3.Normalize(move2D) * speed;
-                _position += shift;
-                _orbitPivot += shift;
-                UpdateTransform();
-                consumed = true;
-            }
-        }
-
         // F = focus on selection while staying aligned to XY.
         if (allowFocusShortcut && isHovered && _navMode == NavigationMode.None && ShortcutManager.IsPressed("Scene/Focus"))
         {
@@ -946,6 +904,18 @@ public class EditorCamera : IDisposable
         }
 
         return consumed;
+    }
+
+    internal void MoveByArrowKeys(int horizontal, int vertical, bool shift, float dt)
+    {
+        var transform = _cameraObject.Transform;
+        Float3 direction = transform.Right * horizontal + (_is2DMode ? transform.Up : transform.Forward) * vertical;
+        float speed = _is2DMode ? MathF.Max(1f, _camera.OrthographicSize * 0.5f) : _moveSpeed;
+        float navDt = Math.Clamp(dt, 0f, MaxNavigationDeltaSeconds);
+        Float3 delta = Float3.Normalize(direction) * (speed * navDt * (shift ? 3f : 1f));
+        _position += delta;
+        _orbitPivot += delta;
+        UpdateTransform();
     }
 
     private static float GetWindowToPaperScale()

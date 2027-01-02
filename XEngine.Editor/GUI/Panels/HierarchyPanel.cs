@@ -709,6 +709,8 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                         {
                             Selection.Select(go);
                             SceneViewPanel.FrameActiveSelection(focusPanel: true);
+                            // Reveal the Scene tab without handing it the next arrow key.
+                            DockSpace.SetFocusedPanel(this);
                         }
                     })
                     .OnRightClick(e =>
@@ -825,7 +827,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     .Show();
                 }
 
-                HandleArrowNavigation(paper, treeNodes, flatObjects, bgHovered);
+                HandleArrowNavigation(paper, treeNodes, flatObjects);
 
                 // --- All drop handling uses hier_bg (the stable outer background) ---
 
@@ -925,18 +927,20 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
         }
     }
 
-    private void HandleArrowNavigation(Paper paper, List<TreeNode> nodes, List<object> flat, bool hovered)
+    internal void HandleArrowNavigation(Paper paper, List<TreeNode> nodes, List<object> flat)
     {
-        if (!hovered || ShortcutManager.IsRebinding || nodes.Count == 0) return;
-        var activeGo = Selection.GetActiveAs<GameObject>();
-        if (activeGo != null && RenameOverlay.IsRenaming(activeGo.Identifier.ToString()))
-            return;
+        if (nodes.Count == 0) return;
 
         bool up = paper.IsKeyPressedOrRepeating(PaperKey.Up);
         bool down = paper.IsKeyPressedOrRepeating(PaperKey.Down);
         bool left = paper.IsKeyPressed(PaperKey.Left);
         bool right = paper.IsKeyPressed(PaperKey.Right);
         if (!up && !down && !left && !right) return;
+        if (!ShortcutManager.CanHandleArrowKeys(paper, this)) return;
+
+        var activeGo = Selection.GetActiveAs<GameObject>();
+        if (activeGo != null && RenameOverlay.IsRenaming(activeGo.Identifier.ToString()))
+            return;
 
         bool shift = paper.IsKeyDown(PaperKey.LeftShift) || paper.IsKeyDown(PaperKey.RightShift);
         if (_rowIndex != null)
