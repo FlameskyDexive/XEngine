@@ -2,7 +2,7 @@
   "schema": 2,
   "pipeline": "XEngine.IconPipeline",
   "format": "png",
-  "sourcePolicy": "Original XEngine vector drawings",
+  "sourcePolicy": "Original XEngine vector drawings and supplied XEngine cube logos",
   "masterSize": 256,
   "background": "transparent",
   "icons": [
@@ -17,9 +17,9 @@
         32
       ],
       "semantic": "XEngineLogo",
-      "sha256": "59fad067bcd2d19d577391992cd4a8ac177db0b122d83ed54bfbe314f628c058",
+      "sha256": "5dfde7535efb75a17a1cc23bc15bbc11846a44e873e69ed627a09a5f229817a5",
       "lightFile": "Light/Types/XEngineLogo.png",
-      "lightSha256": "b98e1ae177e53f275d28537bb7067f4d190bcaa68c556870ef78c7b5b6caf861"
+      "lightSha256": "a0c93b4df75b8e11fd23c0d845ab4b5eae1d6cc8045ce36964997ee61cb7bc9a"
     },
     {
       "key": "Chrome.HandTool",

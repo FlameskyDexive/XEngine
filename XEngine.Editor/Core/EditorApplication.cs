@@ -201,6 +201,8 @@ public partial class EditorApplication : Game
         // following the OS light/dark personalization until Initialize() gets there.
         Window.InternalWindow.Load += () =>
         {
+            if (OperatingSystem.IsMacOS())
+                Runtime.Platforms.macOS.MacApplicationIcon.Apply("xengine.icns");
             EditorWindowChrome.Apply(Window.InternalWindow);
             if (Program.StartInBackground)
                 EditorNativeSurfaceManager.ShowInBackground(Window.InternalWindow);

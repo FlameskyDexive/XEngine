@@ -772,6 +772,8 @@ public static class Window
     public static void ApplyEditorIcon(IWindow window)
     {
         ArgumentNullException.ThrowIfNull(window);
+        // Cocoa has no per-window GLFW icon. The editor sets its application icon through AppKit.
+        if (OperatingSystem.IsMacOS()) return;
         Silk.NET.Core.RawImage[]? icons = LoadEditorIcons();
         if (icons == null || icons.Length == 0) return;
         try { window.SetWindowIcon(icons); }

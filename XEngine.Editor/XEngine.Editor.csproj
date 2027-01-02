@@ -123,6 +123,9 @@
     <None Include="..\ThirdParty\Slang\Native\lib\linux-arm64\lib\*.so"
           Link="%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
+  <ItemGroup Condition="$(RuntimeIdentifier.StartsWith('osx-')) OR ('$(RuntimeIdentifier)' == '' AND $([MSBuild]::IsOsPlatform('OSX')))">
+    <None Update="xengine.icns" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
   <ItemGroup Condition="'$(RuntimeIdentifier)' == 'osx-x64' OR ('$(RuntimeIdentifier)' == '' AND $([MSBuild]::IsOsPlatform('OSX')) AND '$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)' == 'X64')">
     <None Include="..\ThirdParty\Slang\Native\lib\macos-x64\lib\*.dylib"
           Link="%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" Visible="false" />
