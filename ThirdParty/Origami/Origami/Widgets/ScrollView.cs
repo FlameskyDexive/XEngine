@@ -225,8 +225,6 @@ public sealed class ScrollViewBuilder
     {
         ArgumentNullException.ThrowIfNull(drawContents);
 
-        var ramp = _theme.Get(_variant);
-
         // Apply any pending programmatic scroll requests for this id (snap; smooth-scroll later).
         Float2? pending = null;
         if (s_pendingScrollTo.TryGetValue(_id, out var target))
@@ -328,11 +326,24 @@ public sealed class ScrollViewBuilder
                 }
             }
 
+            // Paper dispatches drag motion even before its drag-start threshold. Use the press
+            // snapshot and this frame's pointer before laying out either the content or the thumb.
+            float trackH = _height - hBarH, trackW = _width - vBarW;
+            float thumbH = needsV ? ThumbLength(trackH, _height, contentH) : 0f;
+            float thumbW = needsH ? ThumbLength(trackW, _width, contentW) : 0f;
+            var drag = _paper.GetElementStorage<ThumbDrag>(outerHandle, "thumbDrag");
+            bool captured = drag.Id != 0 && drag.Id == _paper.ActiveElementId &&
+                (_paper.IsPointerDown(PaperMouseBtn.Left) || _paper.IsPointerReleased(PaperMouseBtn.Left));
+            bool draggingY = captured && drag.Vertical && needsV;
+            bool draggingX = captured && !drag.Vertical && needsH;
+            if (draggingY) scrollY = drag.ScrollAt(_paper.PointerPos.Y, trackH - thumbH, maxScrollY);
+            if (draggingX) scrollX = drag.ScrollAt(_paper.PointerPos.X, trackW - thumbW, maxScrollX);
+
             _paper.SetElementStorage(outerHandle, "scrollY", scrollY);
             _paper.SetElementStorage(outerHandle, "scrollX", scrollX);
 
-            float animScrollX = EaseScrollAxis(outerHandle, "X", scrollX);
-            float animScrollY = EaseScrollAxis(outerHandle, "Y", scrollY);
+            float animScrollX = EaseScrollAxis(outerHandle, "X", scrollX, draggingX);
+            float animScrollY = EaseScrollAxis(outerHandle, "Y", scrollY, draggingY);
             if (_contentWidth.HasValue)
             {
                 animScrollX = Clamp(animScrollX, 0f, maxScrollX);
@@ -375,16 +386,15 @@ public sealed class ScrollViewBuilder
             // ── Scrollbar thumbs ─────────────────────────────────────
             // Auto-hide: bars are only visible while the pointer is over the scroll view (or a thumb is
             // mid-drag), easing in/out through a stored visibility factor.
-            bool barDragging = _paper.GetElementStorage(outerHandle, "barDrag", 0f) > 0.5f;
-            bool wantBars = !_autoHideScrollbars || barDragging || _paper.IsElementHovered(outerHandle.Data.ID);
+            bool wantBars = !_autoHideScrollbars || captured || _paper.IsElementHovered(outerHandle.Data.ID);
             float visTarget = wantBars ? 1f : 0f;
             float vis = _paper.GetElementStorage(outerHandle, "barVis", visTarget);
             vis += (visTarget - vis) * MathF.Min(1f, (float)_paper.DeltaTime * 14f);
             if (MathF.Abs(visTarget - vis) < 0.004f) vis = visTarget;
             _paper.SetElementStorage(outerHandle, "barVis", vis);
 
-            if (needsV) DrawVerticalScrollbar(outerHandle, ramp, scrollY, contentH, hBarH, vis);
-            if (needsH) DrawHorizontalScrollbar(outerHandle, ramp, scrollX, contentW, vBarW, vis);
+            if (needsV) DrawScrollbar(outerHandle, true, animScrollY, maxScrollY, trackH, thumbH, vis);
+            if (needsH) DrawScrollbar(outerHandle, false, animScrollX, maxScrollX, trackW, thumbW, vis);
 
             // Corner spacer so inline (gutter) bars don't overlap where they meet. Overlay bars float and
             // need no spacer.
@@ -435,89 +445,39 @@ public sealed class ScrollViewBuilder
         }
     }
 
-    private void DrawVerticalScrollbar(ElementHandle outerHandle, OrigamiRamp ramp, float scrollY, float contentH, float hBarH, float vis)
+    private readonly record struct ThumbDrag(int Id, bool Vertical, float StartPointer, float StartScroll)
+    {
+        public float ScrollAt(float pointer, float travel, float maxScroll) =>
+            travel > 0.001f
+                ? Clamp(StartScroll + (pointer - StartPointer) * (maxScroll / travel), 0f, maxScroll)
+                : Clamp(StartScroll, 0f, maxScroll);
+    }
+
+    private static float ThumbLength(float track, float viewport, float content) =>
+        MathF.Max(20f, track * (viewport / MathF.Max(viewport, content)));
+
+    private void DrawScrollbar(ElementHandle outerHandle, bool vertical, float scroll, float maxScroll,
+        float track, float length, float vis)
     {
         if (vis <= 0.001f) return;
 
-        float trackH = _height - hBarH;
-        float effContentH = MathF.Max(_height, contentH);
-        float maxScroll = MathF.Max(0f, contentH - _height);
-        float ratio = _height / effContentH;
-        float thumbH = MathF.Max(20f, trackH * ratio);
-        float thumbY = maxScroll > 0f ? (scrollY / maxScroll) * (trackH - thumbH) : 0f;
-
-        var thumb = _paper.Box($"{_id}_vthumb")
+        // Use the displayed offset, including when a press interrupts wheel easing.
+        float offset = maxScroll > 0f ? (scroll / maxScroll) * (track - length) : 0f;
+        _paper.Box(vertical ? $"{_id}_vthumb" : $"{_id}_hthumb")
             .PositionType(PositionType.SelfDirected)
-            .Position(_width - _scrollbarSize, thumbY)
-            .Transition(GuiProp.Top, 0.1f, Easing.EaseOut)
-            .Width(_scrollbarSize).Height(thumbH)
+            .Position(vertical ? _width - _scrollbarSize : offset, vertical ? offset : _height - _scrollbarSize)
+            .Width(vertical ? _scrollbarSize : length).Height(vertical ? length : _scrollbarSize)
             .BackgroundColor(WithScaledAlpha(ScrollThumbColor(), vis))
-            .Hovered.BackgroundColor(WithScaledAlpha(ScrollThumbHoverColor(), vis)).End();
-
-        // Drag the thumb to scroll. Snapshot both scrollY *and* the pointer Y at drag start;
-        // during the drag we recompute scrollY from absolute pointer position rather than
-        // TotalDelta. The thumb itself moves with scroll each frame, which can confuse
-        // delta-based tracking — pointer-anchored math is robust against that.
-        var capturedHandle = outerHandle;
-        thumb.OnDragStart(e =>
-        {
-            _paper.SetElementStorage(capturedHandle, "vDragStartScroll", scrollY);
-            _paper.SetElementStorage(capturedHandle, "vDragStartY", (float)e.PointerPosition.Y);
-            _paper.SetElementStorage(capturedHandle, "barDrag", 1f);
-        });
-        thumb.OnDragging(e =>
-        {
-            float dragRange = trackH - thumbH;
-            if (dragRange <= 0.001f) return;
-            float startScroll = _paper.GetElementStorage(capturedHandle, "vDragStartScroll", 0f);
-            float startY = _paper.GetElementStorage(capturedHandle, "vDragStartY", 0f);
-            float deltaY = (float)e.PointerPosition.Y - startY;
-            float ns = Clamp(startScroll + deltaY * (maxScroll / dragRange), 0f, maxScroll);
-            _paper.SetElementStorage(capturedHandle, "scrollY", ns);
-        });
-        thumb.OnDragEnd(e => _paper.SetElementStorage(capturedHandle, "barDrag", 0f));
+            .Hovered.BackgroundColor(WithScaledAlpha(ScrollThumbHoverColor(), vis)).End()
+            .OnPress((outerHandle, vertical, scroll), static (state, e) =>
+            {
+                float pointer = state.vertical ? e.PointerPosition.Y : e.PointerPosition.X;
+                var drag = new ThumbDrag(e.Source.Data.ID, state.vertical, pointer, state.scroll);
+                state.outerHandle.Owner.SetElementStorage(state.outerHandle, "thumbDrag", drag);
+            });
     }
 
-    private void DrawHorizontalScrollbar(ElementHandle outerHandle, OrigamiRamp ramp, float scrollX, float contentW, float vBarW, float vis)
-    {
-        if (vis <= 0.001f) return;
-
-        float trackW = _width - vBarW;
-        float effContentW = MathF.Max(_width, contentW);
-        float maxScroll = MathF.Max(0f, contentW - _width);
-        float ratio = _width / effContentW;
-        float thumbW = MathF.Max(20f, trackW * ratio);
-        float thumbX = maxScroll > 0f ? (scrollX / maxScroll) * (trackW - thumbW) : 0f;
-
-        var thumb = _paper.Box($"{_id}_hthumb")
-            .PositionType(PositionType.SelfDirected)
-            .Position(thumbX, _height - _scrollbarSize)
-            .Transition(GuiProp.Left, 0.1f, Easing.EaseOut)
-            .Width(thumbW).Height(_scrollbarSize)
-            .BackgroundColor(WithScaledAlpha(ScrollThumbColor(), vis))
-            .Hovered.BackgroundColor(WithScaledAlpha(ScrollThumbHoverColor(), vis)).End();
-
-        var capturedHandle = outerHandle;
-        thumb.OnDragStart(e =>
-        {
-            _paper.SetElementStorage(capturedHandle, "hDragStartScroll", scrollX);
-            _paper.SetElementStorage(capturedHandle, "hDragStartX", (float)e.PointerPosition.X);
-            _paper.SetElementStorage(capturedHandle, "barDrag", 1f);
-        });
-        thumb.OnDragging(e =>
-        {
-            float dragRange = trackW - thumbW;
-            if (dragRange <= 0.001f) return;
-            float startScroll = _paper.GetElementStorage(capturedHandle, "hDragStartScroll", 0f);
-            float startX = _paper.GetElementStorage(capturedHandle, "hDragStartX", 0f);
-            float deltaX = (float)e.PointerPosition.X - startX;
-            float ns = Clamp(startScroll + deltaX * (maxScroll / dragRange), 0f, maxScroll);
-            _paper.SetElementStorage(capturedHandle, "scrollX", ns);
-        });
-        thumb.OnDragEnd(e => _paper.SetElementStorage(capturedHandle, "barDrag", 0f));
-    }
-
-    private float EaseScrollAxis(ElementHandle outerHandle, string axis, float target)
+    private float EaseScrollAxis(ElementHandle outerHandle, string axis, float target, bool dragging)
     {
         if (!_smoothScroll) return target;
 
@@ -526,7 +486,13 @@ public sealed class ScrollViewBuilder
         float time = _paper.GetElementStorage(outerHandle, $"animTime{axis}", duration);
         float start = _paper.GetElementStorage(outerHandle, $"animStart{axis}", target);
 
-        if (target != prevTarget)
+        if (dragging)
+        {
+            // Finish the animation at the grabbed position so release cannot resume an old tween.
+            start = target;
+            time = duration;
+        }
+        else if (target != prevTarget)
         {
             start = _paper.GetElementStorage(outerHandle, $"animScroll{axis}", target);
             time = 0f;
