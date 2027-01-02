@@ -41,7 +41,7 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
     internal string SearchText => _search;
     internal static bool IsCompactWidth(float width) => width < CompactBreakpoint;
 
-    private enum Tab { General, Colors, ExternalTools, GiCache, Diagnostics, Shortcuts }
+    private enum Tab { General, Colors, Hierarchy, ExternalTools, GiCache, Diagnostics, Shortcuts }
     private Tab _tab = Tab.General;
     private float _sidebarWidth = InitialSidebarWidth;
     private string _search = "";
@@ -89,6 +89,7 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
     [
         ("general",     "pref.general",     "General",         EditorIcons.Gear),
         ("colors",      "pref.colors",      "Colors",          EditorIcons.Palette),
+        ("hierarchy",   "pref.hierarchy",   "Hierarchy",       EditorIconBindings.PanelHierarchy),
         ("external",    "pref.external",    "External Tools",  EditorIcons.Code),
         ("gi",          "pref.gi_cache",    "GI Cache",        EditorIcons.Sun),
         ("diagnostics", "pref.diagnostics", "Diagnostics",     EditorIcons.GaugeHigh),
@@ -116,7 +117,7 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
     [
         "pref.language", "pref.ui_scale", "pref.projects_path", "pref.auto_save",
         "pref.reimport_focus", "pref.on_demand_rendering", "pref.thumbnail_size",
-        "pref.hierarchy_window", "pref.hierarchy_icons", "pref.graphics_backend",
+        "pref.graphics_backend",
         "pref.code_editor", "pref.code_editor_path", "pref.code_editor_args",
         "pref.maintenance", "pref.clear_cache"
     ];
@@ -125,11 +126,24 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
         "language", "lang", "scale", "interface scale", "theme", "dark", "light",
         "font", "pixel grid", "sdf", "project path", "autosave",
         "save", "reimport", "focus", "on demand", "rendering", "thumbnail",
-        "hierarchy", "icons", "backend", "graphics", "external editor", "path",
+        "backend", "graphics", "external editor", "path",
         "arguments", "args", "maintenance", "cache",
         "100%", "110%", "125%", "150%", "32", "64", "128",
         "Metal", "OpenGL", "Vulkan", "Direct3D12", "Direct3D11", "d3d11", "WebGPU", "Null (headless)",
         "Visual Studio Code", "Rider", "Visual Studio"
+    ];
+    private static readonly string[] s_hierarchyKeys =
+    [
+        "pref.hierarchy", "pref.hierarchy_window", "pref.hierarchy_icons",
+        "pref.hierarchy_icons.components_and_gizmos", "pref.hierarchy_icons.components_only",
+        "pref.hierarchy_icons.game_object_only", "pref.hierarchy_activation_toggle",
+        "pref.hierarchy_lines", "pref.hierarchy_minimal_mode"
+    ];
+    private static readonly string[] s_hierarchyTerms =
+    [
+        "hierarchy", "icons", "activation", "toggle", "checkbox", "hover",
+        "active", "enabled", "lines", "minimal", "multi-select",
+        "层级", "勾选框", "启用", "连接线", "精简"
     ];
     private static readonly string[] s_colorTerms =
     [
@@ -156,9 +170,9 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
 
     // Per-instance reusable scratch lists (eliminates per-frame LINQ allocations).
     private readonly List<ShortcutDefinition> _shortcutBuffer = new();
-    private readonly List<(string id, string label, string icon)> _visibleCatList = new(6);
-    private readonly List<string> _visibleCatIds = new(6);
-    private readonly List<string> _matchingCatIds = new(6);
+    private readonly List<(string id, string label, string icon)> _visibleCatList = new(7);
+    private readonly List<string> _visibleCatIds = new(7);
+    private readonly List<string> _matchingCatIds = new(7);
     private (string id, string label, string icon)[] _visibleCatArray = Array.Empty<(string, string, string)>();
     private string[] _compactLabelArray = Array.Empty<string>();
     private string? _cachedLocale;
@@ -201,6 +215,7 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
     private static string TabId(Tab t) => t switch
     {
         Tab.Colors => "colors",
+        Tab.Hierarchy => "hierarchy",
         Tab.ExternalTools => "external",
         Tab.GiCache => "gi",
         Tab.Diagnostics => "diagnostics",
@@ -211,6 +226,7 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
     private static Tab ParseTab(string id) => id switch
     {
         "colors" => Tab.Colors,
+        "hierarchy" => Tab.Hierarchy,
         "external" => Tab.ExternalTools,
         "gi" => Tab.GiCache,
         "diagnostics" => Tab.Diagnostics,
@@ -234,13 +250,14 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
 
         bool generalMatches = query.Length == 0 || HasGeneralMatch(query, settings);
         bool colorsMatch = query.Length == 0 || HasColorsMatch(query);
+        bool hierarchyMatches = query.Length == 0 || HasHierarchyMatch(query);
         bool externalMatches = query.Length == 0 || HasExternalToolsMatch(query, settings);
         bool giMatches = query.Length == 0 || HasGiCacheMatch(query);
         bool diagnosticsMatch = query.Length == 0 || HasDiagnosticsMatch(query);
         bool shortcutsMatch = query.Length == 0 || HasShortcutMatch(query, _shortcutBuffer);
-        bool anyMatch = generalMatches || colorsMatch || externalMatches || giMatches || diagnosticsMatch || shortcutsMatch;
+        bool anyMatch = generalMatches || colorsMatch || hierarchyMatches || externalMatches || giMatches || diagnosticsMatch || shortcutsMatch;
 
-        BuildVisibleCategories(query, generalMatches, colorsMatch, externalMatches, giMatches, diagnosticsMatch, shortcutsMatch);
+        BuildVisibleCategories(query, generalMatches, colorsMatch, hierarchyMatches, externalMatches, giMatches, diagnosticsMatch, shortcutsMatch);
         string activeCategoryId = ResolveVisibleCategory(TabId(_tab), _visibleCatIds, _matchingCatIds);
 
         using (paper.Column("pref_root").Width(width).Height(height).Clip().Enter())
@@ -305,7 +322,7 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
     }
 
     private void BuildVisibleCategories(string query, bool generalMatches, bool colorsMatch,
-        bool externalMatches, bool giMatches, bool diagnosticsMatch, bool shortcutsMatch)
+        bool hierarchyMatches, bool externalMatches, bool giMatches, bool diagnosticsMatch, bool shortcutsMatch)
     {
         _visibleCatList.Clear();
         _visibleCatIds.Clear();
@@ -318,6 +335,7 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
             {
                 "general" => generalMatches,
                 "colors" => colorsMatch,
+                "hierarchy" => hierarchyMatches,
                 "external" => externalMatches,
                 "gi" => giMatches,
                 "diagnostics" => diagnosticsMatch,
@@ -367,6 +385,7 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
                     switch (ParseTab(activeCategoryId))
                     {
                         case Tab.Colors: DrawColors(paper, font, settings); break;
+                        case Tab.Hierarchy: DrawHierarchy(paper, settings); break;
                         case Tab.ExternalTools: DrawExternalTools(paper, settings); break;
                         case Tab.GiCache: DrawGiCache(paper, font); break;
                         case Tab.Diagnostics: DrawDiagnostics(paper, font, settings); break;
@@ -435,10 +454,7 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
 
         if (ContainsTerm(term, Loc.Get("pref.auto"))
             || ContainsTerm(term, Loc.Get("pref.system_default"))
-            || ContainsTerm(term, Loc.Get("pref.custom"))
-            || ContainsTerm(term, Loc.Get("pref.hierarchy_icons.components_and_gizmos"))
-            || ContainsTerm(term, Loc.Get("pref.hierarchy_icons.components_only"))
-            || ContainsTerm(term, Loc.Get("pref.hierarchy_icons.game_object_only")))
+            || ContainsTerm(term, Loc.Get("pref.custom")))
             return true;
 
         string currentEditor = string.IsNullOrWhiteSpace(settings.ExternalCodeEditor)
@@ -464,6 +480,20 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
         if (term.Length == 0) return true;
         for (int i = 0; i < s_colorTerms.Length; i++)
             if (ContainsTerm(term, s_colorTerms[i])) return true;
+        return false;
+    }
+
+    internal static bool HasHierarchyMatch(string query)
+    {
+        string term = query?.Trim() ?? string.Empty;
+        if (term.Length == 0) return true;
+        for (int i = 0; i < s_hierarchyKeys.Length; i++)
+        {
+            string k = s_hierarchyKeys[i];
+            if (ContainsTerm(term, k) || ContainsTerm(term, Loc.Get(k))) return true;
+        }
+        for (int i = 0; i < s_hierarchyTerms.Length; i++)
+            if (ContainsTerm(term, s_hierarchyTerms[i])) return true;
         return false;
     }
 
@@ -613,8 +643,6 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
         bool showAutoSave = GeneralEntryMatches("pref.auto_save", "save", "autosave");
         bool showReimport = GeneralEntryMatches("pref.reimport_focus", "reimport", "focus");
         bool showThumbSize = GeneralEntryMatchesList("pref.thumbnail_size", "thumbnail", null, s_thumbOptions);
-        bool showHierarchyIcons = GeneralEntryMatchesList("pref.hierarchy_icons", "hierarchy",
-            Loc.Get("pref.hierarchy_window"), _hierarchyIconModes);
 
         bool showGeneralSection = showTheme || showFontMode || showLanguage || showScale || showProjectsPath
             || showAutoSave || showReimport || showThumbSize;
@@ -681,15 +709,43 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
                             EditorAssetBackend.Instance?.ClearThumbnailTextureCache();
                         }, s_thumbOptions).Show());
         }
+    }
 
-        if (showHierarchyIcons)
-        {
-            EditorGUI.SectionHeader(paper, "pref_hierarchy_window_hdr", Loc.Get("pref.hierarchy_window"));
-            EditorGUI.SettingsRow(paper, "pref_hierarchy_icons", Loc.Get("pref.hierarchy_icons"), () =>
-                Origami.Dropdown(paper, "pref_hierarchy_icons_dd", (int)HierarchyGameObjectIconModeState.Current,
-                    v => HierarchyGameObjectIconModeState.SetPreference(s, (HierarchyGameObjectIconMode)v),
-                    _hierarchyIconModes).Show());
-        }
+    // ================================================================
+    //  Hierarchy (Icons, Activation Toggle, Lines, Minimal Mode)
+    // ================================================================
+
+    private void DrawHierarchy(Paper paper, EditorSettings s)
+    {
+        EditorGUI.SectionHeader(paper, "pref_hierarchy_window_hdr", Loc.Get("pref.hierarchy_window"), first: true);
+        EditorGUI.SettingsRow(paper, "pref_hierarchy_icons", Loc.Get("pref.hierarchy_icons"), () =>
+            Origami.Dropdown(paper, "pref_hierarchy_icons_dd", (int)HierarchyGameObjectIconModeState.Current,
+                v => HierarchyGameObjectIconModeState.SetPreference(s, (HierarchyGameObjectIconMode)v),
+                _hierarchyIconModes).Show());
+        EditorGUI.SettingsToggle(paper, "pref_hierarchy_activation_toggle",
+            Loc.Get("pref.hierarchy_activation_toggle"), s.HierarchyShowActivationToggle,
+            v =>
+            {
+                s.HierarchyShowActivationToggle = v;
+                s.Save();
+                EditorApplication.Instance?.RequestContinuousRedraw();
+            });
+        EditorGUI.SettingsToggle(paper, "pref_hierarchy_lines",
+            Loc.Get("pref.hierarchy_lines"), s.HierarchyShowLines,
+            v =>
+            {
+                s.HierarchyShowLines = v;
+                s.Save();
+                EditorApplication.Instance?.RequestContinuousRedraw();
+            });
+        EditorGUI.SettingsToggle(paper, "pref_hierarchy_minimal_mode",
+            Loc.Get("pref.hierarchy_minimal_mode"), s.HierarchyMinimalMode,
+            v =>
+            {
+                s.HierarchyMinimalMode = v;
+                s.Save();
+                EditorApplication.Instance?.RequestContinuousRedraw();
+            });
     }
 
     // ================================================================

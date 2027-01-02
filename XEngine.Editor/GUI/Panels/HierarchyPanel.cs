@@ -757,6 +757,10 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                         var go = (GameObject)node.UserData!;
                         string goId = node.Id;
                         var iconMode = HierarchyGameObjectIconModeState.Current;
+                        var editorSettings = EditorSettings.Instance;
+
+                        if (editorSettings.HierarchyShowLines)
+                            DrawHierarchyLines(paper, go, goId, LeadingColumnWidth);
 
                         // Authored Unity7 object/type image, or the user-assigned label/custom icon.
                         if (!_goStyles.TryGetValue(goId, out var style))
@@ -764,18 +768,23 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                         var (goIcon, goColor) = style;
                         if (!go.EnabledInHierarchy) goColor = Color.FromArgb(128, goColor);
                         var prefabStyle = EditorHierarchyIcons.Instance.PrefabStyle(go);
-                        if (HierarchyGameObjectIconPolicy.For(iconMode).ShowUserDefinedIcons
-                            && prefabStyle.UseAssignedIcon && GUI.GameObjectIcons.HasIcon(go))
+                        bool hasUserIcon = HierarchyGameObjectIconPolicy.For(iconMode).ShowUserDefinedIcons
+                            && prefabStyle.UseAssignedIcon && GUI.GameObjectIcons.HasIcon(go);
+                        // Added child GO inside a prefab instance gets a crisp blue "+" badge.
+                        bool isAddedPrefabChild = !go.IsPrefabInstance && go.Parent != null && go.Parent.IsPrefabInstance;
+                        bool isRenaming = RenameOverlay.IsRenaming(goId);
+                        bool hideDefaultIcon = editorSettings.HierarchyMinimalMode
+                            && !hasUserIcon && !prefabStyle.IsRoot && !isAddedPrefabChild && !isRenaming;
+
+                        if (hasUserIcon)
                             GUI.GameObjectIcons.Draw(paper, UiId.Cat("hier_lico_", goId), go, size: 12f,
                                 slot: HierarchyTableLayout.IconWidth, height: HierarchyTableLayout.RowHeight,
                                 opacity: go.EnabledInHierarchy ? (byte)255 : (byte)128);
-                        else
+                        else if (!hideDefaultIcon)
                             paper.Box(UiId.Cat("hier_ico_", goId))
                                 .Width(HierarchyTableLayout.IconWidth).Height(HierarchyTableLayout.RowHeight).IsNotInteractable()
                                 .Icon(paper, goIcon, goColor, size: 16f);
 
-                        // Added child GO inside a prefab instance gets a crisp blue "+" badge.
-                        bool isAddedPrefabChild = !go.IsPrefabInstance && go.Parent != null && go.Parent.IsPrefabInstance;
                         if (isAddedPrefabChild)
                         {
                             paper.Box(UiId.Cat("hier_addbadge_", goId))
@@ -785,7 +794,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                         }
 
                         // Name or rename field
-                        if (RenameOverlay.IsRenaming(goId))
+                        if (isRenaming)
                         {
                             RenameOverlay.Draw(paper, UiId.Cat("hier_rename_", goId));
                         }
@@ -799,6 +808,10 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                                 .FontSize(EditorTheme.FontSizeSmall)
                                 .Alignment(TextAlignment.MiddleLeft);
                         }
+
+                        // Hover-only activation toggle placed after the existing Visibility/Picking leading columns.
+                        if (editorSettings.HierarchyShowActivationToggle && paper.IsParentHovered)
+                            DrawHoverActivationToggle(paper, font, go, goId, LeadingColumnWidth);
 
                         // Per-GameObject right-click menu
                         BuildGameObjectContextMenu(paper, UiId.Cat("hier_go_ctx_", goId));
@@ -2474,17 +2487,23 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
     //  Create Menu
     // ================================================================
 
-    internal static bool ToggleSelectedActiveState(IReadOnlyList<GameObject> selectedGOs)
+    internal static GameObject[] ResolveToggleTargets(GameObject clickedGo)
     {
-        if (selectedGOs == null || selectedGOs.Count == 0) return false;
-        bool anyEnabled = false;
-        for (int i = 0; i < selectedGOs.Count; i++)
-            if (selectedGOs[i].Enabled) { anyEnabled = true; break; }
-        bool newState = !anyEnabled;
-        var oldStates = new (Guid Id, bool Enabled)[selectedGOs.Count];
-        for (int i = 0; i < selectedGOs.Count; i++)
-            oldStates[i] = (selectedGOs[i].Identifier, selectedGOs[i].Enabled);
-        string actionName = selectedGOs.Count == 1
+        if (Selection.IsSelected(clickedGo))
+        {
+            var selected = Selection.GetSelected<GameObject>().ToArray();
+            if (selected.Length > 0) return selected;
+        }
+        return [clickedGo];
+    }
+
+    internal static bool SetActiveStateWithUndo(IReadOnlyList<GameObject> targets, bool newState)
+    {
+        if (targets == null || targets.Count == 0) return false;
+        var oldStates = new (Guid Id, bool Enabled)[targets.Count];
+        for (int i = 0; i < targets.Count; i++)
+            oldStates[i] = (targets[i].Identifier, targets[i].Enabled);
+        string actionName = targets.Count == 1
             ? "Toggle Active State"
             : (newState ? "Enable All" : "Disable All");
         Undo.RegisterAction(actionName,
@@ -2500,10 +2519,113 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     if (Undo.FindGO(oldStates[i].Id) is { } r) r.Enabled = newState;
                 EditorSceneManager.MarkDirty();
             });
-        for (int i = 0; i < selectedGOs.Count; i++)
-            selectedGOs[i].Enabled = newState;
+        for (int i = 0; i < targets.Count; i++)
+            targets[i].Enabled = newState;
         EditorSceneManager.MarkDirty();
         return true;
+    }
+
+    internal static bool ToggleSelectedActiveState(IReadOnlyList<GameObject> selectedGOs)
+    {
+        if (selectedGOs == null || selectedGOs.Count == 0) return false;
+        bool anyEnabled = false;
+        for (int i = 0; i < selectedGOs.Count; i++)
+            if (selectedGOs[i].Enabled) { anyEnabled = true; break; }
+        return SetActiveStateWithUndo(selectedGOs, !anyEnabled);
+    }
+
+    private static void DrawHoverActivationToggle(Paper paper, Scribe.FontFile font, GameObject go,
+        string goId, float leadingWidth)
+    {
+        const float size = 12f;
+        float x = leadingWidth + 2f;
+        float y = (HierarchyTableLayout.RowHeight - size) * 0.5f;
+        bool active = go.Enabled;
+        Color fill = active ? EditorTheme.Accent : Color.FromArgb(180, EditorTheme.Neutral700);
+        Color border = active ? EditorTheme.Accent : EditorTheme.BorderStrong;
+
+        paper.Box(UiId.Cat("hier_act_", goId))
+            .PositionType(PositionType.SelfDirected)
+            .Position(x, y)
+            .Size(size, size)
+            .Rounded(2f)
+            .BackgroundColor(fill)
+            .BorderColor(border).BorderWidth(1f)
+            .Hovered.BorderColor(Color.White).End()
+            .Text(active ? EditorIcons.Check : string.Empty, font)
+            .TextColor(Color.White)
+            .FontSize(8f)
+            .Alignment(TextAlignment.MiddleCenter)
+            .Cursor(PaperCursor.Pointer)
+            .StopEventPropagation()
+            .OnClick(go, static (clicked, _) =>
+            {
+                var targets = ResolveToggleTargets(clicked);
+                SetActiveStateWithUndo(targets, !clicked.Enabled);
+            });
+    }
+
+    private static void DrawHierarchyLines(Paper paper, GameObject go, string goId, float leadingWidth)
+    {
+        int depth = 0;
+        var cursor = go.Parent;
+        while (cursor != null)
+        {
+            depth++;
+            cursor = cursor.Parent;
+        }
+        if (depth == 0) return;
+
+        const float thickness = 1f;
+        const float halfH = HierarchyTableLayout.RowHeight * 0.5f;
+        Color lineColor = EditorTheme.Mode == EditorThemeMode.Light
+            ? Color.FromArgb(58, 0, 0, 0)
+            : Color.FromArgb(42, 255, 255, 255);
+
+        // Immediate parent connector (vertical half/full + horizontal branch)
+        float baseX = leadingWidth + HierarchyTableLayout.ObjectIndent + HierarchyTableLayout.CaretWidth * 0.5f;
+        bool isLast = IsLastChildInParent(go);
+        float branchX = baseX + (depth - 1) * HierarchyTableLayout.IndentSize;
+        float horizWidth = go.Children.Count > 0 ? 7f : 12f;
+
+        paper.Box(UiId.Cat("hier_ln_v_", goId))
+            .PositionType(PositionType.SelfDirected)
+            .Position(branchX - thickness * 0.5f, 0f)
+            .Size(thickness, isLast ? halfH + thickness * 0.5f : HierarchyTableLayout.RowHeight)
+            .BackgroundColor(lineColor)
+            .IsNotInteractable();
+
+        paper.Box(UiId.Cat("hier_ln_h_", goId))
+            .PositionType(PositionType.SelfDirected)
+            .Position(branchX, halfH - thickness * 0.5f)
+            .Size(horizWidth, thickness)
+            .BackgroundColor(lineColor)
+            .IsNotInteractable();
+
+        // Ancestor vertical continuation lines
+        var ancestor = go.Parent;
+        for (int level = depth - 2; level >= 0 && ancestor != null; level--)
+        {
+            if (!IsLastChildInParent(ancestor))
+            {
+                float ancestorX = baseX + level * HierarchyTableLayout.IndentSize;
+                paper.Box($"{goId}_ln_a_{level}")
+                    .PositionType(PositionType.SelfDirected)
+                    .Position(ancestorX - thickness * 0.5f, 0f)
+                    .Size(thickness, HierarchyTableLayout.RowHeight)
+                    .BackgroundColor(lineColor)
+                    .IsNotInteractable();
+            }
+            ancestor = ancestor.Parent;
+        }
+    }
+
+    private static bool IsLastChildInParent(GameObject go)
+    {
+        var parent = go.Parent;
+        if (parent == null) return true;
+        var children = parent.Children;
+        return children.Count == 0 || ReferenceEquals(children[children.Count - 1], go);
     }
 
     private static void BuildTagLayerStaticMenu(ContextBuilder builder, IReadOnlyList<GameObject> targets)

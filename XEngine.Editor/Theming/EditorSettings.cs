@@ -32,6 +32,15 @@ public class EditorSettings
     /// <summary>Unity-compatible Hierarchy icon mode, stored by enum name for forward compatibility.</summary>
     public string HierarchyGameObjectIconMode { get; set; } = "ComponentsAndGizmos";
 
+    /// <summary>Show a hover-only GameObject active-state checkbox after the leading columns of each Hierarchy row.</summary>
+    public bool HierarchyShowActivationToggle { get; set; } = true;
+
+    /// <summary>Draw subtle vertical and horizontal connector lines indicating parent-child hierarchy depth.</summary>
+    public bool HierarchyShowLines { get; set; } = false;
+
+    /// <summary>Hide default Transform/GameObject icons in Hierarchy rows for a cleaner view.</summary>
+    public bool HierarchyMinimalMode { get; set; } = false;
+
     /// <summary>Editor on-demand rendering: present only when a dirty reason (input, scene,
     /// selection, camera, asset import, or focused Scene View Always Refresh) invalidates the frame.
     /// On (default) matches Unity 7 idle behavior so idle Edit Mode uses ~0% CPU/GPU.</summary>
