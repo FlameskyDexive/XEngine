@@ -266,17 +266,32 @@ namespace XEngine.Scribe
             var paths = GetSystemFontPaths();
             foreach (var path in paths)
             {
-                FontFile font = null;
+                byte[] data;
                 try
                 {
-                    font = new FontFile(path, sizeMode);
+                    data = File.ReadAllBytes(path);
                 }
                 catch
                 {
-                    continue; // Silently skip problematic fonts
+                    continue; // Silently skip unreadable fonts
                 }
-                if (font != null)
+
+                // Collections (.ttc) contain several faces with distinct family names/styles
+                // (for example Noto Sans CJK ships JP/KR/SC/TC/HK in one file). Expose every
+                // face so callers matching family names can actually find the localized face.
+                for (int faceIndex = 0; FontFile.GetFontOffsetForIndex(data, faceIndex) >= 0; faceIndex++)
+                {
+                    FontFile font;
+                    try
+                    {
+                        font = new FontFile(data, faceIndex, sizeMode);
+                    }
+                    catch
+                    {
+                        continue; // Silently skip problematic faces
+                    }
                     yield return font;
+                }
             }
         }
 
