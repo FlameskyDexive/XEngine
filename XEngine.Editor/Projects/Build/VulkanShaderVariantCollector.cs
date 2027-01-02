@@ -571,7 +571,7 @@ internal static partial class VulkanShaderVariantCollector
                     continue;
                 }
                 AssetEntry? entry = database.GetEntry(guid);
-                if (entry == null)
+                if (entry == null || IsTextureRoot(entry, guid))
                     continue;
                 EngineObject? asset = AssetDatabase.Get(guid);
                 if (asset is Shader shader)
@@ -1487,6 +1487,12 @@ internal static partial class VulkanShaderVariantCollector
         }
     }
 
+    // Both passes only inspect the main object returned by Get. Reading every
+    // texture into the editor cache can exhaust memory before we reach a shader.
+    // Keep unknown types, sub-assets and referenced textures on the normal path.
+    internal static bool IsTextureRoot(AssetEntry entry, Guid guid)
+        => entry.Guid == guid && typeof(Texture).IsAssignableFrom(entry.MainAssetType);
+
     private static bool CollectedAssetsEnableRealtimeGi(
         IEnumerable<Guid> collectedAssets,
         EditorAssetBackend database)
@@ -1496,7 +1502,7 @@ internal static partial class VulkanShaderVariantCollector
             if (BuiltInAssets.IsBuiltIn(guid))
                 continue;
             AssetEntry? entry = database.GetEntry(guid);
-            if (entry == null)
+            if (entry == null || IsTextureRoot(entry, guid))
                 continue;
             EngineObject? asset = AssetDatabase.Get(guid);
             if (asset is Scene scene)
