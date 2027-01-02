@@ -1134,7 +1134,7 @@ public abstract class Game
         {
             float wheelDelta = Input.MouseWheelDelta;
             if (wheelDelta != 0)
-                _paper.SetPointerWheel(wheelDelta);
+                _paper.SetPointerWheel(wheelDelta, Input.Current.IsMouseWheelPrecise);
         }
 
         // Handle keyboard input. InputString is read non-destructively, so the GameObject UI (and any

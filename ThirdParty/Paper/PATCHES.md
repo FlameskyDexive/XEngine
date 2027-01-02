@@ -12,6 +12,9 @@ Retrieve any baseline file with `git show v2.8.6:Paper/<path>`.
 
 ## Local patches (large local performance/reliability workstream — preserved through the sync)
 
+- `Paper.Input.cs` preserves the host's precise scrolling flag through wheel dispatch so
+  widgets can follow native gestures without adding a second animation.
+
 - **Layout engine zero-allocation pass**: `LayoutEngine/LayoutScratchPool.cs` (new),
   `LayoutEngine/ListSpanCompat.cs` (new), heavy local rework in `ElementData.cs` (+~165),
   `ElementLayout.cs` (+~125), `StretchItem.cs`, `ChildElementInfo.cs`.
