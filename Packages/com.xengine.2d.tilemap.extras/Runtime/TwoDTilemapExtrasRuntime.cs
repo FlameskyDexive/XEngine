@@ -4,5 +4,5 @@ namespace XEngine.Runtime.TwoD.Tilemap.Extras;
 public static class TwoDTilemapExtrasRuntime
 {
     public const string PackageName = "com.xengine.2d.tilemap.extras";
-    public const string Version = "0.1.0";
+    public const string Version = "0.2.1";
 }

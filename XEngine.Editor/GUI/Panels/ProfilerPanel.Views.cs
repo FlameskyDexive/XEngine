@@ -748,7 +748,14 @@ public sealed partial class ProfilerPanel
             $"Culling    Collected {lastRender.RenderablesCollected}   Culled {lastRender.RenderablesCulled}   Drawn {lastRender.RenderablesDrawn}   LOD Hidden {lastRender.LodRenderersHidden}",
             $"Shadows    Draws {lastRender.ShadowDrawCalls}   Passes {lastRender.ShadowPasses} (Cached {lastRender.ShadowPassesCached})   Atlas {lastRender.ShadowAtlasSize}px",
             $"RenderGraph   Executed {lastRender.ExecutedPasses}   Culled {lastRender.CulledGraphPasses}   Aliased Targets {lastRender.RenderGraphAliasedTargets}",
-            $"UI & 2D    UI Draws {lastRender.UIDrawCalls}   Graphics {lastRender.ActiveGraphics}   Sprites {lastRender.SpriteDraws} ({lastRender.SpriteBatches} batches)",
+            $"UI    Draws {lastRender.UIDrawCalls}   Graphics {lastRender.ActiveGraphics}",
+            $"2D skins   Uploads {lastRender.SpriteSkinUploads}   Vertices {lastRender.SpriteSkinVertices}",
+            $"2D effects   Sprite particles {lastRender.SpriteParticles} in {lastRender.SpriteParticleBatches} batches   Ribbons {lastRender.EffectRibbons2D}   Vertices {lastRender.EffectVertices2D}   Normal light groups {lastRender.NormalLightGroups2D}",
+            $"2D lights   Visible {lastRender.VisibleLights2D}   Culled {lastRender.CulledLights2D}   Targets {lastRender.LightTargets2D}   Shadow quads {lastRender.ShadowQuads2D} in {lastRender.ShadowBatches2D} batches",
+            $"Sprite quads   Instances {lastRender.SpriteInstances}   Batches {lastRender.SpriteBatches}   Draws {lastRender.SpriteDraws}   Instance data {FormatBytes(lastRender.SpriteUploadBytes)}",
+            $"Main texture switches   Collected {lastRender.SpriteAtlasSwitches}   Drawn {lastRender.SpriteDrawTextureSwitches}   Resident atlas pages {FormatBytes(lastRender.SpriteAtlasResidentBytes)}",
+            $"Batch breaks   Material {lastRender.SpriteBreaks.Material}   Main texture {lastRender.SpriteBreaks.Texture}   Secondary textures {lastRender.SpriteBreaks.SecondaryTextures}   Mask {lastRender.SpriteBreaks.Mask}",
+            $"Batch breaks   Object layer {lastRender.SpriteBreaks.Layer}   Rendering layers {lastRender.SpriteBreaks.RenderingLayers}   Sorting {lastRender.SpriteBreaks.Sorting}",
         });
         DrawSection(paper, font, "GPU", isRemoteUdp ? new[]
         {

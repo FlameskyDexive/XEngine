@@ -45,10 +45,12 @@ public sealed class GameplayEffectContainer
         _owner.Tags.RegisterAnyTagChanged(_onTagsChangedHandler);
     }
 
-    public void Disable()
+    public void Disable() => Disable(false);
+
+    public void Disable(bool preserve)
     {
         _owner.Tags.UnregisterAnyTagChanged(_onTagsChangedHandler);
-        ClearAllEffects(triggerExpirationEffects: false);
+        if (!preserve) ClearAllEffects(triggerExpirationEffects: false);
     }
 
     /// <summary>Applies an outgoing <see cref="GameplayEffectSpec"/> to this container's owner.</summary>

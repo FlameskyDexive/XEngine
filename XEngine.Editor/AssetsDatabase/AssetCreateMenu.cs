@@ -92,14 +92,29 @@ public static class AssetCreateMenu
     });
 
     [MenuItem("Assets/Create/2D/Sprite Atlas", priority: 75, Icon = EditorIcons.Images)]
-    static void CreateSpriteAtlasItem() => BeginCreateAsset(new AssetMenuEntry
+    static void CreateSpriteAtlasItem()
     {
-        Name = "Sprite Atlas",
-        Extension = ".spriteatlas",
-        Icon = EditorIcons.Images,
-        Type = typeof(SpriteAtlas),
-        Factory = static () => new SpriteAtlas(),
-    });
+        // Capture selection before the Project panel starts inline naming.
+        var ids = new System.Collections.Generic.List<Guid>();
+        foreach (var selected in Selection.Selected)
+        {
+            Guid id = selected switch
+            {
+                ContentItem item => item.Guid,
+                EngineObject asset => asset.AssetID,
+                _ => Guid.Empty
+            };
+            if (Inspector.SpriteAtlasAssetEditor.CanPack(id) && !ids.Contains(id)) ids.Add(id);
+        }
+        BeginCreateAsset(new AssetMenuEntry
+        {
+            Name = "Sprite Atlas",
+            Extension = ".spriteatlas",
+            Icon = EditorIcons.Images,
+            Type = typeof(SpriteAtlas),
+            Factory = () => new SpriteAtlas { Packables = ids.ToArray(), Extrude = 1 },
+        });
+    }
 
     [MenuItem("Assets/Create/C# Script", priority: 1010, Icon = GUI.EditorIconBindings.CSharpScript, Separator = true)]
     static void CreateScriptItem() => NewScriptDialog.Open(GetCurrentFolder());

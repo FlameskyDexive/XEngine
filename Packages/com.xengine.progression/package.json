@@ -1,0 +1,19 @@
+{
+  "name": "com.xengine.progression",
+  "version": "0.1.1",
+  "displayName": "Progression",
+  "description": "Persistent profiles, items, loot, GAS equipment, levels and versioned local save slots.",
+  "keywords": ["xengine", "gameplay"],
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Gameplay",
+  "documentationUrl": "Documentation~/index.md",
+  "changelogUrl": "CHANGELOG.md",
+  "licensesUrl": "LICENSE.md",
+  "license": "MIT",
+  "dependencies": {
+    "com.xengine.gas": "0.4.1"
+  },
+  "samples": []
+}

@@ -6,7 +6,7 @@ using XEngine.Runtime.Rendering;
 namespace XEngine.Runtime;
 
 /// <summary>
-/// Sorts child 2D renderers (<see cref="SpriteRenderer"/>, <see cref="TilemapRenderer"/>, Spine
+/// Sorts child 2D renderers (<see cref="SpriteRenderer"/>, <c>TilemapRenderer</c>, Spine
 /// skeletons, particles, etc.) as a single atomic unit at the group's <see cref="SortingLayer"/>
 /// and <see cref="SortingOrder"/> while preserving each child's relative internal layer/order.
 /// </summary>
@@ -96,9 +96,15 @@ public static class SpriteSorting
         GameObject? current = component.GameObject;
         while (current != null)
         {
-            SortingGroup? group = current.GetComponent<SortingGroup>();
-            if (group != null && group.Enabled)
-                return group;
+            // GetComponent enumerates the type cache through an interface on a hit.
+            // This lookup runs for each sprite and ancestor, once per camera.
+            var components = current._components;
+            for (int i = 0; i < components.Count; ++i)
+            {
+                if (components[i] is not SortingGroup group) continue;
+                if (!group.IsDisposed && group.Enabled) return group;
+                break; // As with GetComponent, only the first group on this object counts.
+            }
             current = current.Parent;
         }
         return null;

@@ -1,4 +1,3 @@
-# 2D Pixel Perfect Samples
+# 2D Camera Samples
 
-Hidden sample folder. PackageManager, asmdef discovery, and ScriptCompiler skip directories whose
-names end with `~`. First-release samples land here in later 2D milestones.
+[横版移动平台和俯视森林](Starter/README.md)由同一个组件生成。角色、地面、树和远景使用运行时生成的精灵。

@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using XEngine.Animation;
 using XEngine.Echo;
 using XEngine.Editor.Projects;
+using XEngine.Editor.Projects.Scripting;
 using XEngine.Runtime;
 
 namespace XEngine.Editor.AnimationEditor;
@@ -45,6 +46,14 @@ public static class AnimationWindowBinding
         dst.Clear();
         if (root == null) return;
 
+        if (root.GetComponent(typeof(IAnimationClipSource)) is IAnimationClipSource source)
+        {
+            var clipsOnActor = source.GetAnimationClips();
+            for (int i = 0; i < clipsOnActor.Length; i++)
+                AddUnique(dst, clipsOnActor[i].Res);
+            return;
+        }
+
         var animator = root.GetComponent<Animator>();
         if (animator != null)
         {
@@ -68,7 +77,8 @@ public static class AnimationWindowBinding
     }
 
     public static bool HasAnimationComponent(GameObject? root)
-        => root != null && (root.GetComponent<Animator>() != null || root.GetComponent<AnimationComponent>() != null);
+        => root != null && (root.GetComponent<Animator>() != null || root.GetComponent<AnimationComponent>() != null ||
+                            root.GetComponent(typeof(IAnimationClipSource)) != null);
 
     /// <summary>
     /// Model-imported sub-asset clips (path is .fbx/.gltf/…, not .anim) are read-only in the window.
@@ -112,8 +122,7 @@ public static class AnimationWindowBinding
     }
 
     /// <summary>
-    /// Attach <paramref name="clip"/> to <paramref name="root"/>. Adds Animator + controller when
-    /// the object has no animation component; otherwise updates Clip / Clips / controller states.
+    /// Attach a clip to the selected root. Prefer the sprite player for 2D clips when installed.
     /// </summary>
     public static void AssignClipToRoot(GameObject root, AnimationClip clip)
     {
@@ -121,18 +130,37 @@ public static class AnimationWindowBinding
 
         var animator = root.GetComponent<Animator>();
         var legacy = root.GetComponent<AnimationComponent>();
+        if (root.GetComponent(typeof(IAnimationClipSource)) is IAnimationClipSource source)
+        {
+            source.AddAnimationClip(clip);
+            return;
+        }
+        if (animator == null && legacy == null &&
+            (SpriteAnimationUtility.GetRootTrack(clip) != null || root.GetComponent<SpriteRenderer>() != null))
+        {
+            // Optional package. Resolve only while authoring, never cache a project assembly.
+            foreach (var assembly in ScriptAssemblyManager.GetScriptAssemblies())
+            {
+                Type? type = assembly.GetType("XEngine.Runtime.Animator2D");
+                if (type == null || !typeof(IAnimationClipSource).IsAssignableFrom(type)) continue;
+                ((IAnimationClipSource)root.AddComponent(type)).AddAnimationClip(clip);
+                return;
+            }
+            Debug.LogWarning("Install 2D Animation to attach this sprite clip to Animator2D.");
+            return;
+        }
         if (animator == null && legacy == null)
         {
             animator = root.AddComponent<Animator>();
             animator.Clip = new AssetRef<AnimationClip>(clip);
-            EnsureController(animator, clip);
+            AssignPlayback(animator, clip);
             return;
         }
 
         if (animator != null)
         {
             animator.Clip = new AssetRef<AnimationClip>(clip);
-            EnsureController(animator, clip);
+            AssignPlayback(animator, clip);
             return;
         }
 
@@ -152,8 +180,16 @@ public static class AnimationWindowBinding
             clips.Add(new AssetRef<AnimationClip>(clip));
     }
 
-    static void EnsureController(Animator animator, AnimationClip clip)
+    static void AssignPlayback(Animator animator, AnimationClip clip)
     {
+        // Creating a clip or a copy from the Animation window must keep sprite-only actors
+        // on direct playback. Preserve the existing workflow for an authored state machine.
+        if (animator.Controller.IsExplicitNull &&
+            (SpriteAnimationUtility.GetRootTrack(clip) != null || animator.GetComponent<SpriteRenderer>() != null))
+        {
+            animator.Wrap = clip.Wrap;
+            return;
+        }
         AnimatorController? ctrl = animator.Controller.Res;
         if (ctrl is AnimatorOverrideController ov && ov.Base.Res != null)
             ctrl = ov.Base.Res;

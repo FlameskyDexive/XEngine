@@ -4,5 +4,5 @@ namespace XEngine.Runtime.TwoD.Sprite;
 public static class TwoDSpriteRuntime
 {
     public const string PackageName = "com.xengine.2d.sprite";
-    public const string Version = "0.1.0";
+    public const string Version = "0.1.1";
 }

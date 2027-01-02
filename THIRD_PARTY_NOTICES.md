@@ -102,7 +102,8 @@ Copyright (c) 2017-2023 Milosz Krajewski
 ## Box2D.NET
 
 - **Source**: https://github.com/ikpil/Box2D.NET
-- **Consumed as**: NuGet package (`Box2D.NET` 3.1.654, referenced by `XEngine.Runtime.csproj`)
+- **Consumed as**: vendored source in [ThirdParty/Box2D.NET](ThirdParty/Box2D.NET) with [local changes](ThirdParty/Box2D.NET/PATCHES.md), referenced by `XEngine.Runtime.csproj`
+- **Vendored at**: [5efc96d](https://github.com/ikpil/Box2D.NET/tree/5efc96def866edbb4e5a9368d84de5bf8c2dcaca), matching Box2D.NET 3.1.654
 - **License**: MIT
 - **Used for**: Per-scene Physics2D (`PhysicsWorld2D`, Rigidbody2D, colliders). One engine unit is one meter. Reproducible only for the same platform, library version, and fixed step.
 
@@ -111,8 +112,26 @@ Copyright (c) 2017-2023 Milosz Krajewski
 ```
 MIT License
 
-Copyright (c) 2023 ikpil
-Copyright (c) 2006-2025 Erin Catto
+Copyright (c) 2022 Erin Catto
+Copyright (c) 2025 Choi Ikpil
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ---

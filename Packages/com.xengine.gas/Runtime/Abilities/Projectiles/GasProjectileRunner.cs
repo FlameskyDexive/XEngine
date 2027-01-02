@@ -5,8 +5,16 @@ using System;
 using System.Collections.Generic;
 using XEngine;
 using XEngine.Vector;
+using XEngine.Runtime;
 
 namespace XEngine.GAS;
+
+/// <summary>Optional actor-side gate for XY projectile effects. A block consumes contact but suppresses damage.</summary>
+public interface IProjectileReceiver2D
+{
+    /// <summary>Return false to let a projectile pass. Set blocked for parry and shield contacts.</summary>
+    bool AcceptProjectile(IAbilitySystemComponent source, out bool blocked);
+}
 
 /// <summary>Movement attachment policy for a <see cref="GasProjectileSpec"/>.</summary>
 public enum GasProjectileMoveMode : byte
@@ -93,6 +101,20 @@ public sealed class GasProjectileDef
     public GasProjectileMoveMode MoveMode = GasProjectileMoveMode.StaticOrLinear;
     public GasProjectileSpawnMode SpawnMode = GasProjectileSpawnMode.SpawnAtOwner;
     public float MoveSpeed;
+    /// <summary>XY motion with +X facing. Existing definitions use XZ by default.</summary>
+    public bool UseXY;
+    /// <summary>Optional XY acceleration along the vertical axis in units per second squared.</summary>
+    public float GravityY;
+    /// <summary>Start returning to the owner after this delay. Zero disables return.</summary>
+    public float ReturnAfter;
+    /// <summary>Static scenery layers blocking the projectile. Empty by default.</summary>
+    public LayerMask Walls2D = LayerMask.Nothing;
+    /// <summary>Maximum wall reflections before expiry.</summary>
+    public int Bounces2D;
+    /// <summary>Sweep a circle each active movement step. Targets are hit once for this flight.</summary>
+    public bool Continuous2D;
+    /// <summary>Called once per accepted contact, including blocked impacts. Effects are skipped for blocks.</summary>
+    public Action<GasProjectileSpec, IAbilitySystemComponent>? OnTarget2D;
     /// <summary>Maximum horizontal travel distance before despawning (0 = unlimited).</summary>
     public float MaxRange;
     /// <summary>Maximum steering turn rate in degrees/sec for <see cref="GasProjectileMoveMode.Homing"/>.</summary>
@@ -137,6 +159,20 @@ public sealed class GasProjectileSpec : IGasPoolable
     public int PulseCount { get; private set; }
     public bool IsExpired { get; private set; }
 
+    internal Float3 PreviousOrigin, SweepEnd, Incoming;
+    internal bool Removed;
+    private float _travelSeconds;
+    /// <summary>Surface normal of the current target during an XY impact callback.</summary>
+    public Float3 ImpactNormal { get; internal set; }
+
+    internal void SetPose(Float3 point, Float3 direction)
+    {
+        Origin = point;
+        Forward = direction;
+    }
+    private Float3 _velocityXY;
+    private int _bounces;
+
     internal void Initialize(
         IAbilitySystemComponent owner,
         GasProjectileDef definition,
@@ -151,14 +187,18 @@ public sealed class GasProjectileSpec : IGasPoolable
         Origin = definition.SpawnMode == GasProjectileSpawnMode.SpawnAtTarget && target != null
             ? ResolveTargetPosition(target, origin)
             : origin;
-        Forward = NormalizePlanarOrDefault(forward);
+        Forward = definition.UseXY ? UnitXY(forward) : NormalizePlanarOrDefault(forward);
+        PreviousOrigin = Origin;
+        _velocityXY = Forward * definition.MoveSpeed;
+        _bounces = 0;
         TravelledDistance = 0f;
         Level = level;
         DelayRemainingSeconds = definition.DelaySeconds > 0f ? definition.DelaySeconds : 0f;
         ElapsedSeconds = 0f;
         NextPulseSeconds = definition.DamageStartSeconds > 0f ? definition.DamageStartSeconds : 0f;
         PulseCount = 0;
-        IsExpired = false;
+        ImpactNormal = default;
+        Removed = IsExpired = false;
         _hitThisPulse.Clear();
     }
 
@@ -202,8 +242,14 @@ public sealed class GasProjectileSpec : IGasPoolable
             SyncAttachedPose(followRotation: true);
         }
 
+        PreviousOrigin = Origin;
+        float totalLife = Definition.TotalLifetimeSeconds > 0f ? Definition.TotalLifetimeSeconds : 2.0f;
+        if (Definition.UseXY)
+            deltaTime = Math.Clamp(totalLife - ElapsedSeconds, 0, deltaTime);
         ElapsedSeconds += deltaTime;
 
+        _travelSeconds = deltaTime;
+        Incoming = Forward;
         GasProjectileMoveMode moveMode = Definition.MoveMode;
         bool impactTriggered = false;
         if (moveMode == GasProjectileMoveMode.BindToCaster)
@@ -214,6 +260,8 @@ public sealed class GasProjectileSpec : IGasPoolable
         {
             SyncAttachedPose(followRotation: false);
         }
+        else if (Definition.UseXY)
+            impactTriggered = MoveXY(Definition, Owner, deltaTime);
         else if (moveMode == GasProjectileMoveMode.Homing)
         {
             if (HomingTarget != null && ElapsedSeconds >= Definition.FreeFlyDelaySeconds)
@@ -247,7 +295,6 @@ public sealed class GasProjectileSpec : IGasPoolable
         if (Definition.MaxRange > 0f && TravelledDistance >= Definition.MaxRange)
             IsExpired = true;
 
-        float totalLife = Definition.TotalLifetimeSeconds > 0f ? Definition.TotalLifetimeSeconds : 2.0f;
         float startSec = Definition.DamageStartSeconds > 0f ? Definition.DamageStartSeconds : 0f;
         float endSec = Definition.DamageEndSeconds > 0f ? Definition.DamageEndSeconds : startSec + 0.05f;
         float intervalSec = Definition.DamageIntervalSeconds > 0f
@@ -255,7 +302,22 @@ public sealed class GasProjectileSpec : IGasPoolable
             : MathF.Max(0.05f, endSec - startSec);
 
         bool firesNow = false;
-        if (impactTriggered || (ElapsedSeconds >= NextPulseSeconds && NextPulseSeconds <= endSec + 0.0001f))
+        bool sweep = Definition.UseXY && Definition.Continuous2D && Definition.TargetCatcher is CatchCircle2D;
+        if (sweep)
+        {
+            float from = ElapsedSeconds - deltaTime;
+            firesNow = endSec > startSec && from + _travelSeconds >= startSec && from < endSec;
+            if (firesNow)
+            {
+                float portion = _travelSeconds > 0 ? Math.Clamp((startSec - from) / _travelSeconds, 0, 1) : 0;
+                float until = _travelSeconds > 0 ? Math.Clamp((endSec - from) / _travelSeconds, 0, 1) : 1;
+                SweepEnd = PreviousOrigin + (Origin - PreviousOrigin) * until;
+                PreviousOrigin += (Origin - PreviousOrigin) * portion;
+                PulseCount++;
+            }
+        }
+        else if ((!Definition.UseXY || (ElapsedSeconds >= startSec && ElapsedSeconds < endSec))
+            && (impactTriggered || (ElapsedSeconds >= NextPulseSeconds && NextPulseSeconds <= endSec + 0.0001f)))
         {
             _hitThisPulse.Clear();
             PulseCount++;
@@ -274,6 +336,66 @@ public sealed class GasProjectileSpec : IGasPoolable
             IsExpired = true;
 
         return firesNow;
+    }
+
+    private static Float3 UnitXY(Float3 value)
+    {
+        float len = MathF.Sqrt(value.X * value.X + value.Y * value.Y);
+        return len > 1e-6f ? new Float3(value.X / len, value.Y / len, 0) : Float3.UnitX;
+    }
+
+    private bool MoveXY(GasProjectileDef def, IAbilitySystemComponent owner, float dt)
+    {
+        bool returning = def.ReturnAfter > 0 && ElapsedSeconds - dt + 1e-6f >= def.ReturnAfter;
+        bool impact = false;
+        if (returning || (def.MoveMode == GasProjectileMoveMode.Homing && HomingTarget != null &&
+            ElapsedSeconds >= def.FreeFlyDelaySeconds))
+        {
+            var target = ResolveTargetPosition(returning ? owner : HomingTarget!, Origin);
+            var offset = new Float3(target.X - Origin.X, target.Y - Origin.Y, 0);
+            float distance = Float3.Length(offset);
+            float travel = MathF.Max(0, def.MoveSpeed * dt);
+            impact = returning ? distance <= MathF.Max(def.ImpactRadius, travel)
+                : def.ImpactRadius > 0 && distance <= def.ImpactRadius;
+            if (returning && travel > distance && travel > 0) _travelSeconds *= distance / travel;
+            if (returning && impact) IsExpired = true;
+            if (distance > 1e-6f)
+            {
+                Float3 desired = offset / distance;
+                float turn = MathF.Atan2(Forward.X * desired.Y - Forward.Y * desired.X,
+                    Forward.X * desired.X + Forward.Y * desired.Y);
+                float limit = returning ? MathF.PI : MathF.Max(0, def.TurnRateDegPerSec) * Maths.Deg2Rad * dt;
+                var (sin, cos) = MathF.SinCos(Math.Clamp(turn, -limit, limit));
+                Forward = UnitXY(new Float3(Forward.X * cos - Forward.Y * sin, Forward.X * sin + Forward.Y * cos, 0));
+            }
+            _velocityXY = Forward * (returning && dt > 0 ? MathF.Min(def.MoveSpeed, distance / dt) : def.MoveSpeed);
+        }
+        Float3 gravity = Float3.UnitY * def.GravityY;
+        Float3 move = (_velocityXY + gravity * (.5f * dt)) * dt;
+        _velocityXY += gravity * dt;
+        float length = Float3.Length(move);
+        if (length <= 1e-6f) return impact;
+        float requested = length;
+        Float3 dir = Incoming = move / length;
+        Forward = UnitXY(_velocityXY);
+        if (def.MaxRange > 0) length = MathF.Min(length, MathF.Max(0, def.MaxRange - TravelledDistance));
+        float radius = def.TargetCatcher is CatchCircle2D circle ? MathF.Max(.001f, circle.Radius) : .001f;
+        if (def.Walls2D.Mask != 0 && owner.OwnerGameObject?.Scene is { IsDisposed: false } scene &&
+            scene.Physics2D.CircleCast(Origin.XY, radius, dir.XY, length, out var hit, def.Walls2D, QueryTriggerInteraction.Ignore))
+        {
+            length = MathF.Max(0, hit.Distance - .001f);
+            if (_bounces++ >= def.Bounces2D) IsExpired = true;
+            else
+            {
+                var normal = new Float3(hit.Normal.X, hit.Normal.Y, 0);
+                _velocityXY -= normal * (2 * Float3.Dot(_velocityXY, normal));
+                Forward = UnitXY(_velocityXY);
+            }
+        }
+        _travelSeconds *= length / requested;
+        Origin += dir * length;
+        TravelledDistance += length;
+        return impact;
     }
 
     private static Float3 SteerPlanar(Float3 current, Float3 desired, float maxAngleRad)
@@ -314,7 +436,8 @@ public sealed class GasProjectileSpec : IGasPoolable
         }
 
         if (followRotation && Owner.OwnerGameObject is { IsDisposed: false } rotGo)
-            Forward = NormalizePlanarOrDefault(rotGo.Transform.Forward);
+            Forward = Definition.UseXY ? UnitXY(rotGo.Transform.TransformDirection(Float3.UnitX))
+                : NormalizePlanarOrDefault(rotGo.Transform.Forward);
     }
 
     private static Float3 NormalizePlanarOrDefault(Float3 v)
@@ -356,9 +479,37 @@ public sealed class GasProjectileSpec : IGasPoolable
 /// </summary>
 public sealed class GasProjectileRunner
 {
-    private readonly GasObjectPool<GasProjectileSpec> _pool = new(static () => new GasProjectileSpec(), maxCapacity: 128, prewarm: 16);
+    private readonly GasObjectPool<GasProjectileSpec> _pool;
+
+    /// <summary>Retain up to 128 specs by default.</summary>
+    public GasProjectileRunner() : this(128) { }
+
+    /// <summary>Choose a retention limit for arenas with larger simultaneous volleys.</summary>
+    public GasProjectileRunner(int poolCapacity)
+    {
+        _pool = new(static () => new GasProjectileSpec(), maxCapacity: poolCapacity, prewarm: 16);
+    }
+
     private readonly List<GasProjectileSpec> _active = new(32);
     private readonly List<IAbilitySystemComponent> _targetScratch = new(64);
+
+    private readonly List<RaycastHit2D> _contacts = new(80);
+    private Collider2D[] _overlaps = new Collider2D[64];
+    private RaycastHit2D[] _casts = new RaycastHit2D[16];
+    private bool _ticking;
+    /// <summary>Number of continuous steps which filled a candidate buffer.</summary>
+    public int SaturatedSteps { get; private set; }
+
+    /// <summary>Preallocate larger continuous query buffers between ticks.</summary>
+    public void Reserve(int capacity)
+    {
+        if (_ticking) return;
+        capacity = Math.Clamp(capacity, 1, 8192);
+        if (capacity > _overlaps.Length) Array.Resize(ref _overlaps, capacity);
+        if (capacity > _casts.Length) Array.Resize(ref _casts, capacity);
+        _contacts.EnsureCapacity(capacity);
+        _targetScratch.EnsureCapacity(capacity);
+    }
 
     public int ActiveCount => _active.Count;
     public IReadOnlyList<GasProjectileSpec> ActiveProjectiles => _active;
@@ -384,49 +535,66 @@ public sealed class GasProjectileRunner
     public void Tick(float deltaTime)
     {
         int count = _active.Count;
-        if (count == 0 || deltaTime <= 0f)
-            return;
-
-        for (int i = count - 1; i >= 0; i--)
+        if (count == 0 || deltaTime <= 0f || _ticking) return;
+        _ticking = true;
+        try
         {
-            if (i >= _active.Count)
-                continue;
-            GasProjectileSpec spec = _active[i];
-            bool firesNow = spec.Step(deltaTime);
-            if (firesNow)
-                ResolvePulse(spec);
-
-            if (spec.IsExpired && i < _active.Count && ReferenceEquals(_active[i], spec))
+            // Callbacks may cancel, clear or spawn. No instance can return to the pool
+            // while the current dispatch still holds it. New shots start on the next tick.
+            for (int i = count - 1; i >= 0; i--)
             {
-                _active.RemoveAt(i);
-                _pool.Return(spec);
+                var spec = _active[i];
+                if (spec.Removed || !spec.Step(deltaTime)) continue;
+                var position = spec.Origin;
+                var direction = spec.Forward;
+                try { ResolvePulse(spec); }
+                finally
+                {
+                    if (!spec.IsExpired) spec.SetPose(position, direction);
+                    _contacts.Clear();
+                    _targetScratch.Clear();
+                }
             }
         }
+        finally
+        {
+            _ticking = false;
+            Compact();
+        }
+    }
+
+    private void Compact()
+    {
+        int write = 0;
+        for (int i = 0; i < _active.Count; i++)
+        {
+            var spec = _active[i];
+            if (spec.IsExpired || spec.Removed) _pool.Return(spec);
+            else _active[write++] = spec;
+        }
+        _active.RemoveRange(write, _active.Count - write);
     }
 
     public int CancelOwnedBy(IAbilitySystemComponent owner)
     {
-        if (owner == null) return 0;
         int cancelled = 0;
-        for (int i = _active.Count - 1; i >= 0; i--)
+        for (int i = 0; i < _active.Count; i++)
         {
-            GasProjectileSpec spec = _active[i];
-            if (ReferenceEquals(spec.Owner, owner))
+            var spec = _active[i];
+            if (!spec.Removed && ReferenceEquals(spec.Owner, owner))
             {
-                _active.RemoveAt(i);
-                _pool.Return(spec);
+                spec.Removed = true;
                 cancelled++;
             }
         }
+        if (!_ticking && cancelled != 0) Compact();
         return cancelled;
     }
 
     public void Clear()
     {
-        for (int i = _active.Count - 1; i >= 0; i--)
-            _pool.Return(_active[i]);
-        _active.Clear();
-        _targetScratch.Clear();
+        for (int i = 0; i < _active.Count; i++) _active[i].Removed = true;
+        if (!_ticking) Compact();
     }
 
     private void ResolvePulse(GasProjectileSpec spec)
@@ -437,19 +605,39 @@ public sealed class GasProjectileRunner
             return;
 
         _targetScratch.Clear();
-        def.TargetCatcher.CatchTargetsFromPose(owner, spec.Origin, spec.Forward, null, _targetScratch);
+        if (def.UseXY && def.Continuous2D && def.TargetCatcher is CatchCircle2D circle)
+        {
+            if (circle.Sweep(owner, spec.PreviousOrigin, spec.SweepEnd, spec.Incoming, _targetScratch, _contacts, _overlaps, _casts))
+                SaturatedSteps++;
+        }
+        else
+            def.TargetCatcher.CatchTargetsFromPose(owner, spec.Origin, spec.Forward, null, _targetScratch);
+        IAbilitySystemComponent? firstHit = null;
 
+        Float3 firstPoint = spec.Origin, firstNormal = default;
         int hits = 0;
         int targetCount = _targetScratch.Count;
-        for (int t = 0; t < targetCount; t++)
+        int maxContacts = def.UseXY && def.Continuous2D && def.TargetCatcher is CatchCircle2D
+            ? def.TargetCatcher.Filter.MaxTargets : 0;
+        for (int t = 0; t < targetCount && (maxContacts <= 0 || hits < maxContacts); t++)
         {
             IAbilitySystemComponent target = _targetScratch[t];
             if (spec.HasHitThisPulse(target))
                 continue;
+            bool blocked = false;
+            if (def.UseXY && target.OwnerGameObject?.GetComponent(typeof(IProjectileReceiver2D)) is IProjectileReceiver2D gate &&
+                !gate.AcceptProjectile(owner, out blocked)) continue;
             spec.MarkHitThisPulse(target);
+            if (_contacts.Count > t)
+            {
+                var hit = _contacts[t];
+                spec.SetPose(new Float3(hit.Point.X, hit.Point.Y, spec.Origin.Z), spec.Incoming);
+                spec.ImpactNormal = new Float3(hit.Normal.X, hit.Normal.Y, 0);
+                if (hits == 0) { firstPoint = spec.Origin; firstNormal = spec.ImpactNormal; }
+            }
 
-            bool appliedAny = false;
-            int effectCount = def.Effects.Count;
+            bool appliedAny = def.UseXY && (blocked || def.OnImpact != null || def.DestroyOnImpact);
+            int effectCount = blocked ? 0 : def.Effects.Count;
             for (int e = 0; e < effectCount; e++)
             {
                 GameplayEffect effect = def.Effects[e];
@@ -457,7 +645,8 @@ public sealed class GasProjectileRunner
 
                 GameplayEffectContext ctx = owner.MakeEffectContext(def.SourceAbility ?? def, owner.OwnerGameObject);
                 ctx.CustomData = def.CustomData;
-                if (GasWorld.Current.TargetQueryProvider is { } provider)
+                if (_contacts.Count > t) ctx.SetHitResult(spec.Origin, spec.ImpactNormal);
+                else if (GasWorld.Current.TargetQueryProvider is { } provider)
                     ctx.SetHitResult(provider.GetActorPosition(target), new Float3(0f, 1f, 0f));
                 else if (target.OwnerGameObject is { IsDisposed: false } targetGo)
                     ctx.SetHitResult(targetGo.Transform.Position, new Float3(0f, 1f, 0f));
@@ -471,11 +660,19 @@ public sealed class GasProjectileRunner
                 }
 
                 owner.ApplyGameplayEffectSpecToTarget(geSpec, target);
+                if (spec.Removed) return;
                 appliedAny = true;
             }
 
+            if (def.UseXY && def.OnTarget2D != null)
+            {
+                def.OnTarget2D(spec, target);
+                if (spec.Removed) return;
+                appliedAny = true;
+            }
             if (appliedAny)
             {
+                firstHit ??= target;
                 hits++;
                 if (def.HitCueTag.IsValid)
                 {
@@ -486,28 +683,37 @@ public sealed class GasProjectileRunner
                         Instigator = owner,
                         EffectCauser = owner.OwnerGameObject,
                         Location = spec.Origin,
-                        Normal = spec.Forward,
+                        Normal = _contacts.Count > t ? spec.ImpactNormal : spec.Forward,
                         HasLocation = true,
                         AbilityLevel = spec.Level,
                         StackCount = spec.PulseCount,
                     };
                     GameplayCueManager.Current.HandleCueTag(target, def.HitCueTag, GameplayCueTriggerPhase.OnExecute, in cueParams);
                 }
+                if (spec.Removed) return;
+                if (def.UseXY && def.DestroyOnImpact) break;
             }
         }
 
         _targetScratch.Clear();
 
+        if (_contacts.Count > 0 && hits > 0)
+        {
+            spec.SetPose(firstPoint, spec.Incoming);
+            spec.ImpactNormal = firstNormal;
+        }
         if (def.OnPulseEvaluated != null)
         {
             var report = new GasProjectilePulseReport(owner, def, spec.Origin, spec.Forward, spec.PulseCount, hits);
             def.OnPulseEvaluated.Invoke(report);
+            if (spec.Removed) return;
         }
 
         if (hits > 0)
         {
-            IAbilitySystemComponent? firstTarget = spec.HomingTarget;
+            IAbilitySystemComponent? firstTarget = def.UseXY ? firstHit : spec.HomingTarget;
             def.OnImpact?.Invoke(spec, firstTarget);
+            if (spec.Removed) return;
             if (def.ImpactChildProjectiles != null)
             {
                 for (int c = 0; c < def.ImpactChildProjectiles.Count; c++)

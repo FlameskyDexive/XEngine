@@ -10,6 +10,7 @@ using AsepriteDotNet.IO;
 
 using AsepriteDotNet.Aseprite.Types;
 using AsepriteDotNet.Common;
+using XEngine.Runtime;
 
 using LibraryFile = AsepriteDotNet.Aseprite.AsepriteFile;
 using LibrarySlice = AsepriteDotNet.Aseprite.Types.AsepriteSlice;
@@ -33,7 +34,7 @@ internal static class AsepriteDotNetReader
             document = FromLibrary(file);
             return true;
         }
-        catch
+        catch (Exception error) when (error is not OutOfMemoryException)
         {
             return false;
         }
@@ -45,7 +46,7 @@ internal static class AsepriteDotNetReader
         for (int i = 0; i < file.Tags.Length; i++)
         {
             LibraryTag tag = file.Tags[i];
-            tags[i] = new AsepriteTag(tag.Name, tag.From, tag.To);
+            tags[i] = new AsepriteTag(tag.Name, tag.From, tag.To, (AsepriteTagDirection)tag.LoopDirection, tag.Repeat);
         }
 
         var slices = new List<AsepriteSlice>(file.Slices.Length);

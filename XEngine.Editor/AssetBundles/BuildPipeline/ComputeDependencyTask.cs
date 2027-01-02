@@ -34,7 +34,10 @@ public sealed class ComputeDependencyTask : IBuildTask
             foreach (var guid in collection.BundleAssets[b])
             {
                 context.CancellationToken.ThrowIfCancellationRequested();
-                Guid[]? dependenciesForAsset = db.GetEntry(guid)?.Dependencies;
+                var entry = db.GetEntry(guid);
+                // Source textures invalidate the editor bake but are not runtime dependencies of the page.
+                if (entry?.ImporterType == nameof(Importers.SpriteAtlasImporter)) continue;
+                Guid[]? dependenciesForAsset = entry?.Dependencies;
                 if (dependenciesForAsset == null && db.TryGetParentGuid(guid, out Guid parentGuid))
                 {
                     var parentEntry = db.GetEntry(parentGuid);

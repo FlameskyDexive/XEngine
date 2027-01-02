@@ -10,6 +10,7 @@ using XEngine.PaperUI;
 using XEngine.PaperUI.LayoutEngine;
 using XEngine.Runtime;
 using XEngine.Runtime.Rendering;
+using XEngine.Runtime.Resources;
 using XEngine.Scribe;
 using PaperTextAlignment = XEngine.PaperUI.TextAlignment;
 
@@ -25,9 +26,10 @@ public sealed class RenderingDebuggerPanel : DockPanel
     private const float MinContentWidth = 300f;
     private static readonly string[] CategoryTitles =
     [
-        "Lighting", "Passes", "Virtual Geometry", "RTHandle", "Features", "Volume stack", "Volumes", "Physics 3D", "Ray Tracing"
+        "Lighting", "Passes", "Virtual Geometry", "RTHandle", "Features", "Volume stack", "Volumes", "Physics 3D", "Ray Tracing", "Physics 2D"
     ];
 
+    private static readonly string[] LightingViewNames2D = ["None", "First light group", "Last shadow mask"];
     private static readonly string[] RayTracingViewNames =
     [
         "None", "Ray-Traced Shadows", "Ray-Traced AO", "Ray-Traced Reflections", "Ray-Traced GI", "Path Tracing"
@@ -145,7 +147,26 @@ public sealed class RenderingDebuggerPanel : DockPanel
                     .TextColor(EditorTheme.Ink300).FontSize(EditorTheme.FontSizeSmall)
                     .Alignment(PaperTextAlignment.MiddleLeft);
 
-            if (section.Title == "Physics 3D")
+            if (section.Title == "Lighting")
+            {
+                EditorGUI.SettingsRow(paper, "rd_2d_view", "2D Debug View", () =>
+                    Origami.Dropdown(paper, "rd_2d_view_v", (int)RenderingDebugger.ActiveLightingView2D, v =>
+                    {
+                        RenderingDebugger.ActiveLightingView2D = (LightingDebugView2D)Math.Clamp(v, 0, LightingViewNames2D.Length - 1);
+                        EditorApplication.Instance?.InvalidateSurface(
+                            EditorSurfaceDirtyReason.SceneCamera | EditorSurfaceDirtyReason.ExplicitRepaint);
+                    }, LightingViewNames2D).Show());
+            }
+            else if (section.Title == "Physics 2D")
+            {
+                EditorGUI.SettingsToggle(paper, "rd_shapes_2d", "Draw shapes", s_shapes2D,
+                    v => s_shapes2D = v, separator: false, compact: true);
+                EditorGUI.SettingsToggle(paper, "rd_joints_2d", "Draw joints", s_joints2D,
+                    v => s_joints2D = v, separator: false, compact: true);
+                EditorGUI.SettingsToggle(paper, "rd_contacts_2d", "Draw contacts and normals", s_contacts2D,
+                    v => s_contacts2D = v, separator: false, compact: true);
+            }
+            else if (section.Title == "Physics 3D")
                 DrawPhysicsToggles(paper);
             else if (section.Title == "Ray Tracing")
                 DrawRayTracingControls(paper);
@@ -165,6 +186,25 @@ public sealed class RenderingDebuggerPanel : DockPanel
                         EditorSurfaceDirtyReason.SceneCamera | EditorSurfaceDirtyReason.ExplicitRepaint);
                 }, RayTracingViewNames).Show());
         }
+    }
+
+    private static bool s_shapes2D, s_joints2D, s_contacts2D;
+
+    internal static void DrawPhysics2D(Scene scene)
+    {
+        if (s_shapes2D || s_joints2D || s_contacts2D)
+            scene.ExistingPhysics2D?.DrawDebug(s_shapes2D, s_joints2D, s_contacts2D);
+    }
+
+    private static SectionData PhysicsSection2D()
+    {
+        PhysicsWorld2D? w = Scene.Current?.ExistingPhysics2D;
+        return new("Physics 2D", w == null ? ["No active Box2D world"] :
+        [
+            $"Step {w.StepCount}  bodies {w.BodyCount}  static colliders {w.StaticColliderCount}",
+            $"Joints {w.JointCount}  active {w.ActiveJointCount}  broken {w.BrokenJointCount}",
+            $"Contacts {w.ContactCount}  sensor overlaps {w.SensorOverlapCount}"
+        ], ["Draw shapes", "Draw joints", "Draw contacts and normals"]);
     }
 
     private void DrawPhysicsToggles(Paper paper)
@@ -201,6 +241,9 @@ public sealed class RenderingDebuggerPanel : DockPanel
         state["drawColliders"] = PhysicsDebugger.DrawColliders;
         state["drawContacts"] = PhysicsDebugger.DrawContacts;
         state["drawSleeping"] = PhysicsDebugger.DrawSleeping;
+        state["shapes2D"] = s_shapes2D;
+        state["joints2D"] = s_joints2D;
+        state["contacts2D"] = s_contacts2D;
         return true;
     }
 
@@ -220,6 +263,9 @@ public sealed class RenderingDebuggerPanel : DockPanel
             PhysicsDebugger.DrawContacts = contacts;
         if (state["drawSleeping"]?.GetValue<bool>() is bool sleeping)
             PhysicsDebugger.DrawSleeping = sleeping;
+        s_shapes2D = state["shapes2D"]?.GetValue<bool>() ?? false;
+        s_joints2D = state["joints2D"]?.GetValue<bool>() ?? false;
+        s_contacts2D = state["contacts2D"]?.GetValue<bool>() ?? false;
     }
 
     private static float FitSidebarWidth(float preferredWidth, float parentWidth)
@@ -234,6 +280,8 @@ public sealed class RenderingDebuggerPanel : DockPanel
             new("Lighting",
             [
                 $"Lights {snapshot.Lights}  dir {snapshot.DirectionalLights}  point {snapshot.PointLights}  spot {snapshot.SpotLights}",
+                $"2D lights {snapshot.VisibleLights2D}  culled {snapshot.CulledLights2D}  targets {snapshot.LightTargets2D}",
+                $"2D shadow quads {snapshot.ShadowQuads2D}  batches {snapshot.ShadowBatches2D}",
                 $"Casters {snapshot.ShadowCasters}  cascades {snapshot.ShadowCascades}",
                 $"Draws {snapshot.DrawCalls}  objects {snapshot.RenderablesDrawn}  overdraw proxy {snapshot.OverdrawProxy}"
             ]),
@@ -268,7 +316,8 @@ public sealed class RenderingDebuggerPanel : DockPanel
                 $"TLAS instances {snapshot.RtInstanceCount}  unique BLAS {snapshot.RtUniqueBlasCount}  AS memory {(snapshot.RtAccelStructMemoryBytes / 1024)} KB",
                 $"Sync {snapshot.RtSceneSyncMs:F2} ms  DispatchRays {snapshot.RtDispatchRaysCount}  PathTrace spp {snapshot.PathTraceAccumulatedSamples}",
                 $"Active effects mask 0x{snapshot.RtActiveEffectsMask:X}  debug view {snapshot.RtDebugView}"
-            ], ["Debug View", "Hardware", "BLAS", "TLAS", "Path Tracing"])
+            ], ["Debug View", "Hardware", "BLAS", "TLAS", "Path Tracing"]),
+            PhysicsSection2D()
         ];
 
     internal static int[] GetVisibleSectionIndices(SectionData[] sections, string? searchText)
@@ -297,12 +346,11 @@ public sealed class RenderingDebuggerPanel : DockPanel
 
     private void ResetDebugSettings()
     {
-        // Unity 7's DebugWindow exposes a toolbar Reset action that restores registered debug
-        // values and rebuilds the view. XEngine's current mutable rendering-debug controls are
-        // the three PhysicsDebugger overlays; resetting also clears the active search query.
+        s_shapes2D = s_joints2D = s_contacts2D = false;
         PhysicsDebugger.DrawColliders = false;
         PhysicsDebugger.DrawContacts = false;
         PhysicsDebugger.DrawSleeping = false;
+        RenderingDebugger.ActiveLightingView2D = LightingDebugView2D.None;
         RenderingDebugger.ActiveRayTracingView = RayTracingDebugView.None;
         _searchText = string.Empty;
         _selectedCategoryIndex = 0;

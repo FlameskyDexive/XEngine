@@ -1,9 +1,9 @@
 {
   "name": "com.xengine.2d.tilemap",
-  "version": "0.1.0",
-  "displayName": "2D Tilemap & Terrain Painter",
-  "description": "Paint connected terrains, manual atlas tiles and custom neighbour rules in a single package. Includes three starter brushes and a dockable tile painter.",
-  "keywords": ["xengine", "2d", "tilemap", "autotile", "terrain", "rule tile"],
+  "version": "0.2.1",
+  "displayName": "Tilemap",
+  "description": "Paint Tilemap layers in the Scene and Tile Palette. Share TileSets, author terrain and collision rules, set up Y sorting, animate tiles and place prefabs.",
+  "keywords": ["xengine", "2d", "tilemap", "autotile", "terrain", "rule tile", "animated tile", "prefab"],
   "installByDefault": false,
   "xengine": "0.1.0",
   "type": "package",

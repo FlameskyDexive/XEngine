@@ -140,7 +140,7 @@ public class DependencyGraph
         => GetTransitiveDependencies(roots, include: null);
 
     /// <summary>Excluded nodes also stop traversal of their outgoing edges.</summary>
-    internal HashSet<Guid> GetTransitiveDependencies(IEnumerable<Guid> roots, Predicate<Guid>? include)
+    internal HashSet<Guid> GetTransitiveDependencies(IEnumerable<Guid> roots, Predicate<Guid>? include, Predicate<Guid>? expand = null)
     {
         var visited = new HashSet<Guid>();
         var queue = new Queue<Guid>(roots);
@@ -148,7 +148,7 @@ public class DependencyGraph
         {
             Guid current = queue.Dequeue();
             if (include != null && !include(current)) continue;
-            if (!visited.Add(current)) continue;
+            if (!visited.Add(current) || expand != null && !expand(current)) continue;
             foreach (Guid dep in GetDependencies(current))
                 queue.Enqueue(dep);
         }

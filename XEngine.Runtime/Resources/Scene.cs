@@ -300,6 +300,11 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         }
     }
 
+    // Debug overlays must not activate physics in an otherwise empty scene.
+    internal PhysicsWorld2D? ExistingPhysics2D => !RuntimeFeatureSwitches.IsPhysics2DEnabled
+        ? null
+        : UsesSharedPhysics2D ? SceneManager.DefaultPhysics2D : _physics2D as PhysicsWorld2D;
+
     /// <summary>Per-scene or shared default Box2D world. Independent of <see cref="Physics"/> (Jitter3D).</summary>
     public PhysicsWorld2D Physics2D
     {
@@ -1411,7 +1416,7 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
         if (RuntimeFeatureSwitches.IsPhysics2DEnabled)
         {
-            PhysicsWorld2D? world2D = UsesSharedPhysics2D ? SceneManager.DefaultPhysics2D : _physics2D as PhysicsWorld2D;
+            PhysicsWorld2D? world2D = ExistingPhysics2D;
             if (world2D != null)
                 try { world2D.Update(); }
                 catch (Exception ex) { Debug.LogError($"[Physics2D] Step threw and was skipped this frame: {ex.Message}\n{ex.StackTrace}"); }
@@ -1470,7 +1475,20 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         RenderStats.BeginRenderCollect();
         try
         {
-        SpriteRendererRegistry.BeginCollect();
+            using var sprites = new SpriteRendererRegistry.CollectionScope();
+            CollectRenderablesCore(camera, renderables, lights, includeOffscreen);
+            SpriteRendererRegistry.EndCollect(renderables);
+        }
+        finally
+        {
+            RenderStats.EndRenderCollect();
+        }
+    }
+
+    // The caller owns the sprite scope. Additive scenes share one camera-wide sort and batch pass.
+    internal void CollectRenderablesCore(Camera camera, List<IRenderable> renderables,
+        List<IRenderableLight> lights, bool includeOffscreen)
+    {
         // LOD groups choose their levels before renderables are collected. World-space offscreen
         // collection (SurfaceCache GI) uses each group's stable GlobalIlluminationLOD and restores
         // the camera's active LOD state afterwards without dirtying static batches.
@@ -1511,12 +1529,6 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
             _staticBatchingActive = false;
             if (includeOffscreen)
                 LodGroupRegistry.RestoreForCameraSilently(camera);
-        }
-        SpriteRendererRegistry.EndCollect(renderables);
-        }
-        finally
-        {
-            RenderStats.EndRenderCollect();
         }
     }
 

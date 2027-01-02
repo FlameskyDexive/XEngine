@@ -1,6 +1,6 @@
 {
   "name": "com.xengine.gas",
-  "version": "0.3.0",
+  "version": "0.4.1",
   "displayName": "Game Ability System (GAS)",
   "description": "Data-driven combat and gameplay ability framework for XEngine: hierarchical ref-counted GameplayTags, deterministic AttributeSets & Aggregators, GameplayEffects with MMC/GEEC/Stacking/Expiration, XTask-powered Abilities & TimelineAbilities, GameplayCues, and native OrigamiUI editor tools. Official optional package: listed in Package Manager, not mounted until installed.",
   "installByDefault": false,

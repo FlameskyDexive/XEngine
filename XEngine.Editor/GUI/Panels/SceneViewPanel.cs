@@ -90,7 +90,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     // Release them before a hot-reload so they don't pin the script AssemblyLoadContext.
     public void OnScriptReloadCleanup()
     {
-        if (ActiveSceneViewEditor is ColliderSceneEditor) DeactivateSceneViewEditor();
+        if (ActiveSceneViewEditor is ColliderSceneEditor or Joint2DSceneEditor or SpriteSkinSceneEditor) DeactivateSceneViewEditor();
         StopTransformDrag();
         _editorCamera?.ReleaseSceneReferences();
         ActiveCamera = null;
@@ -165,10 +165,27 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
     internal static void ToggleColliderEditor(MonoBehaviour component)
     {
-        if (!ColliderSceneEditor.CanEdit(component) || !IsInOpenScene(component.Scene) ||
+        if (!ColliderSceneEditor.CanEdit(component)) return;
+        ToggleComponentEditor(component, ActiveSceneViewEditor is ColliderSceneEditor edit && edit.Target == component);
+    }
+
+    internal static void ToggleJointEditor(Joint2D joint)
+    {
+        if (joint.IsDisposed || Application.IsPlaying) return;
+        ToggleComponentEditor(joint, ActiveSceneViewEditor is Joint2DSceneEditor edit && edit.Target == joint);
+    }
+
+    internal static void ToggleSkinEditor(SpriteSkin skin)
+    {
+        if (skin.IsDisposed || Application.IsPlaying) return;
+        ToggleComponentEditor(skin, ActiveSceneViewEditor is SpriteSkinSceneEditor edit && edit.Target == skin);
+    }
+
+    private static void ToggleComponentEditor(MonoBehaviour component, bool editing)
+    {
+        if (!IsInOpenScene(component.Scene) ||
             Selection.Count != 1 || !Selection.IsSelected(component.GameObject) ||
             component.GameObject.GetComponentByIdentifier(component.Identifier) != component) return;
-        bool editing = ActiveSceneViewEditor is ColliderSceneEditor current && current.Target == component;
         DeactivateSceneViewEditor();
         if (!editing)
         {
@@ -178,7 +195,12 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                 panel._gizmoActive = false;
             }
             ActiveSceneViewTarget = component.GameObject;
-            ActiveSceneViewEditor = new ColliderSceneEditor(component);
+            ActiveSceneViewEditor = component switch
+            {
+                Joint2D joint => new Joint2DSceneEditor(joint),
+                SpriteSkin skin => new SpriteSkinSceneEditor(skin),
+                _ => new ColliderSceneEditor(component)
+            };
         }
         InvalidateAll();
     }
@@ -187,8 +209,16 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     {
         var selectedGO = Selection.GetSelected<GameObject>().FirstOrDefault();
         if (ActiveSceneViewEditor is ColliderSceneEditor edit &&
-            (Selection.Count != 1 || edit.Target.IsDisposed || !IsInOpenScene(edit.Target.Scene) ||
+            (Selection.Count != 1 || !ColliderSceneEditor.CanEdit(edit.Target) || !IsInOpenScene(edit.Target.Scene) ||
              selectedGO?.GetComponentByIdentifier(edit.Target.Identifier) != edit.Target))
+            DeactivateSceneViewEditor();
+        if (ActiveSceneViewEditor is Joint2DSceneEditor tool &&
+            (Selection.Count != 1 || tool.Target.IsDisposed || !IsInOpenScene(tool.Target.Scene) ||
+             selectedGO?.GetComponentByIdentifier(tool.Target.Identifier) != tool.Target))
+            DeactivateSceneViewEditor();
+        if (ActiveSceneViewEditor is SpriteSkinSceneEditor skin &&
+            (Selection.Count != 1 || skin.Target.IsDisposed || !IsInOpenScene(skin.Target.Scene) ||
+             selectedGO?.GetComponentByIdentifier(skin.Target.Identifier) != skin.Target))
             DeactivateSceneViewEditor();
         if (selectedGO == null || selectedGO == ActiveSceneViewTarget)
         {
@@ -951,6 +981,8 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                     Rect viewport = new Rect(0, 0, (float)viewSize.X, (float)viewSize.Y);
                     if (activeSceneEditor is ColliderSceneEditor colliderEditor)
                         colliderEditor.Snap = _settings.MoveSnapEnabled || Input.IsCtrlPressed ? _settings.MoveSnapSizes : Float3.Zero;
+                    else if (activeSceneEditor is Joint2DSceneEditor jointEditor)
+                        jointEditor.Snap = _settings.MoveSnapEnabled || Input.IsCtrlPressed ? _settings.MoveSnapSizes : Float3.Zero;
                     sceneEditorConsumedInput = activeSceneEditor.OnSceneInput(cam, scene, viewport, mouseRay, mouseLocal, isHovered);
                 }
             }
@@ -1132,6 +1164,10 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                             // A shared tool may receive input from several views before Paper paints.
                             if (sceneEditorOverlay is ColliderSceneEditor collider)
                                 collider.DrawOverlayForCamera(canvas2, r2, _editorCamera.Camera);
+                            else if (sceneEditorOverlay is Joint2DSceneEditor joint)
+                                joint.DrawOverlayForCamera(canvas2, r2, _editorCamera.Camera);
+                            else if (sceneEditorOverlay is SpriteSkinSceneEditor skin)
+                                skin.DrawOverlayForCamera(canvas2, r2, _editorCamera.Camera);
                             else
                                 sceneEditorOverlay.DrawOverlay(canvas2, r2);
                         });
@@ -2184,7 +2220,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
     private void SetHandTool()
     {
-        if (ActiveSceneViewEditor is ColliderSceneEditor) DeactivateSceneViewEditor();
+        if (ActiveSceneViewEditor is ColliderSceneEditor or Joint2DSceneEditor or SpriteSkinSceneEditor) DeactivateSceneViewEditor();
         StopTransformDrag();
         _rectToolActive = false;
         _handToolActive = true;
@@ -2194,7 +2230,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
     private void SetGizmoMode(Gizmo.TransformGizmoMode mode)
     {
-        if (ActiveSceneViewEditor is ColliderSceneEditor) DeactivateSceneViewEditor();
+        if (ActiveSceneViewEditor is ColliderSceneEditor or Joint2DSceneEditor or SpriteSkinSceneEditor) DeactivateSceneViewEditor();
         StopTransformDrag();
         _handToolActive = false;
         _rectToolActive = false;
@@ -2205,7 +2241,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
     private void SetRectTool()
     {
-        if (ActiveSceneViewEditor is ColliderSceneEditor) DeactivateSceneViewEditor();
+        if (ActiveSceneViewEditor is ColliderSceneEditor or Joint2DSceneEditor or SpriteSkinSceneEditor) DeactivateSceneViewEditor();
         StopTransformDrag();
         _handToolActive = false;
         _rectToolActive = true;
@@ -2431,6 +2467,12 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             (s_openPanels.Count <= 1 || edit.OwnsDrag(_editorCamera?.Camera)))
             DeactivateSceneViewEditor();
         StopTransformDrag();
+        if (ActiveSceneViewEditor is Joint2DSceneEditor joint &&
+            (s_openPanels.Count <= 1 || joint.OwnsDrag(_editorCamera?.Camera)))
+            DeactivateSceneViewEditor();
+        if (ActiveSceneViewEditor is SpriteSkinSceneEditor skin &&
+            (s_openPanels.Count <= 1 || skin.OwnsDrag(_editorCamera?.Camera)))
+            DeactivateSceneViewEditor();
         _debugModePopup?.Release();
         _drawModesPopup?.Release();
         _toolsPopup?.Release();

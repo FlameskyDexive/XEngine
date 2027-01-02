@@ -40,10 +40,11 @@ public sealed class GameplayEffectSpec : IAggregatorModifierEvaluator
 {
     private Dictionary<GameplayTag, float>? _setByCallerByTag;
     private Dictionary<string, float>? _setByCallerByName;
-    private Dictionary<string, float>? _sourceCurrentSnapshot;
-    private Dictionary<string, float>? _sourceBaseSnapshot;
-    private Dictionary<string, float>? _targetCurrentSnapshot;
-    private Dictionary<string, float>? _targetBaseSnapshot;
+    // Effects can escape through cues and callbacks. Keep snapshots owned by the spec,
+    // storing both values together and only allocating entries for actual attributes.
+    private readonly record struct Capture(string Name, float Current, float Base);
+    private Capture[] _source = Array.Empty<Capture>();
+    private Capture[] _target = Array.Empty<Capture>();
 
     public GameplayEffectSpec(
         GameplayEffect effect,
@@ -149,28 +150,35 @@ public sealed class GameplayEffectSpec : IAggregatorModifierEvaluator
         return false;
     }
 
+    private static Capture[] Snapshot(AttributeSetContainer attributes, Capture[] storage)
+    {
+        var sets = attributes.Sets;
+        int count = 0;
+        for (int i = 0; i < sets.Count; i++) count += sets[i].Attributes.Count;
+        if (storage.Length != count) storage = count == 0 ? Array.Empty<Capture>() : new Capture[count];
+        int entry = 0;
+        for (int i = 0; i < sets.Count; i++)
+        {
+            var items = sets[i].Attributes;
+            for (int j = 0; j < items.Count; j++)
+            {
+                var attribute = items[j];
+                storage[entry++] = new Capture(attribute.FullName, attribute.CurrentValue, attribute.BaseValue);
+            }
+        }
+        return storage;
+    }
+
     public void CaptureSourceSnapshot()
     {
-        if (Source == null) return;
-        _sourceCurrentSnapshot ??= new Dictionary<string, float>(16, StringComparer.OrdinalIgnoreCase);
-        _sourceBaseSnapshot ??= new Dictionary<string, float>(16, StringComparer.OrdinalIgnoreCase);
-        Source.Attributes.CaptureCurrentSnapshot(_sourceCurrentSnapshot);
-        Source.Attributes.CaptureBaseSnapshot(_sourceBaseSnapshot);
+        if (Source != null) _source = Snapshot(Source.Attributes, _source);
     }
 
     public void CaptureTargetSnapshot()
     {
         if (Owner == null) return;
-        if (ReferenceEquals(Owner, Source) && _sourceCurrentSnapshot != null && _sourceBaseSnapshot != null)
-        {
-            _targetCurrentSnapshot = _sourceCurrentSnapshot;
-            _targetBaseSnapshot = _sourceBaseSnapshot;
-            return;
-        }
-        _targetCurrentSnapshot ??= new Dictionary<string, float>(16, StringComparer.OrdinalIgnoreCase);
-        _targetBaseSnapshot ??= new Dictionary<string, float>(16, StringComparer.OrdinalIgnoreCase);
-        Owner.Attributes.CaptureCurrentSnapshot(_targetCurrentSnapshot);
-        Owner.Attributes.CaptureBaseSnapshot(_targetBaseSnapshot);
+        if (ReferenceEquals(Owner, Source)) _target = _source;
+        else _target = Snapshot(Owner.Attributes, ReferenceEquals(_target, _source) ? Array.Empty<Capture>() : _target);
     }
 
     public bool TryGetCapturedAttributeValue(
@@ -187,29 +195,17 @@ public sealed class GameplayEffectSpec : IAggregatorModifierEvaluator
         if (captureType == AttributeCaptureType.Snapshot)
         {
             string fullName = attrRef.FullName;
-            Dictionary<string, float>? curMap = captureSource == AttributeCaptureSource.Source
-                ? _sourceCurrentSnapshot
-                : _targetCurrentSnapshot;
-            Dictionary<string, float>? baseMap = captureSource == AttributeCaptureSource.Source
-                ? _sourceBaseSnapshot
-                : _targetBaseSnapshot;
-
-            if (curMap == null || baseMap == null)
-                return false;
-
-            switch (valueSource)
+            var values = captureSource == AttributeCaptureSource.Source ? _source : _target;
+            for (int i = values.Length - 1; i >= 0; --i)
             {
-                case AttributeCaptureValueSource.CurrentValue:
-                    return curMap.TryGetValue(fullName, out value);
-                case AttributeCaptureValueSource.BaseValue:
-                    return baseMap.TryGetValue(fullName, out value);
-                case AttributeCaptureValueSource.BonusValue:
-                    if (curMap.TryGetValue(fullName, out float c) && baseMap.TryGetValue(fullName, out float b))
-                    {
-                        value = c - b;
-                        return true;
-                    }
-                    return false;
+                ref readonly var capture = ref values[i];
+                if (!string.Equals(capture.Name, fullName, StringComparison.OrdinalIgnoreCase)) continue;
+                switch (valueSource)
+                {
+                    case AttributeCaptureValueSource.CurrentValue: value = capture.Current; return true;
+                    case AttributeCaptureValueSource.BaseValue: value = capture.Base; return true;
+                    case AttributeCaptureValueSource.BonusValue: value = capture.Current - capture.Base; return true;
+                }
             }
             return false;
         }

@@ -22,7 +22,15 @@ public static class AssetDatabase
 
     /// <summary>The current asset database implementation. Set this before serializing/deserializing
     /// objects that contain asset references.</summary>
-    public static AssetBackendBase? Current { get; set; }
+    public static AssetBackendBase? Current
+    {
+        get;
+        set
+        {
+            if (field != null && !ReferenceEquals(field, value)) SpriteAtlas.SetPages([]);
+            field = value;
+        }
+    }
     private static readonly Profiling.ProfilerMarker s_resolve = new("AssetDatabase.Get");
 
     /// <summary>Resolves an asset by ID. Checks built-in assets first, then the current database.</summary>

@@ -38,7 +38,11 @@ public static class AssetLoader
     internal static void Prefetch(Guid id)
     {
         if (!AssetLoadingConfig.AsyncEnabled || !AssetLoadingConfig.PreloadDependencies ||
-            AssetDatabase.Current is not { } backend || backend.GetCached(id) != null) return;
+            AssetDatabase.Current is not { } backend) return;
+        // Only redirect the speculative texture request from the sprite being streamed.
+        // Its AssetRef still resolves the original on demand, e.g. for a tiled renderer.
+        if (IsStreaming) id = Resources.SpriteAtlas.ResolvePrefetch(_streamingAsset, id);
+        if (backend.GetCached(id) != null) return;
         lock (_lock)
         {
             if (_dependencies.Count < 4096 && !_queued.Contains(id) && _prefetched.Add(id))
@@ -85,7 +89,8 @@ public static class AssetLoader
     [ThreadStatic] private static bool _isLoaderThread;
 #endif
 
-    [ThreadStatic] internal static bool IsStreaming;
+    [ThreadStatic] private static Guid _streamingAsset;
+    internal static bool IsStreaming => _streamingAsset != Guid.Empty;
 
 #if XENGINE_WEB
     internal static bool UsesBackgroundThread => false;
@@ -319,11 +324,11 @@ public static class AssetLoader
     private static EngineObject? LoadNow(Guid id, bool stream = false)
     {
         EngineObject? result = null;
-        bool previous = IsStreaming;
-        IsStreaming = stream;
+        Guid previous = _streamingAsset;
+        _streamingAsset = stream ? id : default;
         try { result = AssetDatabase.Get(id); }
         catch (Exception ex) { Debug.LogError($"[AssetLoader] Failed to load asset {id}: {ex}"); }
-        finally { IsStreaming = previous; }
+        finally { _streamingAsset = previous; }
 
         lock (_lock)
         {

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using XEngine.Runtime.Resources;
 
 namespace XEngine.Runtime.Rendering;
 
@@ -20,7 +21,9 @@ public readonly struct SpriteInstanceRecord
         int localSortingLayer = 0,
         int localSortingOrder = 0,
         float localDistance = 0f,
-        SpriteMaskInteraction maskInteraction = SpriteMaskInteraction.None)
+        SpriteMaskInteraction maskInteraction = SpriteMaskInteraction.None,
+        int layerIndex = 0,
+        uint renderingLayerMask = uint.MaxValue)
     {
         RendererId = rendererId;
         SortingLayer = sortingLayer;
@@ -33,6 +36,8 @@ public readonly struct SpriteInstanceRecord
         LocalSortingOrder = localSortingOrder;
         LocalDistance = localDistance;
         MaskInteraction = maskInteraction;
+        LayerIndex = layerIndex;
+        RenderingLayerMask = renderingLayerMask;
     }
 
     public int RendererId { get; }
@@ -46,6 +51,27 @@ public readonly struct SpriteInstanceRecord
     public int LocalSortingOrder { get; }
     public float LocalDistance { get; }
     public SpriteMaskInteraction MaskInteraction { get; }
+    public int LayerIndex { get; }
+    public uint RenderingLayerMask { get; }
+    internal int SourceIndex { get; init; }
+    internal Dictionary<string, AssetRef<Texture2D>>? SecondaryTextures { get; init; }
+}
+
+/// <summary>First incompatible state at each boundary. Total equals the number of additional batches.</summary>
+public struct SpriteBatchBreaks
+{
+    public int Material, Texture, SecondaryTextures, Mask, Layer, RenderingLayers, Sorting;
+
+    internal void Add(in SpriteBatchBreaks value)
+    {
+        Material += value.Material;
+        Texture += value.Texture;
+        SecondaryTextures += value.SecondaryTextures;
+        Mask += value.Mask;
+        Layer += value.Layer;
+        RenderingLayers += value.RenderingLayers;
+        Sorting += value.Sorting;
+    }
 }
 
 /// <summary>A run of sorted instances that share material, atlas, and compatible sort/mask state.</summary>
@@ -78,31 +104,38 @@ public readonly struct SpriteBatchRange
 /// </summary>
 public sealed class SpriteBatchCollector
 {
-    private static readonly SpriteSortComparer Comparer = new();
+    // The IComparer overload of Array.Sort creates a Comparison delegate on each call.
+    private static readonly Comparison<SpriteInstanceRecord> Compare = CompareSprites;
 
-    private readonly List<SpriteInstanceRecord> _items = new();
     private readonly List<SpriteBatchRange> _batches = new();
     private SpriteInstanceRecord[] _sorted = Array.Empty<SpriteInstanceRecord>();
     private int _count;
+    private bool _ordered;
 
     public int InstanceCount => _count;
     public int BatchCount => _batches.Count;
     public SpriteInstanceRecord[] Sorted => _sorted;
     public IReadOnlyList<SpriteBatchRange> Batches => _batches;
+    public int AtlasSwitches { get; private set; }
+    public SpriteBatchBreaks Breaks { get; private set; }
 
     public void Begin()
     {
+        Array.Clear(_sorted, 0, _count);
         _count = 0;
+        _ordered = true;
+        Breaks = default;
+        AtlasSwitches = 0;
         _batches.Clear();
     }
 
     public void Add(in SpriteInstanceRecord record)
     {
-        if (_count == _items.Count)
-            _items.Add(record);
-        else
-            _items[_count] = record;
-        _count++;
+        if (_count == _sorted.Length)
+            Array.Resize(ref _sorted, Math.Max(32, _count * 2));
+        if (_ordered && _count > 0 && CompareSprites(_sorted[_count - 1], record) > 0)
+            _ordered = false;
+        _sorted[_count++] = record;
     }
 
     public void SortAndBatch() => SortAndBatch(splitBySortOrder: false);
@@ -112,45 +145,43 @@ public sealed class SpriteBatchCollector
     /// When <paramref name="splitBySortOrder"/> is true (mixed scenes containing non-instanced
     /// renderables such as Spine skeletons, SpriteMasks, SortingGroups, or Sliced sprites),
     /// batches also break whenever sorting layer, sorting order, group, or depth plane changes
-    /// so external renderables can interleave cleanly in <see cref="RenderPipeline.SortRenderables"/>.
+    /// so external renderables can interleave cleanly in <c>RenderPipeline.SortRenderables</c>.
     /// </summary>
     public void SortAndBatch(bool splitBySortOrder)
     {
         _batches.Clear();
-        if (_count == 0)
+        AtlasSwitches = 0;
+        Breaks = default;
+        if (_count == 0) return;
+        if (!_ordered)
         {
-            _sorted = Array.Empty<SpriteInstanceRecord>();
-            return;
+            _sorted.AsSpan(0, _count).Sort(Compare);
+            _ordered = true;
         }
 
-        if (_sorted.Length < _count)
-            _sorted = new SpriteInstanceRecord[_count];
-
-        for (int i = 0; i < _count; i++)
-            _sorted[i] = _items[i];
-
-        Array.Sort(_sorted, 0, _count, Comparer);
-
+        SpriteBatchBreaks breaks = default;
         int start = 0;
         SpriteInstanceRecord first = _sorted[0];
         for (int i = 1; i < _count; i++)
         {
             SpriteInstanceRecord current = _sorted[i];
-            bool canMerge = current.MaterialId == first.MaterialId
-                && current.AtlasId == first.AtlasId
-                && current.MaskInteraction == first.MaskInteraction;
-
-            if (canMerge && splitBySortOrder)
-            {
-                canMerge = current.SortingLayer == first.SortingLayer
-                    && current.SortingOrder == first.SortingOrder
-                    && current.SortingGroupId == first.SortingGroupId
-                    && (current.SortingGroupId == 0 || (current.LocalSortingLayer == first.LocalSortingLayer && current.LocalSortingOrder == first.LocalSortingOrder))
-                    && MathF.Abs(current.Distance - first.Distance) <= 1e-5f;
-            }
-
-            if (canMerge)
-                continue;
+            // A material change may also switch pages. Count both observations, but
+            // report only the first mismatch as the reason for opening a new batch.
+            bool switchPage = current.AtlasId != first.AtlasId;
+            if (switchPage) AtlasSwitches++;
+            if (current.MaterialId != first.MaterialId) breaks.Material++;
+            else if (switchPage) breaks.Texture++;
+            else if (current.MaskInteraction != first.MaskInteraction) breaks.Mask++;
+            else if (current.LayerIndex != first.LayerIndex) breaks.Layer++;
+            else if (current.RenderingLayerMask != first.RenderingLayerMask) breaks.RenderingLayers++;
+            else if (!SameTextures(current.SecondaryTextures, first.SecondaryTextures)) breaks.SecondaryTextures++;
+            else if (splitBySortOrder && (current.SortingLayer != first.SortingLayer
+                || current.SortingOrder != first.SortingOrder || current.SortingGroupId != first.SortingGroupId
+                || current.Distance != first.Distance
+                || (current.SortingGroupId != 0 && (current.LocalSortingLayer != first.LocalSortingLayer
+                    || current.LocalSortingOrder != first.LocalSortingOrder || current.LocalDistance != first.LocalDistance))))
+                breaks.Sorting++;
+            else continue;
 
             _batches.Add(new SpriteBatchRange(start, i - start, first.MaterialId, first.AtlasId, first.MaskInteraction));
             start = i;
@@ -158,31 +189,50 @@ public sealed class SpriteBatchCollector
         }
 
         _batches.Add(new SpriteBatchRange(start, _count - start, first.MaterialId, first.AtlasId, first.MaskInteraction));
+        Breaks = breaks;
     }
 
-    private sealed class SpriteSortComparer : IComparer<SpriteInstanceRecord>
+    private static bool SameTextures(Dictionary<string, AssetRef<Texture2D>>? a,
+        Dictionary<string, AssetRef<Texture2D>>? b)
     {
-        public int Compare(SpriteInstanceRecord x, SpriteInstanceRecord y)
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null || a.Count != b.Count) return false;
+        // A custom comparer (e.g. OrdinalIgnoreCase) could alias distinct shader names.
+        if (b.Comparer != EqualityComparer<string>.Default && b.Comparer != StringComparer.Ordinal) return false;
+        // Dictionary order is not binding order. Compare the exact slot and resource,
+        // including unresolved asset IDs, without forcing a load or trusting a hash.
+        foreach (var entry in a)
         {
-            int c = x.SortingLayer.CompareTo(y.SortingLayer);
-            if (c != 0) return c;
-            c = x.SortingOrder.CompareTo(y.SortingOrder);
-            if (c != 0) return c;
-            // Back-to-front painter's order: farther sprites draw before closer ones.
-            c = y.Distance.CompareTo(x.Distance);
-            if (c != 0) return c;
-            c = x.SortingGroupId.CompareTo(y.SortingGroupId);
-            if (c != 0) return c;
-            if (x.SortingGroupId != 0)
-            {
-                c = x.LocalSortingLayer.CompareTo(y.LocalSortingLayer);
-                if (c != 0) return c;
-                c = x.LocalSortingOrder.CompareTo(y.LocalSortingOrder);
-                if (c != 0) return c;
-                c = y.LocalDistance.CompareTo(x.LocalDistance);
-                if (c != 0) return c;
-            }
-            return x.RendererId.CompareTo(y.RendererId);
+            var texture = entry.Value.ResWeak;
+            if (!b.TryGetValue(entry.Key, out var other)
+                || !ReferenceEquals(texture, other.ResWeak)
+                || entry.Value.AssetID != other.AssetID
+                // Pending runtime uploads have neither a ready texture nor a GUID.
+                || (texture is null && (entry.Value.IsRuntimeResource || other.IsRuntimeResource))) return false;
         }
+        return true;
+    }
+
+    private static int CompareSprites(SpriteInstanceRecord x, SpriteInstanceRecord y)
+    {
+        int c = x.SortingLayer.CompareTo(y.SortingLayer);
+        if (c != 0) return c;
+        c = x.SortingOrder.CompareTo(y.SortingOrder);
+        if (c != 0) return c;
+        // Back-to-front painter's order: farther sprites draw before closer ones.
+        c = y.Distance.CompareTo(x.Distance);
+        if (c != 0) return c;
+        c = x.SortingGroupId.CompareTo(y.SortingGroupId);
+        if (c != 0) return c;
+        if (x.SortingGroupId != 0)
+        {
+            c = x.LocalSortingLayer.CompareTo(y.LocalSortingLayer);
+            if (c != 0) return c;
+            c = x.LocalSortingOrder.CompareTo(y.LocalSortingOrder);
+            if (c != 0) return c;
+            c = y.LocalDistance.CompareTo(x.LocalDistance);
+            if (c != 0) return c;
+        }
+        return x.RendererId.CompareTo(y.RendererId);
     }
 }

@@ -45,7 +45,7 @@ public partial class ColliderSceneEditor
             Row("_size", "inspector.size", () =>
                 Origami.Float2Field(paper, id + "_dimensions", box2.Size, v =>
                     box2.Size = new Float2(MathF.Max(v.X, MinSize), MathF.Max(v.Y, MinSize))).Show());
-        else if (Target is PolygonCollider2D or EdgeCollider2D)
+        else if (Target is PolygonCollider2D or EdgeCollider2D or ShadowCaster2D)
             Origami.Label(paper, id + "_path", Loc.Get("inspector.collider.points")).Show();
         else if (Target is not MeshCollider)
         {
@@ -70,7 +70,7 @@ public partial class ColliderSceneEditor
                         (current with { Size = size }).Apply(component);
                     }).Show());
         }
-        if (Target is not (PolygonCollider2D or EdgeCollider2D or MeshCollider))
+        if (Target is not (PolygonCollider2D or EdgeCollider2D or ShadowCaster2D or MeshCollider))
             Origami.Label(paper, id + "_hint", Loc.Get("inspector.collider.symmetric")).Show();
         Origami.Button(paper, id + "_finish", Loc.Get("inspector.collider.finish"),
             () =>

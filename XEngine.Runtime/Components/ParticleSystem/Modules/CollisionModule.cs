@@ -15,7 +15,9 @@ namespace XEngine.Runtime.ParticleSystem.Modules;
 public enum CollisionMode
 {
     World,  // Collide with physics world
-    Planes  // Collide with simple planes
+    Planes, // Collide with simple planes
+    /// <summary>Sweep each particle against the owning scene's XY physics world.</summary>
+    World2D
 }
 
 /// <summary>
@@ -48,6 +50,14 @@ public class CollisionModule : ParticleSystemModule
 
     // Layer filtering for world collision
     public LayerMask CollidesWith = LayerMask.Everything;
+
+    /// <summary>Sensor filtering for World2D. The radius is in world units, zero selects a ray.</summary>
+    public QueryTriggerInteraction Triggers2D = QueryTriggerInteraction.Ignore;
+
+    /// <summary>Maximum contacts in a substep. One keeps the classic stop-at-impact response.</summary>
+    public int MaxImpacts2D = 1;
+    /// <summary>Reflect velocities in the moving rigid body's frame.</summary>
+    public bool RelativeVelocity2D = true;
 
     // Voxel settings for optimization
     public float VoxelSize = 1.0f;        // Size of spatial voxels for approximation
@@ -91,9 +101,65 @@ public class CollisionModule : ParticleSystemModule
     [NonSerialized]
     private readonly List<uint> _collided = new();
 
-    /// <summary>RandomSeed of every particle that hit something during the last
-    /// <see cref="UpdateCollisions"/> call. Consumed by the sub-emitter module.</summary>
+    /// <summary>RandomSeed of every particle that hit something during the last simulation step. Consumed by the sub-emitter module.</summary>
     public IReadOnlyList<uint> CollidedSeeds => _collided;
+
+    [NonSerialized] internal int CastCount2D;
+
+    internal void BeginStep()
+    {
+        _collided.Clear();
+        CastCount2D = 0;
+    }
+
+    // Called before trail and sub-emitter sampling. Sweep the actual integrated segment,
+    // never a speculative step ahead. Resolve the nearest impact per sweep.
+    [HotPath]
+    internal bool Sweep2D(PhysicsWorld2D world, ref Particle particle, Float3 start, Float3 end,
+        Float3 velocity, in Float4x4 worldToLocal, bool local, out float fraction)
+    {
+        fraction = 0;
+        Float2 delta = end.XY - start.XY;
+        float distance = MathF.Sqrt(delta.X * delta.X + delta.Y * delta.Y);
+        if (distance < 1e-6f || !float.IsFinite(distance)) return false;
+        CastCount2D++;
+        float radius = MathF.Max(0, ParticleRadius);
+        if (!world.CastParticle(start.XY, delta, radius, distance, CollidesWith, Triggers2D, out var hit))
+            return false;
+
+        // Box2D permits a small amount of overlap at the reported fraction. Rebuild
+        // the center from the surface so a slow bounce cannot start inside next step.
+        Float3 normal = new(hit.Normal.X, hit.Normal.Y, 0);
+        Float3 surface = new(hit.Point.X, hit.Point.Y, end.Z);
+        if (normal == Float3.Zero && radius > 0 && hit.Fraction == 0)
+        {
+            // Initial contact reports the midpoint of the two closest points.
+            Float3 offset = new(start.X - surface.X, start.Y - surface.Y, 0);
+            if (Float3.Dot(offset, offset) < 1e-12f) return false;
+            normal = Float3.Normalize(offset);
+            surface += normal * radius - offset;
+        }
+        fraction = hit.Fraction;
+        Float3 moving = RelativeVelocity2D && hit.Rigidbody != null
+            ? new Float3(hit.Rigidbody.LinearVelocity, 0) : Float3.Zero;
+        velocity -= moving;
+        float incoming = Float3.Dot(velocity, normal);
+        if (incoming >= 0) return false;
+
+        Float3 center = surface + normal * (radius + .001f);
+        float z = velocity.Z;
+        velocity -= normal * (incoming * (1 + Math.Clamp(Bounce, 0, 1)));
+        velocity *= 1 - Math.Clamp(Dampen, 0, 1);
+        velocity += moving;
+        velocity.Z = z;
+        particle.Position = local ? Float4x4.TransformPoint(center, worldToLocal) : center;
+        particle.Velocity = local ? (worldToLocal * new Float4(velocity, 0)).XYZ : velocity;
+        particle.Lifetime *= 1 - Math.Clamp(LifetimeLoss, 0, 1);
+        if (MinKillSpeed > 0 && velocity.X * velocity.X + velocity.Y * velocity.Y < MinKillSpeed * MinKillSpeed)
+            particle.Lifetime = 0;
+        _collided.Add(particle.RandomSeed);
+        return true;
+    }
 
     private void UpdatePlaneCollisions(List<Particle> particles, float deltaTime, Transform particleSystemTransform, SimulationSpace simulationSpace)
     {

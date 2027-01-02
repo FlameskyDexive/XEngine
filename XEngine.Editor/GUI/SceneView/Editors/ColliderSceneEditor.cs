@@ -22,7 +22,8 @@ public partial class ColliderSceneEditor : ISceneViewEditor
 {
     internal static bool CanEdit(MonoBehaviour component) => !component.IsDisposed &&
         component is BoxCollider or SphereCollider or CapsuleCollider or ConeCollider or CylinderCollider
-            or MeshCollider or BoxCollider2D or CircleCollider2D or CapsuleCollider2D or PolygonCollider2D or EdgeCollider2D;
+            or MeshCollider or BoxCollider2D or CircleCollider2D or CapsuleCollider2D or PolygonCollider2D or EdgeCollider2D
+            or ShadowCaster2D { Shape: ShadowShape2D.Polygon };
 
     /// <summary>For hosts that activate the editor with <see cref="OnActivate"/>.</summary>
     public ColliderSceneEditor() { }
@@ -125,7 +126,7 @@ public partial class ColliderSceneEditor : ISceneViewEditor
         }
         if (_hover is not { } handle || !down) return false;
 
-        Float3 normal = Target is Collider2D ? rotation * Float3.UnitZ : camera.Transform.Forward;
+        Float3 normal = Target is Collider2D or ShadowCaster2D ? rotation * Float3.UnitZ : camera.Transform.Forward;
         if (handle.Kind == Kind.Face)
         {
             // A fixed plane containing the axis avoids jumps when an off-centre press
@@ -150,7 +151,7 @@ public partial class ColliderSceneEditor : ISceneViewEditor
             }
             else if (Input.IsCtrlPressed)
             {
-                if (path.Length > (Target is PolygonCollider2D ? 3 : 2))
+                if (path.Length > (Target is PolygonCollider2D or ShadowCaster2D ? 3 : 2))
                 {
                     var reduced = new List<Float2>(path);
                     reduced.RemoveAt(index);
@@ -180,10 +181,12 @@ public partial class ColliderSceneEditor : ISceneViewEditor
     private void Move(Drag drag, Ray ray)
     {
         if (!Intersect(ray, drag.PlanePoint, drag.Normal, out var hit)) return;
-        Float3 delta = (Quaternion.Inverse(drag.Rotation) * (hit - drag.Start)) / drag.Scale;
+        Float3 delta = Target is ShadowCaster2D caster
+            ? caster.Transform.InverseTransformPoint(hit) - caster.Transform.InverseTransformPoint(drag.Start)
+            : (Quaternion.Inverse(drag.Rotation) * (hit - drag.Start)) / drag.Scale;
         for (int i = 0; i < 3; i++)
             if (Snap[i] > 0) delta[i] = MathF.Round(delta[i] / Snap[i]) * Snap[i];
-        if (Target is Collider2D) delta.Z = 0;
+        if (Target is Collider2D or ShadowCaster2D) delta.Z = 0;
 
         var shape = drag.Shape;
         var h = drag.Handle;
@@ -220,10 +223,20 @@ public partial class ColliderSceneEditor : ISceneViewEditor
         shape.Apply(Target);
     }
 
-    private Float2[] GetPath(int index) => Target is PolygonCollider2D p ? p.GetPath(index) : ((EdgeCollider2D)Target).Points;
+    private Float2[] GetPath(int index) => Target switch
+    {
+        PolygonCollider2D p => p.GetPath(index),
+        ShadowCaster2D s => index == 0 ? s.Points : s.AdditionalPaths[index - 1],
+        _ => ((EdgeCollider2D)Target).Points
+    };
     private void SetPath(int index, Float2[] path)
     {
         if (Target is PolygonCollider2D p) p.SetPath(index, path);
+        else if (Target is ShadowCaster2D caster)
+        {
+            if (index == 0) caster.Points = path;
+            else caster.AdditionalPaths[index - 1] = path;
+        }
         else ((EdgeCollider2D)Target).Points = path;
     }
 
@@ -241,7 +254,7 @@ public partial class ColliderSceneEditor : ISceneViewEditor
         Float3 eye = camera.Transform.Position, forward = camera.Transform.Forward;
         void Add(Handle handle, Float3 local)
         {
-            Float3 world = position + rotation * (local * scale);
+            Float3 world = Target is ShadowCaster2D ? t.TransformPoint(local) : position + rotation * (local * scale);
             float depth = Float3.Dot(world - eye, forward);
             if (depth < camera.NearClipPlane || depth > camera.FarClipPlane) return;
             if (GizmoUtils.WorldToScreen(viewport, vp, world) is not { } screen ||
@@ -249,12 +262,14 @@ public partial class ColliderSceneEditor : ISceneViewEditor
             _points.Add((handle, screen, world));
         }
 
-        if (Target is PolygonCollider2D or EdgeCollider2D)
+        if (Target is PolygonCollider2D or EdgeCollider2D or ShadowCaster2D)
         {
-            int count = Target is PolygonCollider2D polygon ? polygon.PathCount : 1;
+            int count = Target is PolygonCollider2D polygon ? polygon.PathCount :
+                Target is ShadowCaster2D s ? 1 + s.AdditionalPaths.Count : 1;
             for (int i = 0; i < count; i++)
             {
                 var path = GetPath(i);
+                if (path == null) continue;
                 for (int j = 0; j < path.Length; j++)
                 {
                     Add(new(Kind.Vertex, Path: i, Index: j), shape.Center + XYZ(path[j]));
@@ -268,7 +283,7 @@ public partial class ColliderSceneEditor : ISceneViewEditor
 
         Add(new(Kind.Center), shape.Center);
         if (Target is MeshCollider) return (shape, rotation, scale);
-        for (int axis = 0; axis < (Target is Collider2D ? 2 : 3); axis++)
+        for (int axis = 0; axis < (Target is Collider2D or ShadowCaster2D ? 2 : 3); axis++)
         {
             // Do not let an end-on axis cover the center in a front/side view.
             if (MathF.Abs(Float3.Dot(rotation * Unit(axis), forward)) > 0.999f) continue;

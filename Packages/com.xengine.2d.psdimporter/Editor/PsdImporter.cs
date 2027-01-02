@@ -10,13 +10,15 @@ using PDNWrapper;
 
 using Color32 = PDNWrapper.Color32;
 
+using XEngine.Echo;
 using XEngine.Editor.Importers;
 using XEngine.Runtime;
-using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Resources;
 using XEngine.Vector;
 
 namespace XEngine.Editor.TwoD.PsdImporter;
+
+using Sprite = global::XEngine.Runtime.Resources.Sprite;
 
 /// <summary>
 /// Imports a layered Photoshop document: the flattened composite as the main texture, plus one
@@ -40,12 +42,22 @@ namespace XEngine.Editor.TwoD.PsdImporter;
 /// </para>
 /// </remarks>
 [ImporterFor(".psd", ".psb", Priority = 200)]
-public sealed class PsdLayerImporter : AssetImporter
+public sealed partial class PsdLayerImporter : AssetImporter
 {
     private const string AtlasStableId = "__psd_atlas";
     private const int AtlasPadding = 1;
 
-    public override int Version => 1;
+    public override int Version => 2;
+
+    // Missing setting means a pre-v2 document. Do not change a single old Sprite GUID on upgrade.
+    public override EchoObject NewAssetSettings()
+    {
+        var settings = EchoObject.NewCompound();
+        settings[LayerIdsKey] = new EchoObject(true);
+        return settings;
+    }
+
+    public override EchoObject NewWatchedAssetSettings() => NewAssetSettings();
 
     public override bool Import(ImportContext ctx)
     {
@@ -58,53 +70,60 @@ public sealed class PsdLayerImporter : AssetImporter
         }
         catch (Exception ex) when (ex is PhotoshopFile.PsdInvalidException or IOException or EndOfStreamException)
         {
-            Debug.LogError("Failed to import PSD '" + ctx.AbsolutePath + "': " + ex.Message);
-            return false;
+            return ctx.Fail($"Failed to import PSD '{ctx.AbsolutePath}': {ex.Message}");
         }
 
+        try
+        {
+            return ImportLayers(ctx, document, file);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or OverflowException or ArgumentException or InvalidOperationException)
+        {
+            return ctx.Fail($"Failed to import PSD '{ctx.AbsolutePath}': {ex.Message}");
+        }
+        finally
+        {
+            file.Cleanup();
+            document.Dispose();
+        }
+    }
+
+    private static bool ImportLayers(ImportContext ctx, Document document, PhotoshopFile.PsdFile file)
+    {
+        var pixelLayers = CollectPixelLayers(document);
+        var keys = GetLayerKeys(ctx, pixelLayers);
         // ---- flattened composite: what Photoshop shows, as the main asset -----------------
         Texture2D? composite = CreateCompositeTexture(file, document);
         if (composite is not { IsDisposed: false })
-        {
-            Debug.LogError("PSD '" + ctx.AbsolutePath + "' produced no composite image.");
-            return false;
-        }
+            return ctx.Fail($"PSD '{ctx.AbsolutePath}' produced no composite image.");
         composite.Name = Path.GetFileNameWithoutExtension(ctx.AbsolutePath);
         ctx.SetMainAsset(composite);
 
         // ---- per-layer sprites, packed into one atlas -------------------------------------
-        List<(string Path, BitmapLayer Layer)> pixelLayers = CollectPixelLayers(document);
         if (pixelLayers.Count > 0)
         {
-            Texture2D? atlas = PackAtlas(pixelLayers, out List<Rectangle> placements);
-            if (atlas is { IsDisposed: false })
+            Texture2D atlas = PackAtlas(pixelLayers, out List<Rectangle> placements);
+            atlas.Name = "Atlas";
+            ctx.AddSubAsset(AtlasStableId, "Atlas", atlas);
+
+            for (int i = 0; i < pixelLayers.Count; i++)
             {
-                atlas.Name = "Atlas";
-                ctx.AddSubAsset(AtlasStableId, "Atlas", atlas);
-
-                for (int i = 0; i < pixelLayers.Count; i++)
+                if (ExtractGeneratedAssets.TrySkipExtracted(ctx, keys[i])) continue;
+                string path = pixelLayers[i].Path;
+                Rectangle place = placements[i];
+                int bottom = (int)atlas.Height - (place.Y + place.Height);
+                var sprite = new Sprite
                 {
-                    (string path, BitmapLayer layer) = pixelLayers[i];
-                    Rectangle place = placements[i];
-
-                    // Sprite rects are bottom-up; the atlas rows were written top-down.
-                    int bottom = (int)atlas.Height - (place.Y + place.Height);
-                    var sprite = new Sprite
-                    {
-                        Name = path,
-                        Rect = new SpriteRect(place.X, bottom, place.Width, place.Height),
-                        Pivot = new Float2(0.5f, 0.5f),
-                        PixelsPerUnit = 100f,
-                        Texture = atlas,
-                    };
-                    sprite.BuildQuadGeometry((int)atlas.Width, (int)atlas.Height);
-                    ctx.AddSubAsset("layer:" + path, path, sprite);
-                }
+                    Name = path,
+                    Rect = new SpriteRect(place.X, bottom, place.Width, place.Height),
+                    Pivot = new Float2(0.5f, 0.5f),
+                    PixelsPerUnit = 100f,
+                    Texture = atlas,
+                };
+                sprite.BuildQuadGeometry((int)atlas.Width, (int)atlas.Height);
+                ctx.AddSubAsset(keys[i], path, sprite);
             }
         }
-
-        file.Cleanup();
-        document.Dispose();
         return true;
     }
 
@@ -118,17 +137,19 @@ public sealed class PsdLayerImporter : AssetImporter
 
         file.BaseLayer.CreateMissingChannels();
         BitmapLayer flattened = PDNWrapper.Layer.CreateBackgroundLayer(document.width, document.height);
-        ImageDecoderPdn.DecodeImage(flattened, file.BaseLayer);
-        Texture2D? texture = CreateTexture(flattened.Surface);
-        flattened.Dispose();
-        return texture;
+        try
+        {
+            ImageDecoderPdn.DecodeImage(flattened, file.BaseLayer);
+            return CreateTexture(flattened.Surface);
+        }
+        finally { flattened.Dispose(); }
     }
 
     // ------------------------------------------------------------------
     //  Layers → atlas
     // ------------------------------------------------------------------
 
-    private static List<(string, BitmapLayer)> CollectPixelLayers(Document document)
+    private static List<(string Path, BitmapLayer Layer)> CollectPixelLayers(Document document)
     {
         var result = new List<(string, BitmapLayer)>();
         var taken = new HashSet<string>(StringComparer.Ordinal);
@@ -172,7 +193,7 @@ public sealed class PsdLayerImporter : AssetImporter
     /// some space against a real rect packer, but its placement is trivially deterministic — the same
     /// document always produces the same atlas, byte for byte, which is what reimport stability needs.
     /// </remarks>
-    private static Texture2D? PackAtlas(
+    private static Texture2D PackAtlas(
         List<(string Path, BitmapLayer Layer)> layers,
         out List<Rectangle> placements)
     {
@@ -216,7 +237,7 @@ public sealed class PsdLayerImporter : AssetImporter
         }
         int atlasHeight = Math.Max(64, cursorY + shelfHeight);
 
-        var rgba = new byte[atlasWidth * atlasHeight * 4];
+        var rgba = AllocatePixels(atlasWidth, atlasHeight);
         for (int i = 0; i < layers.Count; i++)
         {
             BitmapLayer layer = layers[i].Layer;
@@ -248,9 +269,18 @@ public sealed class PsdLayerImporter : AssetImporter
     //  Texture plumbing
     // ------------------------------------------------------------------
 
-    private static Texture2D? CreateTexture(Surface surface)
+    private static byte[] AllocatePixels(int width, int height)
     {
-        var rgba = new byte[surface.width * surface.height * 4];
+        if (width <= 0 || height <= 0 || width > Graphics.MaxTextureSize || height > Graphics.MaxTextureSize ||
+            (long)width * height > Array.MaxLength / 4)
+            throw new InvalidDataException($"Cannot create a {width}x{height} RGBA texture. " +
+                $"The device limit is {Graphics.MaxTextureSize}. Reduce the source dimensions or split the document.");
+        return new byte[width * height * 4];
+    }
+
+    private static Texture2D CreateTexture(Surface surface)
+    {
+        var rgba = AllocatePixels(surface.width, surface.height);
         Color32[] pixels = surface.color;
         for (int i = 0; i < pixels.Length; i++)
         {
@@ -262,32 +292,19 @@ public sealed class PsdLayerImporter : AssetImporter
         return CreateTexture(rgba, surface.width, surface.height);
     }
 
-    private static Texture2D? CreateTexture(byte[] rgbaTopDown, int width, int height)
+    private static Texture2D CreateTexture(byte[] rgbaTopDown, int width, int height)
     {
-        if (width <= 0 || height <= 0) return null;
+        // PSD rows are top down. Retain the flipped pixels for the import cache on headless workers.
+        var texture = Texture2D.FromRgbaPixels(rgbaTopDown, (uint)width, (uint)height, flipY: true);
         try
         {
-            var texture = new Texture2D(
-                (uint)width, (uint)height, generateMipmaps: false, TextureImageFormat.Color4b);
-            texture.SetData<byte>(FlipVertical(rgbaTopDown, width, height));
-            // Linear, not Nearest: PSD UI art is continuous-tone, unlike the .pxl pixel grids.
-            texture.SetTextureFilters(TextureMin.Linear, TextureMag.Linear);
             texture.SetWrapModes(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
             return texture;
         }
-        catch (Exception)
+        catch
         {
-            return null;
+            texture.Dispose();
+            throw;
         }
-    }
-
-    /// <summary>The decoder emits top row first; textures upload bottom row first.</summary>
-    private static byte[] FlipVertical(byte[] rgba, int width, int height)
-    {
-        var flipped = new byte[rgba.Length];
-        int stride = width * 4;
-        for (int y = 0; y < height; y++)
-            Buffer.BlockCopy(rgba, y * stride, flipped, (height - 1 - y) * stride, stride);
-        return flipped;
     }
 }

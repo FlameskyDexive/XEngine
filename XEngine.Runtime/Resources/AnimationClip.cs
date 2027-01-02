@@ -112,6 +112,18 @@ public sealed class AnimationClip : EngineObject, ISerializable
         return null;
     }
 
+    /// <summary>First root SpriteRenderer sequence, shared by animation and particle playback.</summary>
+    public SpriteTrack? RootSpriteTrack()
+    {
+        for (int i = 0; i < SpriteTracks.Count; ++i)
+        {
+            var t = SpriteTracks[i];
+            if (string.IsNullOrEmpty(t.Path) && t.Keys.Count > 0 && (string.IsNullOrEmpty(t.TypeName) ||
+                t.TypeName == nameof(SpriteRenderer) || t.TypeName == typeof(SpriteRenderer).FullName)) return t;
+        }
+        return null;
+    }
+
     /// <summary>Step-evaluated sprite frame tracks (sprite reference curves for SpriteRenderer / UIImage).</summary>
     private List<SpriteTrack> _spriteTracks = [];
     public List<SpriteTrack> SpriteTracks { get { EnsureNotDisposed(); return _spriteTracks; } }
@@ -659,30 +671,21 @@ public sealed class AnimationClip : EngineObject, ISerializable
                 sprite = default;
                 return false;
             }
-            if (n == 1 || time <= Keys[0].Time)
-            {
-                sprite = Keys[0].Sprite;
-                return true;
-            }
-            if (time >= Keys[n - 1].Time)
-            {
-                sprite = Keys[n - 1].Sprite;
-                return true;
-            }
+            sprite = Keys[FrameAt(time)].Sprite;
+            return true;
+        }
 
-            int lo = 0;
-            int hi = n - 1;
+        /// <summary>Find the active key by binary search. Empty tracks return -1.</summary>
+        public int FrameAt(float time)
+        {
+            int lo = 0, hi = Keys.Count;
             while (lo < hi)
             {
-                int mid = lo + ((hi - lo + 1) >> 1);
-                if (Keys[mid].Time <= time)
-                    lo = mid;
-                else
-                    hi = mid - 1;
+                int mid = lo + (hi - lo) / 2;
+                if (Keys[mid].Time <= time) lo = mid + 1;
+                else hi = mid;
             }
-
-            sprite = Keys[lo].Sprite;
-            return true;
+            return Keys.Count == 0 ? -1 : Math.Max(0, lo - 1);
         }
     }
 

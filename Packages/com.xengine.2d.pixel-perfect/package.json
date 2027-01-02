@@ -1,6 +1,6 @@
 {
   "name": "com.xengine.2d.pixel-perfect",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "displayName": "2D Pixel Perfect",
   "description": "Pixel-perfect camera crop, stretch fill, grid snapping, and upscale preview. Official optional package: listed in Package Manager, not mounted until installed.",
   "keywords": ["xengine"],
@@ -13,6 +13,6 @@
   "licensesUrl": "LICENSE.md",
   "license": "MIT",
   "dependencies": {
-    "com.xengine.2d.common": "0.1.0"
+    "com.xengine.2d.common": "0.1.1"
   }
 }

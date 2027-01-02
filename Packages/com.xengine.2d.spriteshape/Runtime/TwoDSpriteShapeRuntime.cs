@@ -4,5 +4,5 @@ namespace XEngine.Runtime.TwoD.SpriteShape;
 public static class TwoDSpriteShapeRuntime
 {
     public const string PackageName = "com.xengine.2d.spriteshape";
-    public const string Version = "0.1.0";
+    public const string Version = "0.1.1";
 }

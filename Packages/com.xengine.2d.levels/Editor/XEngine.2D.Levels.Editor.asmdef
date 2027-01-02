@@ -1,0 +1,21 @@
+{
+  "name": "XEngine.2D.Levels.Editor",
+  "references": [
+    "XEngine.Runtime",
+    "XEngine.GAS.Runtime",
+    "XEngine.2D.Combat.Runtime",
+    "XEngine.2D.Navigation.Runtime",
+    "XEngine.NodePlay.Runtime",
+    "XEngine.2D.Encounters.Runtime",
+    "XEngine.Progression.Runtime",
+    "XEngine.InputSystem.Runtime",
+    "XEngine.2D.Levels.Runtime",
+    "XEngine.Editor"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "autoReferenced": false,
+  "allowUnsafeCode": false
+}

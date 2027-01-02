@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Generic;
 
+using XEngine.Runtime;
+
 namespace XEngine.Tilemaps;
 
 /// <summary>Clockwise sides followed by clockwise corners. North is positive cell Y.</summary>
@@ -53,6 +55,8 @@ public sealed class TerrainRule
     public Neighbours Required;
     /// <summary>These directions must differ from CompareTo.</summary>
     public Neighbours Forbidden;
+    /// <summary>Independent terrain IDs per direction. Zero leaves the existing mask test unchanged.</summary>
+    public TerrainNeighbours Terrains;
     /// <summary>Absolute atlas index of the first variant.</summary>
     public int Tile;
     /// <summary>Number of consecutive alternatives chosen deterministically per cell.</summary>
@@ -81,15 +85,39 @@ public sealed class TerrainBrush
         new() { Id = 3, Name = "Water", FirstTile = 94 }
     ];
 
-    internal int Resolve(TerrainTilemap map, int x, int y, IReadOnlyDictionary<(int, int), int>? edits)
+    // Keep editor diagnostics and runtime matching on exactly the same predicate.
+    private static bool Matches(TerrainRule rule, in TerrainNeighbours neighbours, Neighbours same)
     {
-        Neighbours same = map.Connections(x, y, Id, edits);
+        Neighbours mask = rule.CompareTo == 0 ? same : neighbours.Connections(Math.Max(0, rule.CompareTo));
+        return (mask & rule.Required) == rule.Required && (mask & rule.Forbidden) == 0 &&
+            rule.Terrains.Matches(in neighbours);
+    }
+
+    /// <summary>Write matching zero-based rule indices in priority order. Returns total matches,
+    /// even when the buffer is shorter. Zero means the layout fallback was used.</summary>
+    public int GetMatchingRules(Tilemap map, int x, int y, Span<int> indices,
+        IReadOnlyDictionary<(int, int), int>? edits = null)
+    {
+        var neighbours = map.ReadNeighbours(x, y, edits);
+        Neighbours same = neighbours.Connections(Id);
+        int count = 0;
         for (int i = 0; i < Rules.Count; i++)
         {
-            TerrainRule rule = Rules[i];
-            if (rule == null) continue;
-            Neighbours mask = rule.CompareTo == 0 ? same : map.Connections(x, y, Math.Max(0, rule.CompareTo), edits);
-            if ((mask & rule.Required) != rule.Required || (mask & rule.Forbidden) != 0) continue;
+            if (Rules[i] is not { } rule || !Matches(rule, in neighbours, same)) continue;
+            if (count < indices.Length) indices[count] = i;
+            count++;
+        }
+        return count;
+    }
+
+    internal int Resolve(Tilemap map, int x, int y, IReadOnlyDictionary<(int, int), int>? edits)
+    {
+        // All rules see the same eight cells, including uncommitted brush previews.
+        var neighbours = map.ReadNeighbours(x, y, edits);
+        Neighbours same = neighbours.Connections(Id);
+        for (int i = 0; i < Rules.Count; i++)
+        {
+            if (Rules[i] is not { } rule || !Matches(rule, in neighbours, same)) continue;
             if (rule.Variants <= 1) return rule.Tile;
             uint hash = unchecked((uint)x * 0x9e3779b9u + (uint)y * 0x85ebca6bu + (uint)Id);
             hash = unchecked((hash ^ (hash >> 16)) * 0x7feb352du);

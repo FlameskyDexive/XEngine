@@ -1835,24 +1835,12 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         AssignCameraMatrices(css.View, css.Projection);
         UploadEnvironmentUniforms(css.Scene, in ctx.RenderingData, css.CameraPosition);
 
-        _rtHandles.SetReferenceSize((int)css.PixelWidth, (int)css.PixelHeight);
-        if (!Renderer2D.NeedsShadowMask())
-        {
-            RenderStats.RecordShadowPassSkipped();
-            var skip = Graphics.GetCommandBuffer("Shadow2DSkip");
-            Renderer2D.BindWhiteLight(skip);
-            skip.SetGlobalTexture(Renderer2D.ShadowMaskName, Texture2D.LoadDefault(DefaultTexture.White));
-            Graphics.Submit(skip);
-            return;
-        }
-
-        RenderTexture shadowRt = _rtHandles.AllocShadow2D(s_ldrColorFormat);
-        var cmd = Graphics.GetCommandBuffer("Shadow2D");
-        Renderer2D.ExecuteShadows(cmd, shadowRt);
-        Graphics.Submit(cmd);
-        RenderStats.BeginShadowPass();
-        RenderStats.EndShadowPass();
+        // Volumes must be isolated by light. Do not pre-render the same edges into a
+        // combined texture that the color pass immediately clears again.
     }
+
+    private LightTargets2D? ActiveLightGroups => RendererKind == RendererKind.Renderer2D &&
+        _rtHandles.LightGroups is { Count: > 1 } groups ? groups : null;
 
     private void ExecuteRenderer2DColor(ScriptableRenderContext ctx)
     {
@@ -1916,11 +1904,8 @@ internal sealed class StandardRenderPipeline : RenderPipeline
                 mainCmd.ClearRenderTarget(ClearFlags.Color | ClearFlags.Depth, clear);
         }
 
-        RenderTexture lightRt = _rtHandles.AllocLight2D(ctx.IsHdr ? s_hdrColorFormat : s_ldrColorFormat);
-        RenderTexture? shadowRt = _rtHandles.Shadow2D.RenderTexture is { IsDisposed: false } sRt
-            ? sRt
-            : null;
-        Renderer2D.ExecuteLights(mainCmd, lightRt, shadowRt);
+        Renderer2D.ExecuteLights(this, mainCmd, ctx, _rtHandles, ctx.IsHdr ? s_hdrColorFormat : s_ldrColorFormat,
+            s_ldrColorFormat);
         mainCmd.SetRenderTarget(colorRT.frameBuffer);
         mainCmd.SetViewport(0, 0, (uint)colorRT.Width, (uint)colorRT.Height);
         RenderStats.BeginColorPass();
@@ -1932,7 +1917,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             mainCmd.ForceWireframeFill = data.DebugView == DebugViewMode.Wireframe;
             mainCmd.ForceAdditiveNoDepth = overdrawPass;
             DrawRenderables(mainCmd, opaqueOrder, "RenderOrder", "Opaque", new ViewerData(css), null, false, colorRT,
-                overrideMaterial: overdrawPass ? OverdrawMaterial : null);
+                overrideMaterial: overdrawPass ? OverdrawMaterial : null, lightGroups: ActiveLightGroups);
             mainCmd.ForceWireframeFill = false;
             mainCmd.ForceAdditiveNoDepth = false;
         }
@@ -2430,7 +2415,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             transparentCmd.ForceWireframeFill = ctx.RenderingData.DebugView == DebugViewMode.Wireframe;
             transparentCmd.ForceAdditiveNoDepth = overdrawPass;
             DrawRenderables(transparentCmd, sortBackToFront, "RenderOrder", "Transparent", new ViewerData(css), null, false, colorRT,
-                overrideMaterial: overdrawPass ? OverdrawMaterial : null);
+                overrideMaterial: overdrawPass ? OverdrawMaterial : null, lightGroups: ActiveLightGroups);
             transparentCmd.ForceWireframeFill = false;
             transparentCmd.ForceAdditiveNoDepth = false;
             if (ctx.RenderingData.DebugView == DebugViewMode.ShadedWireframe)
@@ -2440,7 +2425,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
                 transparentCmd.ForceWireframeFill = true;
                 try
                 {
-                    DrawRenderables(transparentCmd, sortBackToFront, "RenderOrder", "Transparent", new ViewerData(css), null, false, colorRT);
+                    DrawRenderables(transparentCmd, sortBackToFront, "RenderOrder", "Transparent", new ViewerData(css), null, false, colorRT, lightGroups: ActiveLightGroups);
                 }
                 finally { transparentCmd.ForceWireframeFill = false; }
             }
@@ -2537,6 +2522,17 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         RenderTexture? prepass = ctx.Prepass;
 
         var finalCmd = Graphics.GetCommandBuffer("FinalBlit");
+        if (RendererKind == RendererKind.Renderer2D && RenderingDebugger.ActiveLightingView2D != LightingDebugView2D.None)
+        {
+            var debug = RenderingDebugger.ActiveLightingView2D == LightingDebugView2D.FirstLightGroup
+                ? _rtHandles.Light2D : _rtHandles.Shadow2D;
+            if (debug.RenderTexture is { IsDisposed: false } buffer) finalCmd.Blit(buffer, colorRT);
+            else
+            {
+                finalCmd.SetRenderTarget(colorRT.frameBuffer);
+                finalCmd.ClearRenderTarget(ClearFlags.Color, Color.White);
+            }
+        }
         if (data.DisplayGizmos)
         {
             // 3D binds _CameraDepthTexture either to the prepass depth (prepass exists) or to

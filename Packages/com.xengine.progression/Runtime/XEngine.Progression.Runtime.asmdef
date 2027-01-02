@@ -1,0 +1,11 @@
+{
+  "name": "XEngine.Progression.Runtime",
+  "references": [
+    "XEngine.Runtime",
+    "XEngine.GAS.Runtime"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "autoReferenced": true,
+  "allowUnsafeCode": false
+}

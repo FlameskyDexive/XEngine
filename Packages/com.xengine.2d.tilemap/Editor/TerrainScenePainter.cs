@@ -12,11 +12,11 @@ using XEngine.Vector;
 
 namespace XEngine.Tilemaps.Editor;
 
-/// <summary>Optional scene brush. The palette and undo format are shared with Tile Painter.</summary>
-[SceneViewEditorFor(typeof(TerrainTilemap))]
+/// <summary>Optional scene brush. The palette and undo format are shared with Tile Palette.</summary>
+[SceneViewEditorFor(typeof(Tilemap))]
 public sealed class TerrainScenePainter : ISceneViewEditor
 {
-    private TerrainTilemap? _map;
+    private Tilemap? _map;
     private readonly TileGesture _gesture = new();
     private readonly TilePreview _preview = new();
     private bool _visible;
@@ -30,7 +30,7 @@ public sealed class TerrainScenePainter : ISceneViewEditor
     /// <inheritdoc/>
     public void OnActivate(GameObject target)
     {
-        _map = target.GetComponent<TerrainTilemap>();
+        _map = target.GetComponent<Tilemap>();
         if (_map is { IsDisposed: false }) TileTools.SelectLayer(_map);
     }
 
@@ -122,7 +122,7 @@ public sealed class TerrainScenePainter : ISceneViewEditor
         return consumed;
     }
 
-    internal static bool TryCell(TerrainTilemap map, Ray ray, out int x, out int y)
+    internal static bool TryCell(Tilemap map, Ray ray, out int x, out int y)
     {
         x = y = 0;
         Float3 origin = map.Transform.InverseTransformPoint(ray.Origin);

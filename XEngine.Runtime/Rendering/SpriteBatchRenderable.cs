@@ -57,6 +57,7 @@ public sealed class SpriteBatchRenderable : IRenderable
     internal PropertyState Properties => _properties;
 
     public Material GetMaterial() => _material!;
+    public int GetInstanceCount() => _instanceCount;
     public int GetLayer() => _layer;
     public uint GetRenderingLayerMask() => _renderingLayerMask;
     public ShadowCastingMode ShadowCastingMode => ShadowCastingMode.Off;
@@ -79,12 +80,19 @@ public sealed class SpriteBatchRenderable : IRenderable
         _sortKey = sortKey;
         _maskInteraction = maskInteraction;
         if (_instances.Length < instanceCount)
-            _instances = new InstanceData[instanceCount];
+            _instances = new InstanceData[Math.Max(instanceCount, _instances.Length * 2)];
         _bounds = new AABB(Float3.Zero, Float3.Zero);
         return _instances;
     }
 
     internal void RecalculateBounds() => _bounds = ComputeBounds(_instances, _instanceCount);
+
+    internal void ReleaseBindings()
+    {
+        _properties.Clear();
+        _material = null;
+        _instanceCount = 0;
+    }
 
     public void GetRenderingData(ViewerData viewer, out PropertyState properties, out Mesh mesh, out Float4x4 model, out InstanceData[]? instanceData)
     {

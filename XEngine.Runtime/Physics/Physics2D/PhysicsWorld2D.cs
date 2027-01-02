@@ -16,7 +16,7 @@ namespace XEngine.Runtime;
 /// <see cref="Resources.Scene.FixedUpdate"/> at <see cref="Time.FixedDeltaTime"/>.
 /// Queries write into caller <see cref="Span{T}"/> buffers and reuse retained lists (0 alloc after warmup).
 /// </summary>
-public sealed class PhysicsWorld2D
+public sealed partial class PhysicsWorld2D
 {
     public Float2 Gravity = new(0f, -9.81f);
     public int SubstepCount = 4;
@@ -152,6 +152,7 @@ public sealed class PhysicsWorld2D
         B2Worlds.b2World_SetGravity(_worldId, new B2Vec2(Gravity.X, Gravity.Y));
 
         SyncTransformsInternal(forStep: true);
+        for (int i = 0; i < _joints.Count; i++) _joints[i].Sync(this);
         for (int i = 0; i < _bodies.Count; i++)
             _bodies[i].CapturePreStepPose();
         B2Worlds.b2World_Step(_worldId, Time.FixedDeltaTime, SubstepCount);
@@ -161,7 +162,9 @@ public sealed class PhysicsWorld2D
 
         StepCount++;
 
+        CollectJointBreaks();
         DrainContactEvents();
+        if (_broken.Count > 0) DispatchJointBreaks();
         s_bodies2dCounter.Value = _bodies.Count;
         s_contacts2dCounter.Value = _activeContactCount;
     }
@@ -186,6 +189,27 @@ public sealed class PhysicsWorld2D
         if (!PrepareQuery() || maxDistance <= 0f || !TryMakeTranslation(direction, maxDistance, out B2Vec2 translation))
             return false;
 
+        return CastRayPrepared(origin, translation, maxDistance, out hit, layerMask, triggerInteraction);
+    }
+
+    // A particle step reads one snapshot. Synchronizing all bodies again for every spark
+    // would turn a linear series of casts into a particles × colliders transform scan.
+    internal bool PrepareParticleCasts() => PrepareQuery();
+
+    internal bool CastParticle(Float2 origin, Float2 delta, float radius, float distance,
+        LayerMask layers, QueryTriggerInteraction triggers, out RaycastHit2D hit)
+    {
+        var translation = new B2Vec2(delta.X, delta.Y);
+        if (radius <= 0)
+            return CastRayPrepared(origin, translation, distance, out hit, layers, triggers);
+        RunCircleCast(origin, radius, translation, distance, layers, triggers);
+        return TryPickClosestRayHit(out hit);
+    }
+
+    private bool CastRayPrepared(Float2 origin, B2Vec2 translation, float maxDistance,
+        out RaycastHit2D hit, LayerMask layerMask, QueryTriggerInteraction triggerInteraction)
+    {
+        hit = default;
         bool hitTriggers = ShouldHitTriggers(triggerInteraction);
         if (layerMask.Mask == uint.MaxValue && hitTriggers)
         {
@@ -222,7 +246,14 @@ public sealed class PhysicsWorld2D
         Span<RaycastHit2D> results,
         LayerMask layerMask,
         QueryTriggerInteraction triggerInteraction)
+        => Raycast(origin, direction, maxDistance, results, QueryFilter(layerMask, triggerInteraction));
+
+    public int Raycast(Float2 origin, Float2 direction, float maxDistance,
+        Span<RaycastHit2D> results, ContactFilter2D contactFilter)
     {
+        if (float.IsPositiveInfinity(maxDistance)) maxDistance = 100_000;
+        var layerMask = contactFilter.UseLayerMask ? contactFilter.LayerMask : LayerMask.Everything;
+        var triggerInteraction = contactFilter.UseTriggers ? QueryTriggerInteraction.Collide : QueryTriggerInteraction.Ignore;
         _rayHits.Clear();
         if (!PrepareQuery() || maxDistance <= 0f || results.Length == 0
             || !TryMakeTranslation(direction, maxDistance, out B2Vec2 translation))
@@ -235,7 +266,7 @@ public sealed class PhysicsWorld2D
         B2Worlds.b2World_CastRay(_worldId, new B2Vec2(origin.X, origin.Y), translation, ref filter, _castFcn, this);
         ResetQueryState();
 
-        return CopySortedRayHits(results);
+        return CopySortedRayHits(results, contactFilter);
     }
 
     public bool Linecast(Float2 start, Float2 end, out RaycastHit2D hit)
@@ -293,14 +324,21 @@ public sealed class PhysicsWorld2D
         Span<RaycastHit2D> results,
         LayerMask layerMask,
         QueryTriggerInteraction triggerInteraction = QueryTriggerInteraction.UseGlobal)
+        => BoxCast(origin, size, angleDegrees, direction, maxDistance, results, QueryFilter(layerMask, triggerInteraction));
+
+    public int BoxCast(Float2 origin, Float2 size, float angleDegrees, Float2 direction, float maxDistance,
+        Span<RaycastHit2D> results, ContactFilter2D contactFilter)
     {
+        if (float.IsPositiveInfinity(maxDistance)) maxDistance = 100_000;
+        var layerMask = contactFilter.UseLayerMask ? contactFilter.LayerMask : LayerMask.Everything;
+        var triggerInteraction = contactFilter.UseTriggers ? QueryTriggerInteraction.Collide : QueryTriggerInteraction.Ignore;
         _rayHits.Clear();
         if (!PrepareQuery() || maxDistance <= 0f || results.Length == 0
             || !TryMakeTranslation(direction, maxDistance, out B2Vec2 translation))
             return 0;
 
         RunBoxCast(origin, size, angleDegrees, translation, maxDistance, layerMask, triggerInteraction);
-        return CopySortedRayHits(results);
+        return CopySortedRayHits(results, contactFilter);
     }
 
     public bool CircleCast(Float2 origin, float radius, Float2 direction, float maxDistance, out RaycastHit2D hit)
@@ -334,14 +372,21 @@ public sealed class PhysicsWorld2D
         Span<RaycastHit2D> results,
         LayerMask layerMask,
         QueryTriggerInteraction triggerInteraction = QueryTriggerInteraction.UseGlobal)
+        => CircleCast(origin, radius, direction, maxDistance, results, QueryFilter(layerMask, triggerInteraction));
+
+    public int CircleCast(Float2 origin, float radius, Float2 direction, float maxDistance,
+        Span<RaycastHit2D> results, ContactFilter2D contactFilter)
     {
+        if (float.IsPositiveInfinity(maxDistance)) maxDistance = 100_000;
+        var layerMask = contactFilter.UseLayerMask ? contactFilter.LayerMask : LayerMask.Everything;
+        var triggerInteraction = contactFilter.UseTriggers ? QueryTriggerInteraction.Collide : QueryTriggerInteraction.Ignore;
         _rayHits.Clear();
         if (!PrepareQuery() || radius <= 0f || maxDistance <= 0f || results.Length == 0
             || !TryMakeTranslation(direction, maxDistance, out B2Vec2 translation))
             return 0;
 
         RunCircleCast(origin, radius, translation, maxDistance, layerMask, triggerInteraction);
-        return CopySortedRayHits(results);
+        return CopySortedRayHits(results, contactFilter);
     }
 
     // ── Overlaps (Point / Circle / Box / Area) ─────────────────────────────
@@ -402,6 +447,32 @@ public sealed class PhysicsWorld2D
         if (results.Length == 0)
             return 0;
         RunOverlapCircle(point, radius, layerMask, triggerInteraction);
+        return CopyOverlaps(results);
+    }
+
+    /// <summary>Exact convex XY overlap. Supply 1–8 world points in any order, plus an optional rounding
+    /// radius. One or two points with a positive radius describe a circle or capsule. Returns entries written.</summary>
+    [HotPath]
+    public int OverlapConvex(ReadOnlySpan<Float2> points, float radius, Span<Collider2D> results,
+        LayerMask layers, QueryTriggerInteraction triggers = QueryTriggerInteraction.UseGlobal)
+    {
+        if (points.Length is < 1 or > 8 || results.IsEmpty || !float.IsFinite(radius) ||
+            radius < 0 || (points.Length < 3 && radius == 0)) return 0;
+        Span<B2Vec2> vertices = stackalloc B2Vec2[8];
+        for (int i = 0; i < points.Length; ++i)
+        {
+            if (!float.IsFinite(points[i].X) || !float.IsFinite(points[i].Y)) return 0;
+            vertices[i] = new B2Vec2(points[i].X, points[i].Y);
+        }
+        if (!PrepareQuery()) return 0;
+        _overlapHits.Clear();
+        _queryMask = layers.Mask;
+        _queryHitTriggers = ShouldHitTriggers(triggers);
+        var proxy = B2Distances.b2MakeProxy(vertices, points.Length, radius);
+        var filter = B2Types.b2DefaultQueryFilter();
+        _convexCapacity = results.Length;
+        try { B2Worlds.b2World_OverlapShape(_worldId, ref proxy, ref filter, _overlapFcn, this); }
+        finally { _convexCapacity = 0; _convexSeen.Clear(); ResetQueryState(); }
         return CopyOverlaps(results);
     }
 
@@ -471,18 +542,25 @@ public sealed class PhysicsWorld2D
     /// <summary>
     /// Draws live Box2D shapes into <see cref="Debug"/> gizmos (editor / debug views).
     /// </summary>
-    public void DrawDebug()
+    public void DrawDebug() => DrawDebug(true, false, false);
+
+    public void DrawDebug(bool shapes, bool joints, bool contacts)
     {
-        if (!B2Worlds.b2World_IsValid(_worldId))
+        if (!(shapes || joints || contacts) || !B2Worlds.b2World_IsValid(_worldId))
             return;
         if (AutoSyncTransforms)
             SyncTransforms();
 
-        B2Worlds.b2World_Draw(_worldId, EnsureDebugDraw());
+        var draw = EnsureDebugDraw();
+        draw.drawShapes = shapes;
+        draw.drawJoints = joints;
+        draw.drawContactPoints = draw.drawContactNormals = contacts;
+        B2Worlds.b2World_Draw(_worldId, draw);
     }
 
     public void Clear()
     {
+        ClearJoints();
         _bodies.Clear();
         _staticColliders.Clear();
         _rayHits.Clear();
@@ -643,6 +721,9 @@ public sealed class PhysicsWorld2D
         _ => QueriesHitTriggers
     };
 
+    private int _convexCapacity;
+    private readonly HashSet<Collider2D> _convexSeen = new(128);
+
     private void ResetQueryState()
     {
         _queryMask = uint.MaxValue;
@@ -674,25 +755,29 @@ public sealed class PhysicsWorld2D
         return true;
     }
 
-    private int CopySortedRayHits(Span<RaycastHit2D> results)
-    {
-        // Zero-alloc insertion sort by Fraction ascending (RaycastAll result order parity).
-        int n = _rayHits.Count;
-        for (int i = 1; i < n; i++)
-        {
-            RaycastHit2D key = _rayHits[i];
-            int j = i - 1;
-            while (j >= 0 && _rayHits[j].Fraction > key.Fraction)
-            {
-                _rayHits[j + 1] = _rayHits[j];
-                j--;
-            }
-            _rayHits[j + 1] = key;
-        }
+    private ContactFilter2D QueryFilter(LayerMask mask, QueryTriggerInteraction triggers)
+        => new() { UseTriggers = ShouldHitTriggers(triggers), UseLayerMask = true, LayerMask = mask };
 
-        int count = Maths.Min(n, results.Length);
-        for (int i = 0; i < count; i++)
-            results[i] = _rayHits[i];
+    private int CopySortedRayHits(Span<RaycastHit2D> results, ContactFilter2D filter = default)
+    {
+        if (results.IsEmpty) return 0;
+        // Keep only the nearest k entries. Long casts with short buffers need not sort all n hits.
+        int count = 0;
+        for (int i = 0; i < _rayHits.Count; i++)
+        {
+            var hit = _rayHits[i];
+            if (filter.UseDepth && (hit.Collider is not { } collider || !filter.Accepts(collider))) continue;
+            if (!filter.AcceptsNormal(hit.Normal)) continue;
+            if (count == results.Length && hit.Fraction >= results[count - 1].Fraction) continue;
+            if (count < results.Length) count++;
+            int index = count - 1;
+            while (index > 0 && results[index - 1].Fraction > hit.Fraction)
+            {
+                results[index] = results[index - 1];
+                index--;
+            }
+            results[index] = hit;
+        }
         return count;
     }
 
@@ -702,8 +787,7 @@ public sealed class PhysicsWorld2D
             return _debugDraw;
 
         B2DebugDraw draw = B2Types.b2DefaultDebugDraw();
-        draw.drawShapes = true;
-        draw.drawJoints = false;
+        draw.DrawPointFcn = DrawPoint;
         draw.drawingBounds = new B2AABB
         {
             lowerBound = new B2Vec2(-1_000_000f, -1_000_000f),
@@ -755,6 +839,9 @@ public sealed class PhysicsWorld2D
 
     private static void DrawSolidCapsule(in B2Vec2 p1, in B2Vec2 p2, float radius, B2HexColor color, object context)
         => Debug.DrawWireCapsule(new Float3(p1.X, p1.Y, 0f), new Float3(p2.X, p2.Y, 0f), radius, ToColor(color));
+
+    private static void DrawPoint(in B2Vec2 point, float size, B2HexColor color, object context)
+        => Debug.DrawWireCircle(new Float3(point.X, point.Y, 0f), Float3.UnitZ, size * .008f, ToColor(color));
 
     private static void DrawSegment(in B2Vec2 p1, in B2Vec2 p2, B2HexColor color, object context)
         => Debug.DrawLine(new Float3(p1.X, p1.Y, 0f), new Float3(p2.X, p2.Y, 0f), ToColor(color));
@@ -814,6 +901,11 @@ public sealed class PhysicsWorld2D
             return true;
 
         Collider2D? collider = ColliderFromShape(shapeId);
+        if (_convexCapacity > 0)
+        {
+            if (collider != null && MatchesQueryMask(collider) && _convexSeen.Add(collider)) _overlapHits.Add(collider);
+            return _overlapHits.Count < _convexCapacity;
+        }
         if (collider != null && MatchesQueryMask(collider) && !_overlapHits.Contains(collider))
             _overlapHits.Add(collider);
         return true;
@@ -1061,40 +1153,43 @@ public sealed class PhysicsWorld2D
         {
             Collision2D ev = _eventQueue[i];
             byte kind = _eventKinds[i];
-            switch (kind)
-            {
-                case KindCollisionEnter:
-                    if (ev.Collider is { IsDisposed: false }) ev.Collider.RaiseCollisionEnter(in ev);
-                    Swap(ref ev);
-                    if (ev.Collider is { IsDisposed: false }) ev.Collider.RaiseCollisionEnter(in ev);
-                    break;
-                case KindCollisionStay:
-                    if (ev.Collider is { IsDisposed: false }) ev.Collider.RaiseCollisionStay(in ev);
-                    Swap(ref ev);
-                    if (ev.Collider is { IsDisposed: false }) ev.Collider.RaiseCollisionStay(in ev);
-                    break;
-                case KindCollisionExit:
-                    if (ev.Collider is { IsDisposed: false }) ev.Collider.RaiseCollisionExit(in ev);
-                    Swap(ref ev);
-                    if (ev.Collider is { IsDisposed: false }) ev.Collider.RaiseCollisionExit(in ev);
-                    break;
-                case KindTriggerEnter:
-                    if (ev.Collider is { IsDisposed: false }) ev.Collider.RaiseTriggerEnter(in ev);
-                    Swap(ref ev);
-                    if (ev.Collider is { IsDisposed: false }) ev.Collider.RaiseTriggerEnter(in ev);
-                    break;
-                case KindTriggerStay:
-                    if (ev.Collider is { IsDisposed: false }) ev.Collider.RaiseTriggerStay(in ev);
-                    Swap(ref ev);
-                    if (ev.Collider is { IsDisposed: false }) ev.Collider.RaiseTriggerStay(in ev);
-                    break;
-                case KindTriggerExit:
-                    if (ev.Collider is { IsDisposed: false }) ev.Collider.RaiseTriggerExit(in ev);
-                    Swap(ref ev);
-                    if (ev.Collider is { IsDisposed: false }) ev.Collider.RaiseTriggerExit(in ev);
-                    break;
-            }
+            Dispatch2D(kind, ev);
+            Swap(ref ev);
+            Dispatch2D(kind, ev);
+            _eventQueue[i] = default;
         }
+    }
+
+    // Snapshot receivers before calling scripts. A handler may remove a sibling or destroy the object.
+    private readonly List<MonoBehaviour> _receivers = new(8);
+
+    private void Dispatch2D(byte kind, in Collision2D ev)
+    {
+        if (ev.Collider is not { IsDisposed: false } collider) return;
+        var owner = collider.GameObject;
+        var root = ev.Rigidbody?.GameObject;
+        _receivers.Clear();
+        if (owner != null) _receivers.AddRange(owner._components);
+        if (root != null && !ReferenceEquals(owner, root)) _receivers.AddRange(root._components);
+        PhysicsEventPhase phase;
+        bool trigger = false;
+        switch (kind)
+        {
+            case KindCollisionEnter: phase = PhysicsEventPhase.Enter; collider.RaiseCollisionEnter(ev); break;
+            case KindCollisionStay: phase = PhysicsEventPhase.Stay; collider.RaiseCollisionStay(ev); break;
+            case KindCollisionExit: phase = PhysicsEventPhase.Exit; collider.RaiseCollisionExit(ev); break;
+            case KindTriggerEnter: trigger = true; phase = PhysicsEventPhase.Enter; collider.RaiseTriggerEnter(ev); break;
+            case KindTriggerStay: trigger = true; phase = PhysicsEventPhase.Stay; collider.RaiseTriggerStay(ev); break;
+            case KindTriggerExit: trigger = true; phase = PhysicsEventPhase.Exit; collider.RaiseTriggerExit(ev); break;
+            default: return;
+        }
+        for (int i = 0; i < _receivers.Count; i++)
+        {
+            var receiver = _receivers[i];
+            if (!receiver.IsDisposed && receiver.EnabledInHierarchy)
+                receiver.InternalPhysics2D(phase, trigger, ev);
+        }
+        _receivers.Clear();
     }
 
     private static Collision2D BuildSimplePair(Collider2D? a, Collider2D? b)
@@ -1125,6 +1220,13 @@ public sealed class PhysicsWorld2D
             return ev;
 
         B2ContactData data = B2Contacts.b2Contact_GetData(contactId);
+        return WithManifold(ev, shapeA, data);
+    }
+
+    private static Collision2D WithManifold(Collision2D ev, B2ShapeId shapeA, in B2ContactData data)
+    {
+        var a = ev.Collider;
+        var b = ev.OtherCollider;
         // Box2D manifold.normal points from data.shapeIdA -> data.shapeIdB.
         // The reported Collision2D.Normal points from OtherCollider -> Collider (so -normal for shapeA, +normal for shapeB).
         bool flipped = !ShapeIdEquals(data.shapeIdA, shapeA);

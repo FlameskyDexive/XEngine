@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="AnimationProbe.cs" />
+    <Compile Include="MotionChecks.cs" />
+    <Compile Include="SkinChecks.cs" />
+    <Compile Include="../Runtime/**/*.cs" />
+    <Compile Include="../../com.xengine.2d.navigation/Runtime/**/*.cs" />
+    <Compile Include="../../../XEngine.Editor/AnimationEditor/SpriteAnimationUtility.cs" />
+    <ProjectReference Include="../../../XEngine.Runtime/XEngine.Runtime.csproj" />
+  </ItemGroup>
+</Project>

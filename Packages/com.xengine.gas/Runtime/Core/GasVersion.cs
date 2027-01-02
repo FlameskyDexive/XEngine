@@ -6,5 +6,5 @@ namespace XEngine.GAS;
 /// <summary>Aligned package version constant for <c>com.xengine.gas</c>.</summary>
 public static class GasVersion
 {
-    public const string Version = "0.3.0";
+    public const string Version = "0.4.1";
 }

@@ -133,14 +133,12 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
             DrawDetails(paper, font, detailWidth, workspaceHeight);
         }
 
-        string footer = _refreshing
-            ? "Refreshing package catalog..."
-            : _operating
-                ? _status
-            : !string.IsNullOrWhiteSpace(_status)
-                ? _status
+        string footer = !string.IsNullOrWhiteSpace(_status)
+            ? _status
+            : _refreshing
+                ? "Refreshing package catalog..."
                 : $"{_snapshot?.Entries.Count ?? 0} packages in catalog";
-        paper.Box("pmw_footer").Width(width).Height(FooterHeight).Padding(chrome.RailPadding + 1, chrome.RailPadding + 1, 0, 0)
+        paper.Box("pmw_footer").Width(width).Height(FooterHeight).Clip().Padding(chrome.RailPadding + 1, chrome.RailPadding + 1, 0, 0)
             .Text(footer, font).TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
             .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
     }
@@ -277,10 +275,10 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
                 .TextColor(StateColor(entry.State)).FontSize(EditorTheme.FontSize).Alignment(TextAlignment.MiddleCenter).IsNotInteractable();
             using (paper.Column($"pmw_row_body_{index}").Width(UnitValue.StretchOne).Height(40).Margin(7, 0, 0, 0).Enter())
             {
-                paper.Box($"pmw_row_name_{index}").Height(21).Text(entry.DisplayName, font)
+                paper.Box($"pmw_row_name_{index}").Height(21).Clip().Text(entry.DisplayName, font).TextTruncate()
                     .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
                     .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
-                paper.Box($"pmw_row_meta_{index}").Height(17).Text($"{version}  {state}", font)
+                paper.Box($"pmw_row_meta_{index}").Height(17).Clip().Text($"{version}  {state}", font).TextTruncate()
                     .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
                     .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
             }
@@ -303,12 +301,12 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
             {
                 using (paper.Column("pmw_details_title").Width(UnitValue.StretchOne).Height(62).Enter())
                 {
-                    paper.Box("pmw_details_name").Height(29).Text(entry.DisplayName, font)
+                    paper.Box("pmw_details_name").Height(29).Clip().Text(entry.DisplayName, font).TextTruncate()
                         .TextColor(EditorTheme.Ink500).FontSize(EditorTheme.FontSizeLarge)
-                        .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
-                    paper.Box("pmw_details_id").Height(20).Text(entry.Name, font)
+                        .Alignment(TextAlignment.MiddleLeft).Tooltip(entry.DisplayName);
+                    paper.Box("pmw_details_id").Height(20).Clip().Text(entry.Name, font).TextTruncate()
                         .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
-                        .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
+                        .Alignment(TextAlignment.MiddleLeft).Tooltip(entry.Name);
                 }
                 using (paper.Column("pmw_actions").Width(92).Height(60).ColBetween(4).Enter())
                     DrawActionButtons(paper, entry);
@@ -483,7 +481,7 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
                 string suffix = string.Equals(entry.InstalledVersion, version.Version, StringComparison.OrdinalIgnoreCase)
                     ? "Installed"
                     : SourceLabel(version.Source);
-                InfoRow(paper, font, version.Version, suffix, "version_" + i);
+                InfoRow(paper, font, version.Version, suffix, UiId.Cat("version_", i));
             }
         }, EditorIcons.Clock);
     }
@@ -500,11 +498,25 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
             }
             int index = 0;
             foreach (KeyValuePair<string, string> dependency in metadata.Dependencies)
-            {
-                InfoRow(paper, font, dependency.Key, dependency.Value, "dependency_" + index);
-                index++;
-            }
+                DependencyRow(paper, font, index++, dependency.Key, dependency.Value);
         }, EditorIcons.Link);
+    }
+
+    internal static void DependencyRow(Paper paper, FontFile font, int index, string name, string version)
+    {
+        // Reserve the version's intrinsic width first. A long range must still leave room for the ID.
+        using (paper.Row(UiId.Cat("pmw_dependency_", index)).Height(28).Padding(8, 8, 0, 0)
+            .Rounded(4).Hovered.BackgroundColor(EditorTheme.SettingsChrome.HoverBackground).End().Enter())
+        {
+            paper.Box(UiId.Cat("pmw_dependency_name_", index)).Width(UnitValue.StretchOne).Height(28).Clip()
+                .Text(name, font).TextTruncate().FontSize(EditorTheme.FontSizeSmall)
+                .TextColor(EditorTheme.Ink400).Alignment(TextAlignment.MiddleLeft).Tooltip(name);
+            paper.Box(UiId.Cat("pmw_dependency_version_", index)).Width(UnitValue.Auto)
+                .MinWidth(42).MaxWidth(UnitValue.Percentage(40)).Height(18).Margin(10, 0, 5, 5)
+                .Padding(6, 6, 0, 0).Rounded(4).Clip().BackgroundColor(System.Drawing.Color.FromArgb(24, EditorTheme.Accent))
+                .Text(version, font).TextTruncate().FontSize(EditorTheme.FontSizeSmall)
+                .TextColor(EditorTheme.AccentText).Alignment(TextAlignment.MiddleCenter).Tooltip(version);
+        }
     }
 
     private void DrawSamples(Paper paper, FontFile font, PackageCatalogEntry entry)
@@ -519,20 +531,23 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
             for (int i = 0; i < entry.Metadata.Samples.Count; i++)
             {
                 PackageSample sample = entry.Metadata.Samples[i];
-                using (paper.Row("pmw_sample_" + i).Height(34).RowBetween(6).Enter())
+                using (paper.Column("pmw_sample_" + i).Height(UnitValue.Auto)
+                    .Padding(8, 8, 4, 6).ColBetween(5).Enter())
                 {
-                    using (paper.Column("pmw_sample_text_" + i).Width(UnitValue.StretchOne).Height(34).Enter())
+                    using (paper.Row("pmw_sample_header_" + i).Height(UnitValue.Auto).RowBetween(8).Enter())
                     {
-                        paper.Box("pmw_sample_name_" + i).Height(18).Text(sample.DisplayName, font)
-                            .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
-                            .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
-                        paper.Box("pmw_sample_desc_" + i).Height(16).Text(sample.Description ?? sample.Path, font)
-                            .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
-                            .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
+                        paper.Box("pmw_sample_name_" + i).Width(UnitValue.StretchOne).Height(UnitValue.Auto)
+                            .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).Clip()
+                            .Text(sample.DisplayName, EditorTheme.FontSemiBold ?? font)
+                            .TextColor(EditorTheme.Ink500).FontSize(EditorTheme.FontSize)
+                            .Alignment(TextAlignment.MiddleLeft).Wrap(TextWrapMode.Wrap).IsNotInteractable();
+                        Origami.Button(paper, "pmw_sample_import_" + i, XEngine.Rosetta.Loc.Get("package.import"), () => ImportSample(entry, sample))
+                            .Width(68).Height(26).Disabled(!CanImportSample(entry)).Show();
                     }
-                    PackageSample captured = sample;
-                    Origami.Button(paper, "pmw_sample_import_" + i, XEngine.Rosetta.Loc.Get("package.import"), () => ImportSample(entry, captured))
-                        .Width(68).Disabled(entry.Resolved == null || _refreshing || _operating).Show();
+                    paper.Box("pmw_sample_desc_" + i).Width(UnitValue.StretchOne).Height(UnitValue.Auto).Clip()
+                        .Text(sample.Description ?? sample.Path, font)
+                        .TextColor(EditorTheme.Ink300).FontSize(EditorTheme.FontSizeSmall)
+                        .Alignment(TextAlignment.Left).Wrap(TextWrapMode.Wrap).IsNotInteractable();
                 }
             }
         }, EditorIcons.FileLines);
@@ -575,12 +590,16 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
         if (Project.Current == project)
         {
             _snapshot = snapshot ?? localSnapshot;
-            if (error != null)
-                _status = "Refresh failed: " + error;
-            else if (snapshot is { Problems.Count: > 0 })
-                _status = $"Package catalog refreshed ({snapshot.Problems.Count} registry problem(s): {snapshot.Problems[0]})";
-            else
-                _status = "Package catalog refreshed.";
+            // A local import can start and finish while the remote catalog is in flight.
+            if (_status.Length == 0)
+            {
+                if (error != null)
+                    _status = "Refresh failed: " + error;
+                else if (snapshot is { Problems.Count: > 0 })
+                    _status = $"Package catalog refreshed ({snapshot.Problems.Count} registry problem(s): {snapshot.Problems[0]})";
+                else
+                    _status = "Package catalog refreshed.";
+            }
         }
         _refreshing = false;
     }
@@ -615,11 +634,16 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
         RunPackageOperationAsync(Project.Current, entry.Name, PackageOperations.Customize).Forget();
     }
 
+    // Samples are copied from the installed package, independently of registry discovery.
+    internal bool CanImportSample(PackageCatalogEntry entry)
+        => entry.Resolved != null && !_operating && !CustomPackageActions.Removing;
+
     private void ImportSample(PackageCatalogEntry entry, PackageSample sample)
     {
-        if (Project.Current == null || entry.Resolved == null || _operating) return;
-        string source = Path.GetFullPath(Path.Combine(entry.Resolved.ResolvedRoot, sample.Path));
-        string packageRoot = Path.GetFullPath(entry.Resolved.ResolvedRoot) + Path.DirectorySeparatorChar;
+        if (Project.Current == null || !CanImportSample(entry)) return;
+        string root = entry.Resolved!.ResolvedRoot;
+        string source = Path.GetFullPath(Path.Combine(root, sample.Path));
+        string packageRoot = Path.GetFullPath(root) + Path.DirectorySeparatorChar;
         if (!source.StartsWith(packageRoot, StringComparison.OrdinalIgnoreCase) || !Directory.Exists(source))
         {
             _status = $"Sample path '{sample.Path}' is invalid.";
@@ -680,17 +704,19 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
         {
             result = PackageOperationResult.Fail($"Could not import sample '{displayName}': {ex.Message}");
         }
-        await CompleteOperation(project, result);
+        // Only Assets changed. The asset watcher picks up new files without another registry query.
+        await CompleteOperation(project, result, refreshCatalog: false);
     }
 
-    private async XTask CompleteOperation(Project project, PackageOperationResult result, string? customizedName = null)
+    private async XTask CompleteOperation(Project project, PackageOperationResult result, string? customizedName = null,
+        bool refreshCatalog = true)
     {
         await XTask.SwitchToMainThread();
         _operating = false;
         if (Project.Current != project)
             return;
         _status = result.Message;
-        if (!result.Success) return;
+        if (!result.Success || !refreshCatalog) return;
         if (customizedName != null && _selectedPackage == customizedName && _filter is Updates or Registry or BuiltIn or Git)
             _filter = Embedded;
         RequestRefresh();
@@ -768,14 +794,14 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
 
     private static void InfoRow(Paper paper, FontFile font, string label, string value, string id)
     {
-        using (paper.Row("pmw_info_" + id).Height(24).RowBetween(6).Enter())
+        using (paper.Row(UiId.Cat("pmw_info_", id)).Height(24).Padding(8, 8, 0, 0).RowBetween(8).Enter())
         {
-            paper.Box("pmw_info_label_" + id).Width(116).Height(24).Text(label, font)
-                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
-                .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
-            paper.Box("pmw_info_value_" + id).Width(UnitValue.StretchOne).Height(24).Text(value, font)
-                .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
-                .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
+            paper.Box(UiId.Cat("pmw_info_label_", id)).Width(116).MaxWidth(UnitValue.Percentage(44)).Height(24).Clip()
+                .Text(label, font).TextTruncate().TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
+                .Alignment(TextAlignment.MiddleLeft).Tooltip(label);
+            paper.Box(UiId.Cat("pmw_info_value_", id)).Width(UnitValue.StretchOne).Height(24).Clip()
+                .Text(value, font).TextTruncate().TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
+                .Alignment(TextAlignment.MiddleLeft).Tooltip(value);
         }
     }
 

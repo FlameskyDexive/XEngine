@@ -1,0 +1,14 @@
+{
+  "name": "XEngine.2D.Combat.Runtime",
+  "references": [
+    "XEngine.Runtime",
+    "XEngine.GAS.Runtime",
+    "XEngine.2D.Animation.Runtime",
+    "XEngine.CameraRig.Runtime",
+    "XEngine.InputSystem.Runtime"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "autoReferenced": true,
+  "allowUnsafeCode": false
+}

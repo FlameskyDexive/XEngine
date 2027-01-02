@@ -1,0 +1,19 @@
+{
+  "name": "XEngine.Samples.BeaconKeep",
+  "rootNamespace": "XEngine.Samples.BeaconKeep",
+  "references": [
+    "XEngine.Runtime",
+    "XEngine.2D.Animation.Runtime",
+    "XEngine.2D.Levels.Runtime",
+    "XEngine.Progression.Runtime",
+    "XEngine.2D.Encounters.Runtime",
+    "XEngine.2D.Combat.Runtime",
+    "XEngine.2D.Navigation.Runtime",
+    "XEngine.2D.Tilemap.Runtime",
+    "XEngine.GAS.Runtime",
+    "XEngine.InputSystem.Runtime",
+    "XEngine.NodePlay.Runtime"
+  ],
+  "autoReferenced": true,
+  "allowUnsafeCode": false
+}

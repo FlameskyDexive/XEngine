@@ -1,0 +1,65 @@
+{
+  "$id": 1,
+  "$type": "XEngine.Runtime.Resources.Scene, XEngine.Runtime",
+  "serializeObj": {
+    "$id": 2,
+    "array": [
+      {
+        "$id": 3,
+        "Name": "Beacon Camera",
+        "Identifier": "4aaa5831-d355-43c2-b3ac-04bb45de4fa3",
+        "Static": 0B,
+        "Enabled": 1B,
+        "EnabledInHierarchy": 1B,
+        "TagIndex": 1,
+        "LayerIndex": 0,
+        "HideFlags": 0,
+        "Transform": {
+          "$id": 4,
+          "$type": "XEngine.Vector.Transform, XEngine.Runtime",
+          "_localPosition": { "X": 0F, "Y": 0F, "Z": -10F },
+          "_localScale": { "X": 1F, "Y": 1F, "Z": 1F },
+          "_localRotation": { "X": 0F, "Y": 0F, "Z": 0F, "W": 1F }
+        },
+        "Components": [
+          {
+            "$id": 5,
+            "$type": "XEngine.Runtime.Camera, XEngine.Runtime",
+            "ClearFlags": 1L,
+            "ClearColor": { "R": 0.01F, "G": 0.025F, "B": 0.063F, "A": 1F },
+            "CullingMask": { "mask": 4294967295U },
+            "ProjectionMode": 1L,
+            "OrthographicSize": 8F,
+            "NearClipPlane": 0.1F,
+            "FarClipPlane": 150F,
+            "_identifier": "2d54c3e4-19e2-4be1-8fa0-912ce8ac33c6",
+            "_enabled": true,
+            "_enabledInHierarchy": true
+          },
+          {
+            "$id": 6,
+            "$type": "XEngine.Samples.BeaconKeep.BeaconRenderer2D, XEngine.Samples.BeaconKeep",
+            "_identifier": "436c75ec-7712-46a8-8e3e-7c3aaecc3f6d",
+            "_enabled": true,
+            "_enabledInHierarchy": true
+          },
+          {
+            "$id": 7,
+            "$type": "XEngine.Samples.BeaconKeep.BeaconKeep2D, XEngine.Samples.BeaconKeep",
+            "AutoPlay": false,
+            "Preview": false,
+            "TopDown": true,
+            "Slot": 1,
+            "_identifier": "f24d36b7-082e-406f-aa98-325f8396c451",
+            "_enabled": true,
+            "_enabledInHierarchy": true
+          }
+        ],
+        "Children": []
+      }
+    ]
+  },
+  "AssetPath": "Samples/2D Feature/Beacon Keep/Scenes/BeaconKeepTopDown.scene",
+  "AssetID": "00000000-0000-0000-0000-000000000000",
+  "Name": "BeaconKeepTopDown"
+}

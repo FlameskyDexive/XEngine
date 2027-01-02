@@ -3,15 +3,16 @@
 
 using System;
 using System.Collections.Generic;
-using System.Runtime.InteropServices;
 using System.Text;
 
-using XEngine.Runtime.RHI;
 using XEngine.Vector;
 
 namespace XEngine.Runtime.Resources;
 
-/// <summary>CPU pixel source for <see cref="SpriteAtlas.Bake"/>. <see cref="SourceId"/> is the stable Sprite GUID/sub-asset id.</summary>
+/// <summary>
+/// CPU source for an atlas. Both channels are tightly packed RGBA8, bottom row first, matching
+/// <see cref="Texture2D.TryGetRawPixels"/>. The pivot is normalized relative to the untrimmed source.
+/// </summary>
 public readonly struct SpriteAtlasBakeSource
 {
     public SpriteAtlasBakeSource(
@@ -51,27 +52,33 @@ public readonly struct SpriteAtlasBakeSource
 /// Packed sprite atlas. Bake copies CPU pixels into a shared page, assigns each Sprite a GUID derived
 /// from the atlas id + source id, and keeps those Sprite instances across re-packs so references stay valid.
 /// </summary>
-public sealed class SpriteAtlas : EngineObject
+public sealed partial class SpriteAtlas : EngineObject
 {
     public int Padding = 2;
     public int Extrude;
     public int MaxSize = 2048;
     public bool Trim;
 
-    private readonly Dictionary<string, Sprite> _sprites = new();
+    private Dictionary<string, Sprite> _sprites = new(StringComparer.Ordinal);
     private SpriteAtlasPackResult _packed;
     private Color32[] _pixels = Array.Empty<Color32>();
     private Color32[] _secondaryPixels = Array.Empty<Color32>();
     private Texture2D? _atlasTexture;
     private Texture2D? _secondaryAtlasTexture;
 
-    public int PackedWidth { get; private set; }
-    public int PackedHeight { get; private set; }
+    public int PackedWidth => _packed.Width != 0 ? _packed.Width : Page.Width;
+    public int PackedHeight => _packed.Height != 0 ? _packed.Height : Page.Height;
+    public int SpriteCount => _packed.Width != 0 ? _sprites.Count : Page.Regions.Length;
 
-    /// <summary>Packed main GPU texture created during <see cref="Bake"/> (null when no GPU device is active or atlas is empty).</summary>
-    public Texture2D? AtlasTexture => _atlasTexture;
+    /// <summary>RGBA8, bottom row first. Read before the next bake, clear or disposal.</summary>
+    public ReadOnlySpan<Color32> PackedPixels => _pixels;
+    public ReadOnlySpan<Color32> PackedSecondaryPixels => _secondaryPixels;
 
-    /// <summary>Packed secondary GPU texture (e.g., normal/mask map) created during <see cref="Bake"/> when sources supply secondary pixels.</summary>
+    /// <summary>Packed GPU texture. Null for CPU-only bakes and empty atlases.</summary>
+    public Texture2D? AtlasTexture => _packed.Width != 0 || Page.Texture == Guid.Empty
+        ? _atlasTexture : new AssetRef<Texture2D>(Page.Texture).Res;
+
+    /// <summary>Packed secondary GPU texture (e.g. normal or mask) when sources supply secondary pixels.</summary>
     public Texture2D? SecondaryAtlasTexture => _secondaryAtlasTexture;
 
     public SpriteAtlas() : base("SpriteAtlas") { }
@@ -103,135 +110,149 @@ public sealed class SpriteAtlas : EngineObject
 
     public Color32 SamplePackedSecondary(int x, int y) => Sample(_secondaryPixels, PackedWidth, PackedHeight, x, y);
 
-    public void Bake(ReadOnlySpan<SpriteAtlasBakeSource> sources)
+    public void Bake(ReadOnlySpan<SpriteAtlasBakeSource> sources) => Bake(sources, uploadTextures: true);
+
+    /// <summary>Pack one page. Pass false for offline builds that consume the packed pixels directly.</summary>
+    public void Bake(ReadOnlySpan<SpriteAtlasBakeSource> sources, bool uploadTextures)
     {
         EnsureNotDisposed();
-        if (AssetID == Guid.Empty)
-            AssetID = Guid.NewGuid();
+        if (sources.IsEmpty)
+        {
+            ReleaseBake();
+            return;
+        }
 
         var requests = new SpriteAtlasPackRequest[sources.Length];
-        var trimBounds = new SpriteRect[sources.Length];
+        var trims = new SpriteRect[sources.Length];
         bool wantsSecondary = false;
         for (int i = 0; i < sources.Length; i++)
         {
-            SpriteAtlasBakeSource src = sources[i];
-            SpriteRect trim = Trim
+            ref readonly var src = ref sources[i];
+            long count = (long)src.Width * src.Height;
+            if (src.Width <= 0 || src.Height <= 0 || src.Pixels == null || src.Pixels.Length != count)
+                throw new InvalidOperationException($"Sprite '{src.SourceId}' needs {src.Width}x{src.Height} RGBA pixels.");
+            if (src.SecondaryPixels != null && src.SecondaryPixels.Length != count ||
+                src.SecondaryPixels == null && !string.IsNullOrEmpty(src.SecondaryName))
+                throw new InvalidOperationException($"Secondary map for '{src.SourceId}' must match its main pixels.");
+            if (!float.IsFinite(src.Pivot.X) || !float.IsFinite(src.Pivot.Y) || !float.IsFinite(src.PixelsPerUnit))
+                throw new InvalidOperationException($"Sprite '{src.SourceId}' has invalid pivot or pixels per unit.");
+            wantsSecondary |= src.SecondaryPixels != null;
+
+            // Nine-slice offsets refer to the original edges. Preserve that canvas and its pivot.
+            bool sliced = src.Border.X > 0 || src.Border.Y > 0 || src.Border.Z > 0 || src.Border.W > 0;
+            SpriteRect trim = Trim && !sliced
                 ? ComputeTrimRect(src.Pixels, src.Width, src.Height)
                 : new SpriteRect(0, 0, src.Width, src.Height);
-            trimBounds[i] = trim;
+            trims[i] = trim;
             requests[i] = new SpriteAtlasPackRequest(src.SourceId, trim.Width, trim.Height);
-            if (src.SecondaryPixels != null && src.SecondaryPixels.Length > 0)
-                wantsSecondary = true;
         }
 
-        int extrude = Math.Max(0, Extrude);
-        _packed = SpriteAtlasPacker.Pack(requests, new SpriteAtlasPackSettings
+        // Stage the next page first. A rejected layout or failed texture upload keeps the old bake usable.
+        var packed = SpriteAtlasPacker.Pack(requests, new SpriteAtlasPackSettings
         {
             Padding = Padding,
-            Extrude = extrude,
+            Extrude = Extrude,
             MaxSize = MaxSize,
             Trim = Trim,
         });
-        PackedWidth = _packed.Width;
-        PackedHeight = _packed.Height;
+        bool upload = uploadTextures && !Graphics.IsHeadless;
+        if (upload && (packed.Width > Graphics.MaxTextureSize || packed.Height > Graphics.MaxTextureSize))
+            throw new InvalidOperationException($"Atlas page {packed.Width}x{packed.Height} exceeds the device texture " +
+                $"limit {Graphics.MaxTextureSize}. Lower MaxSize or split the atlas.");
 
-        int pixelCount = PackedWidth * PackedHeight;
-        _pixels = pixelCount == 0 ? Array.Empty<Color32>() : new Color32[pixelCount];
-        _secondaryPixels = wantsSecondary && pixelCount > 0 ? new Color32[pixelCount] : Array.Empty<Color32>();
-
+        var pixels = new Color32[checked(packed.Width * packed.Height)];
+        var secondary = wantsSecondary ? new Color32[pixels.Length] : Array.Empty<Color32>();
         for (int i = 0; i < sources.Length; i++)
         {
-            SpriteAtlasBakeSource src = sources[i];
-            SpriteRect trim = trimBounds[i];
-            SpriteAtlasPackedRect rect = _packed.Find(src.SourceId);
-            BlitSubRect(src.Pixels, src.Width, src.Height, trim.X, trim.Y, trim.Width, trim.Height, _pixels, PackedWidth, PackedHeight, rect.X, rect.Y);
-            if (extrude > 0)
-                ExtrudeBorder(_pixels, PackedWidth, PackedHeight, rect.X, rect.Y, trim.Width, trim.Height, extrude);
-            if (wantsSecondary && src.SecondaryPixels != null)
-            {
-                BlitSubRect(src.SecondaryPixels, src.Width, src.Height, trim.X, trim.Y, trim.Width, trim.Height, _secondaryPixels, PackedWidth, PackedHeight, rect.X, rect.Y);
-                if (extrude > 0)
-                    ExtrudeBorder(_secondaryPixels, PackedWidth, PackedHeight, rect.X, rect.Y, trim.Width, trim.Height, extrude);
-            }
+            ref readonly var src = ref sources[i];
+            Blit(src.Pixels, src.Width, trims[i], pixels, packed.Width, packed.Rects[i], Extrude);
+            if (src.SecondaryPixels != null)
+                Blit(src.SecondaryPixels, src.Width, trims[i], secondary, packed.Width, packed.Rects[i], Extrude);
         }
 
-        UploadAtlasTextures(wantsSecondary);
-
-        for (int i = 0; i < sources.Length; i++)
+        var sprites = new Dictionary<string, Sprite>(sources.Length, StringComparer.Ordinal);
+        Texture2D? page = null, secondaryPage = null;
+        try
         {
-            SpriteAtlasBakeSource src = sources[i];
-            SpriteRect trim = trimBounds[i];
-            SpriteAtlasPackedRect rect = _packed.Find(src.SourceId);
-
-            if (!_sprites.TryGetValue(src.SourceId, out Sprite? sprite))
+            if (upload)
             {
-                sprite = new Sprite { Name = src.SourceId };
-                sprite.AssetID = DeriveSpriteGuid(AssetID, src.SourceId);
-                _sprites[src.SourceId] = sprite;
+                page = CreateUploadedPage(Name + "_Page0", pixels, packed.Width, packed.Height, srgb: true);
+                if (wantsSecondary)
+                    secondaryPage = CreateUploadedPage(Name + "_Secondary0", secondary, packed.Width, packed.Height, srgb: false);
             }
 
-            sprite.Texture = _atlasTexture != null ? new AssetRef<Texture2D>(_atlasTexture) : default;
-            sprite.Rect = new SpriteRect(rect.X, rect.Y, trim.Width, trim.Height);
-            // Adjust pivot when transparent margins were trimmed so world placement stays identical.
-            Float2 pivot = src.Pivot;
-            if (Trim && (trim.Width != src.Width || trim.Height != src.Height))
+            if (AssetID == Guid.Empty)
+                AssetID = Guid.NewGuid();
+            for (int i = 0; i < sources.Length; i++)
             {
-                float origPivotPxX = src.Pivot.X * src.Width;
-                float origPivotPxY = src.Pivot.Y * src.Height;
-                pivot = new Float2(
-                    (origPivotPxX - trim.X) / Math.Max(1, trim.Width),
-                    (origPivotPxY - trim.Y) / Math.Max(1, trim.Height));
+                ref readonly var src = ref sources[i];
+                var trim = trims[i];
+                var rect = packed.Rects[i];
+                if (!_sprites.TryGetValue(src.SourceId, out var sprite) || sprite.IsDisposed)
+                    sprite = new Sprite { Name = src.SourceId, AssetID = DeriveSpriteGuid(AssetID, src.SourceId) };
+                sprites.Add(src.SourceId, sprite);
+                sprite.Texture = page;
+                sprite.Rect = new SpriteRect(rect.X, rect.Y, rect.Width, rect.Height);
+                sprite.Pivot = TrimPivot(src.Pivot, src.Width, src.Height, trim);
+                sprite.PixelsPerUnit = src.PixelsPerUnit > 0f ? src.PixelsPerUnit : 100f;
+                sprite.Border = src.Border;
+                sprite.BuildQuadGeometry(packed.Width, packed.Height);
+                sprite.SecondaryTextures.Clear();
+                if (secondaryPage != null && !string.IsNullOrEmpty(src.SecondaryName))
+                    sprite.SecondaryTextures.Add(src.SecondaryName, secondaryPage);
             }
-            sprite.Pivot = pivot;
-            sprite.PixelsPerUnit = src.PixelsPerUnit > 0f ? src.PixelsPerUnit : 100f;
-            sprite.Border = src.Border;
-            sprite.BuildQuadGeometry(Math.Max(1, PackedWidth), Math.Max(1, PackedHeight));
-
-            if (!string.IsNullOrEmpty(src.SecondaryName))
-                sprite.SecondaryTextures[src.SecondaryName] = _secondaryAtlasTexture != null
-                    ? new AssetRef<Texture2D>(_secondaryAtlasTexture)
-                    : default;
         }
-    }
+        catch
+        {
+            page?.Dispose();
+            secondaryPage?.Dispose();
+            foreach (var pair in sprites)
+                if (!_sprites.ContainsKey(pair.Key)) pair.Value.Dispose();
+            throw;
+        }
 
-    private void UploadAtlasTextures(bool wantsSecondary)
-    {
+        foreach (var pair in _sprites)
+            if (!sprites.ContainsKey(pair.Key)) pair.Value.Dispose();
+        _sprites = sprites;
         _atlasTexture?.Dispose();
-        _atlasTexture = null;
         _secondaryAtlasTexture?.Dispose();
-        _secondaryAtlasTexture = null;
-
-        if (PackedWidth <= 0 || PackedHeight <= 0 || Graphics.Device == null)
-            return;
-
-        _atlasTexture = CreateUploadedPage(Name + "_Page0", _pixels, PackedWidth, PackedHeight, srgb: true);
-        if (wantsSecondary && _secondaryPixels.Length == PackedWidth * PackedHeight)
-            _secondaryAtlasTexture = CreateUploadedPage(Name + "_Secondary0", _secondaryPixels, PackedWidth, PackedHeight, srgb: false);
+        _atlasTexture = page;
+        _secondaryAtlasTexture = secondaryPage;
+        _packed = packed;
+        _pixels = pixels;
+        _secondaryPixels = secondary;
     }
 
     private static Texture2D CreateUploadedPage(string name, Color32[] pixels, int width, int height, bool srgb)
     {
-        var tex = new Texture2D((uint)width, (uint)height, generateMipmaps: false, TextureImageFormat.Color4b)
+        var texture = new Texture2D((uint)width, (uint)height);
+        try
         {
-            Name = name,
-            Srgb = srgb,
-        };
-        tex.SetTextureFilters(TextureMin.Linear, TextureMag.Linear);
-        tex.SetWrapModes(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
-        byte[] bytes = MemoryMarshal.AsBytes(pixels.AsSpan()).ToArray();
-        tex.SetData<byte>(bytes);
-        return tex;
+            texture.Name = name;
+            texture.Srgb = srgb;
+            texture.SetTextureFilters(TextureMin.Linear, TextureMag.Linear);
+            texture.SetWrapModes(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
+            texture.SetData<Color32>(pixels);
+            return texture;
+        }
+        catch
+        {
+            texture.Dispose();
+            throw;
+        }
     }
 
-    private static SpriteRect ComputeTrimRect(Color32[] pixels, int width, int height)
-    {
-        if (pixels == null || width <= 0 || height <= 0 || pixels.Length < width * height)
-            return new SpriteRect(0, 0, Math.Max(1, width), Math.Max(1, height));
+    internal static Float2 TrimPivot(Float2 pivot, int width, int height, SpriteRect trim)
+        => trim.Width == width && trim.Height == height ? pivot : new Float2(
+            (pivot.X * width - trim.X) / trim.Width, (pivot.Y * height - trim.Y) / trim.Height);
 
+    internal static SpriteRect ComputeTrimRect(ReadOnlySpan<Color32> pixels, int width, int height, int stride = 0)
+    {
+        if (stride == 0) stride = width;
         int minX = width, minY = height, maxX = -1, maxY = -1;
         for (int y = 0; y < height; y++)
         {
-            int row = y * width;
+            int row = y * stride;
             for (int x = 0; x < width; x++)
             {
                 if (pixels[row + x].A != 0)
@@ -248,48 +269,27 @@ public sealed class SpriteAtlas : EngineObject
         return new SpriteRect(minX, minY, maxX - minX + 1, maxY - minY + 1);
     }
 
-    private static void BlitSubRect(Color32[] source, int srcW, int srcH, int srcX, int srcY, int copyW, int copyH,
-        Color32[] dest, int destW, int destH, int destX, int destY)
+    internal static void Blit(ReadOnlySpan<Color32> source, int sourceWidth, SpriteRect trim, Color32[] dest,
+        int stride, SpriteAtlasPackedRect rect, int extrude)
     {
-        if (source == null || dest == null || srcW <= 0 || srcH <= 0 || copyW <= 0 || copyH <= 0 || destW <= 0 || destH <= 0)
-            return;
-        for (int y = 0; y < copyH; y++)
+        // The packer reserves the border on all four sides. Extend each copied row left/right,
+        // then reuse the first/last extended rows for the top/bottom edges including all corners.
+        int rowLength = rect.Width + 2 * extrude;
+        int first = rect.Y * stride + rect.X - extrude;
+        for (int y = 0; y < rect.Height; y++)
         {
-            int sy = srcY + y;
-            int dy = destY + y;
-            if ((uint)sy >= (uint)srcH || (uint)dy >= (uint)destH)
-                continue;
-            int srcRow = sy * srcW;
-            int destRow = dy * destW;
-            for (int x = 0; x < copyW; x++)
-            {
-                int sx = srcX + x;
-                int dx = destX + x;
-                if ((uint)sx >= (uint)srcW || (uint)dx >= (uint)destW)
-                    continue;
-                int srcIndex = srcRow + sx;
-                if ((uint)srcIndex >= (uint)source.Length)
-                    continue;
-                dest[destRow + dx] = source[srcIndex];
-            }
+            var row = dest.AsSpan(first + y * stride, rowLength);
+            var src = source.Slice((trim.Y + y) * sourceWidth + trim.X, rect.Width);
+            src.CopyTo(row.Slice(extrude));
+            if (extrude == 0) continue;
+            row.Slice(0, extrude).Fill(src[0]);
+            row.Slice(extrude + rect.Width).Fill(src[^1]);
         }
-    }
-
-    private static void ExtrudeBorder(Color32[] dest, int destW, int destH, int rx, int ry, int rw, int rh, int extrude)
-    {
-        if (rw <= 0 || rh <= 0 || extrude <= 0)
-            return;
-        for (int dy = ry - extrude; dy < ry + rh + extrude; dy++)
+        int last = first + (rect.Height - 1) * stride;
+        for (int i = 1; i <= extrude; i++)
         {
-            if ((uint)dy >= (uint)destH) continue;
-            int cy = Math.Clamp(dy, ry, ry + rh - 1);
-            for (int dx = rx - extrude; dx < rx + rw + extrude; dx++)
-            {
-                if ((uint)dx >= (uint)destW) continue;
-                if (dx >= rx && dx < rx + rw && dy >= ry && dy < ry + rh) continue;
-                int cx = Math.Clamp(dx, rx, rx + rw - 1);
-                dest[dy * destW + dx] = dest[cy * destW + cx];
-            }
+            Array.Copy(dest, first, dest, first - i * stride, rowLength);
+            Array.Copy(dest, last, dest, last + i * stride, rowLength);
         }
     }
 
@@ -300,7 +300,14 @@ public sealed class SpriteAtlas : EngineObject
         return pixels[y * width + x];
     }
 
-    public override void OnDispose()
+    /// <summary>Drop all generated sprites and pages while retaining the atlas settings and ID.</summary>
+    public void ClearBake()
+    {
+        EnsureNotDisposed();
+        ReleaseBake();
+    }
+
+    private void ReleaseBake()
     {
         _atlasTexture?.Dispose();
         _atlasTexture = null;
@@ -309,6 +316,13 @@ public sealed class SpriteAtlas : EngineObject
         foreach (KeyValuePair<string, Sprite> pair in _sprites)
             pair.Value.Dispose();
         _sprites.Clear();
+        _packed = default;
+        _pixels = _secondaryPixels = Array.Empty<Color32>();
+    }
+
+    public override void OnDispose()
+    {
+        ReleaseBake();
         base.OnDispose();
     }
 }

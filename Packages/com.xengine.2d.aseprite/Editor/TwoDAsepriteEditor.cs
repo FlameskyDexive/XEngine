@@ -4,5 +4,5 @@ namespace XEngine.Editor.TwoD.Aseprite;
 public static class TwoDAsepriteEditor
 {
     public const string PackageName = "com.xengine.2d.aseprite";
-    public const string Version = "0.1.0";
+    public const string Version = "0.2.1";
 }

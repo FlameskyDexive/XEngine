@@ -346,6 +346,7 @@ public partial class EditorAssetBackend : AssetBackendBase
             case InitPhase.Finalize:
                 InitFinalize();
                 _initPhase = InitPhase.Done;
+                StartSpriteAtlases();
                 return true;
 
             default:

@@ -1,8 +1,8 @@
 {
   "name": "com.xengine.feature.2d",
-  "version": "0.1.0",
+  "version": "0.2.8",
   "displayName": "2D Feature",
-  "description": "Meta-package that installs every first-party XEngine 2D subpackage. Official optional package: listed in Package Manager, not mounted until installed.",
+  "description": "Install the XEngine 2D packages together, including Tilemap, 2D Navigation, sprites, animation, combat, encounters, levels, progression, importers and editor tools. Includes the playable Beacon Keep sample.",
   "keywords": ["xengine"],
   "installByDefault": false,
   "xengine": "0.1.0",
@@ -13,15 +13,27 @@
   "licensesUrl": "LICENSE.md",
   "license": "MIT",
   "dependencies": {
-    "com.xengine.2d.common": "0.1.0",
-    "com.xengine.2d.sprite": "0.1.0",
-    "com.xengine.2d.pixel-perfect": "0.1.0",
-    "com.xengine.2d.tilemap": "0.1.0",
-    "com.xengine.2d.tilemap.extras": "0.1.0",
-    "com.xengine.2d.animation": "0.1.0",
-    "com.xengine.2d.spriteshape": "0.1.0",
-    "com.xengine.2d.aseprite": "0.1.0",
-    "com.xengine.2d.psdimporter": "0.1.0",
-    "com.xengine.2d.tooling": "0.1.0"
-  }
+    "com.xengine.2d.common": "0.1.1",
+    "com.xengine.2d.sprite": "0.1.1",
+    "com.xengine.2d.pixel-perfect": "0.1.1",
+    "com.xengine.2d.tilemap": "0.2.1",
+    "com.xengine.2d.navigation": "0.1.1",
+    "com.xengine.2d.tilemap.extras": "0.2.1",
+    "com.xengine.2d.animation": "0.2.1",
+    "com.xengine.progression": "0.1.1",
+    "com.xengine.2d.levels": "0.1.1",
+    "com.xengine.2d.encounters": "0.1.1",
+    "com.xengine.2d.combat": "0.1.1",
+    "com.xengine.2d.spriteshape": "0.1.1",
+    "com.xengine.2d.aseprite": "0.2.1",
+    "com.xengine.2d.psdimporter": "0.1.1",
+    "com.xengine.2d.tooling": "0.1.1"
+  },
+  "samples": [
+    {
+      "displayName": "Beacon Keep",
+      "description": "Open BeaconWorld.scene. Visit landmarks, cross the rope bridge and fight through the keep.",
+      "path": "Samples~/BeaconKeep"
+    }
+  ]
 }

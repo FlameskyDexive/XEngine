@@ -1,6 +1,6 @@
 {
   "name": "com.xengine.2d.common",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "displayName": "2D Common",
   "description": "Shared 2D types, sorting, and utilities used by Sprite, Tilemap, and Pixel Perfect.",
   "keywords": ["xengine"],

@@ -12,7 +12,7 @@ namespace XEngine.Runtime;
 
 [AddComponentMenu("Physics 2D/Rigidbody 2D")]
 [ComponentIcon("\uf1b2")]
-public sealed class Rigidbody2D : MonoBehaviour
+public sealed partial class Rigidbody2D : MonoBehaviour
 {
     [SerializeField] private RigidbodyType2D bodyType = RigidbodyType2D.Dynamic;
     [SerializeField] private float mass = 1f;
@@ -545,6 +545,8 @@ public sealed class Rigidbody2D : MonoBehaviour
         }
 
         bool versionChanged = Transform.Version != _lastSyncedTransformVersion;
+        // Repeated queries between simulation steps must not reinsert unchanged kinematic bodies.
+        if (!force && !forStep && !versionChanged) return;
         Float3 p = Transform.Position;
         float angleZ = Transform.EulerAngles.Z;
         bool poseEdited = versionChanged && (

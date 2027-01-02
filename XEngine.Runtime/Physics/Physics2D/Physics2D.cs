@@ -12,7 +12,7 @@ namespace XEngine.Runtime;
 /// Static facade over the current scene's <see cref="PhysicsWorld2D"/>.
 /// Mirrors <see cref="Physics"/> for 2D gameplay scripts.
 /// </summary>
-public static class Physics2D
+public static partial class Physics2D
 {
     /// <summary>The 2D physics world of <see cref="XEngine.Runtime.Resources.Scene.Current"/>.</summary>
     /// <exception cref="InvalidOperationException">No scene is current.</exception>

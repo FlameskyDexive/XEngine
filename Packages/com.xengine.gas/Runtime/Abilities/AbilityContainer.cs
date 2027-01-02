@@ -36,7 +36,7 @@ public sealed class AbilityContainer
     private readonly IAbilitySystemComponent _owner;
     private readonly List<AbilitySpec> _specs = new(8);
     private readonly Dictionary<string, AbilitySpec> _byName = new(8, StringComparer.OrdinalIgnoreCase);
-    private readonly List<AbilitySpec> _tickScratch = new(8);
+    private readonly List<(AbilitySpec Spec, int Activation)> _tickScratch = new(8);
     private readonly List<TriggerBinding> _triggerBindings = new(8);
     private int _nextHandleId = 1;
 
@@ -201,6 +201,10 @@ public sealed class AbilityContainer
                 }
             }
 
+            // Authored frame windows follow the action's playback rate and local hit stop.
+            if (active is TimelineAbilitySpec timeline && timeline.GetCombo(inputId) is { } combo)
+                return Transition(timeline, combo, in context);
+
             if (allowBuffer && InputBufferSeconds > 0f)
             {
                 _bufferedInputId = inputId;
@@ -251,6 +255,43 @@ public sealed class AbilityContainer
         return spec != null ? spec.CheckCooldown() : default;
     }
 
+    internal bool ConsumeCombo(TimelineAbilitySpec current, float elapsed)
+    {
+        if (_bufferedInputId < 0 || _bufferedInputTimer <= elapsed ||
+            current.GetCombo(_bufferedInputId) is not { } action) return false;
+        var context = _bufferedContext;
+        return Transition(current, action, in context);
+    }
+
+    private bool Transition(TimelineAbilitySpec current, AttackWindow2D action, in AbilityActivationContext context)
+    {
+        var next = FindByName(action.NextCombo);
+        if (next is null || (next.IsActive && !ReferenceEquals(next, current))) return false;
+        bool forced = action.ComboPolicy == ComboPolicy2D.Forced;
+        if (!forced)
+        {
+            var previous = next.Continuation;
+            next.Continuation = action.ComboPolicy;
+            try
+            {
+                var check = ReferenceEquals(next, current)
+                    ? next.CheckActivation(context.Target, allowRestart: true)
+                    : next.CanActivate(context.Target);
+                if (check != AbilityActivateResult.Success) return false;
+            }
+            finally { next.Continuation = previous; }
+        }
+        ClearInputBuffer();
+        current.CancelAbility();
+        if (next.IsActive) return false;
+        next.Continuation = action.ComboPolicy;
+        try
+        {
+            return forced ? next.ForceActivateInternal(in context) : next.TryActivate(in context);
+        }
+        finally { if (!next.IsActive) next.Continuation = default; }
+    }
+
     public void ClearInputBuffer()
     {
         _bufferedInputId = -1;
@@ -288,7 +329,7 @@ public sealed class AbilityContainer
         for (int i = 0; i < _specs.Count; i++)
         {
             AbilitySpec s = _specs[i];
-            if (s.IsActive)
+            if (s.IsActive && (s.Ability.ActivationPolicy != AbilityActivationPolicy.OnSpawn || s.Ability.CancelRules.Count != 0))
                 return s;
         }
         return null;
@@ -357,6 +398,7 @@ public sealed class AbilityContainer
     public void CancelAllAbilities()
     {
         ClearInputBuffer();
+        ClearSerialFollowUp();
         for (int i = _specs.Count - 1; i >= 0; i--)
         {
             if (_specs[i].IsActive)
@@ -432,16 +474,6 @@ public sealed class AbilityContainer
                 }
             }
 
-            if (_bufferedInputTimer > 0f)
-            {
-                _bufferedInputTimer -= deltaTime;
-                if (_bufferedInputTimer <= 0f)
-                {
-                    _bufferedInputTimer = 0f;
-                    _bufferedInputId = -1;
-                    _bufferedContext = default;
-                }
-            }
         }
 
         int count = _specs.Count;
@@ -450,12 +482,13 @@ public sealed class AbilityContainer
 
         _tickScratch.Clear();
         for (int i = 0; i < count; i++)
-            _tickScratch.Add(_specs[i]);
+            _tickScratch.Add((_specs[i], _specs[i].ActiveCount));
 
         int iterCount = _tickScratch.Count;
         for (int i = 0; i < iterCount; i++)
         {
-            AbilitySpec spec = _tickScratch[i];
+            var (spec, activation) = _tickScratch[i];
+            if (spec.ActiveCount != activation) continue;
             if (spec.IsActive)
             {
                 spec.Tick(deltaTime);
@@ -467,6 +500,8 @@ public sealed class AbilityContainer
         }
 
         _tickScratch.Clear();
+
+        if (_bufferedInputTimer > 0 && (_bufferedInputTimer -= deltaTime) <= 0) ClearInputBuffer();
 
         // Drain buffered input immediately once a cancel window opens or the previous ability ends.
         if (_bufferedInputId >= 0 && _bufferedInputTimer > 0f)

@@ -1,6 +1,6 @@
 {
   "name": "com.xengine.2d.sprite",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "displayName": "2D Sprite",
   "description": "Sprite atlas, SpriteRenderer draw modes, retained batching, and sorting groups.",
   "keywords": ["xengine"],
@@ -12,6 +12,6 @@
   "licensesUrl": "LICENSE.md",
   "license": "MIT",
   "dependencies": {
-    "com.xengine.2d.common": "0.1.0"
+    "com.xengine.2d.common": "0.1.1"
   }
 }

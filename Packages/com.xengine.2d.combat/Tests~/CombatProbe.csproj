@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <AssemblyName>XEngine.Editor.Test</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="CombatProbe.cs;../Runtime/**/*.cs;../Editor/**/*.cs;../Samples~/BladeAndSpark/*.cs" />
+    <Compile Include="../../com.xengine.2d.animation/Runtime/**/*.cs;../../com.xengine.camerarig/Runtime/**/*.cs;../../com.xengine.gas/Runtime/**/*.cs;../../com.xengine.gas/Editor/**/*.cs" />
+    <Compile Include="../../com.xengine.inputsystem/Runtime/**/*.cs" />
+    <ProjectReference Include="../../com.xengine.2d.tilemap/Tests~/Lighting/Package.csproj" />
+    <Compile Include="../../com.xengine.2d.navigation/Runtime/**/*.cs;../../com.xengine.nodeplay/Runtime/**/*.cs" />
+    <Compile Include="../../com.xengine.2d.encounters/Runtime/**/*.cs;../../com.xengine.2d.encounters/Editor/**/*.cs;../../com.xengine.2d.encounters/Samples~/TwinArenas/*.cs;../../com.xengine.2d.encounters/Tests~/*.cs" />
+    <Compile Include="../../com.xengine.progression/Runtime/**/*.cs;../../com.xengine.2d.levels/Runtime/**/*.cs;../../com.xengine.2d.levels/Editor/**/*.cs;../../com.xengine.2d.levels/Samples~/BeaconKeep/*.cs;../../com.xengine.2d.levels/Tests~/*.cs" />
+    <Compile Include="../../com.xengine.feature.2d/Samples~/BeaconKeep/Scripts/*.cs;../../com.xengine.feature.2d/Tests~/*.cs" />
+    <ProjectReference Include="../../../XEngine.Editor/XEngine.Editor.csproj" />
+  </ItemGroup>
+</Project>

@@ -73,6 +73,7 @@ public class MeshRenderable : IRenderable
         _maskInteraction = maskInteraction;
     }
 
+    internal PropertyState Properties => _properties;
     public Material GetMaterial() => _material;
     public bool UseMeshSkinning => _useMeshSkinning;
     public int GetLayer() => _layerIndex;

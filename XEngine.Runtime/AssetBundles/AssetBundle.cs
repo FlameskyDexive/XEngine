@@ -295,6 +295,11 @@ public sealed class AssetBundle : IDisposable
         EchoObject? echo = prepared ?? ReadAssetData(guid);
         if (echo == null) return null;
 
+        // The writer can only share pixels within this same bundle. ReadAssetData is raw,
+        // so a bad table cannot recursively expand nested textures or acquire another bundle.
+        if (echo.TagType == EchoType.Compound && echo.TryGet(Resources.SpriteAtlasPixels.Key, out var copies))
+            Resources.SpriteAtlasPixels.Restore(echo, copies.ByteArrayValue, id => ReadAssetData(id));
+
         // Deserialization may re-enter this bundle (asset graph) and may block-load other assets;
         // both are safe only once the bundle lock has been released.
         var obj = Serializer.Deserialize(echo, typeof(object));

@@ -64,7 +64,7 @@ public enum TextureNPOTScale
 [ImporterFor(".png", ".jpg", ".jpeg", ".bmp", ".tga", ".psd", ".hdr", ".dds", ".exr")]
 public class TextureImporter : AssetImporter
 {
-    public override int Version => 10; // Preserve linear HDR/EXR pixels without destructive ImageMagick sRGB->RGB conversion.
+    public override int Version => 11; // Persistent sprite slice ids, including legacy source keys.
 
     // ---- Strongly-typed importer properties for AssetPostprocessor & scripting ----
 
@@ -361,8 +361,15 @@ public class TextureImporter : AssetImporter
             foreach (var kv in spriteSettings.SecondaryTextures)
                 if (!kv.Value.IsExplicitNull) ctx.AddDependency(kv.Value.AssetID);
 
+            int index = 0;
             foreach (var (name, sprite) in SpriteBuilder.Build(texture, spriteSettings))
-                ctx.AddSubAsset(name, sprite);
+            {
+                // Old implicit single-sprite textures had no slice record. Their display name was the source key.
+                string id = spriteSettings.Slices.Count == 0 ? spriteSettings.SingleSpriteId : spriteSettings.Slices[index].SpriteId;
+                sprite.Name = ""; // Let ImportContext disambiguate duplicate display names independently of identity.
+                ctx.AddSubAsset(string.IsNullOrWhiteSpace(id) ? name : id, name, sprite);
+                index++;
+            }
         }
 
         return true;
@@ -907,6 +914,8 @@ public enum PivotUnitMode
 /// <summary>One sprite's authoring record.</summary>
 public class SpriteSliceData
 {
+    /// <summary>Stable ImportContext source key. A legacy key may be the original sprite name.</summary>
+    public string SpriteId = "";
     public string Name = "sprite";
     public SpriteRect Rect;
     public SpriteAlignment Alignment = SpriteAlignment.Center;
@@ -915,6 +924,19 @@ public class SpriteSliceData
 
     /// <summary>9-slice border in pixels (Left, Top, Right, Bottom).</summary>
     public Float4 Border = default;
+
+    public static string NewId() => "sprite:" + Guid.NewGuid().ToString("N");
+
+    /// <summary>A distinct slice with the same geometry and authoring settings.</summary>
+    public SpriteSliceData Duplicate(string name)
+    {
+        var copy = (SpriteSliceData)MemberwiseClone();
+        copy.SpriteId = NewId();
+        copy.Name = name;
+        return copy;
+    }
+
+    internal SpriteSliceData Snapshot() => (SpriteSliceData)MemberwiseClone();
 
     // Both previews and the imported sprite use the same bottom-left origin.
     internal Float2 PivotIn(PivotUnitMode unit)
@@ -937,6 +959,7 @@ public class SpriteSliceData
 public class SpriteImportSettings
 {
     public SpriteMode Mode = SpriteMode.None;
+    public string SingleSpriteId = "";
     public float PixelsPerUnit = 100f;
 
     // Per-asset tight mesh.
@@ -980,7 +1003,12 @@ public static class TextureSpriteMeta
             try
             {
                 var ctx = ImportHelper.CreateTrackingContext();
-                return Serializer.Deserialize<SpriteImportSettings>(echo, ctx) ?? new SpriteImportSettings();
+                var data = Serializer.Deserialize<SpriteImportSettings>(echo, ctx) ?? new SpriteImportSettings();
+                // Migrate in memory before a rename. The next explicit Apply persists the original key,
+                // while a plain reimport remains deterministic and never modifies the source metadata.
+                foreach (var slice in data.Slices)
+                    if (string.IsNullOrWhiteSpace(slice.SpriteId)) slice.SpriteId = slice.Name;
+                return data;
             }
             catch { /* fall through to defaults */ }
         }
@@ -990,6 +1018,16 @@ public static class TextureSpriteMeta
     /// <summary>Serializes the sprite settings into a texture's <c>.meta</c> settings compound.</summary>
     public static void WriteInto(EchoObject settings, SpriteImportSettings s)
     {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var slice in s.Slices)
+        {
+            if (string.IsNullOrWhiteSpace(slice.SpriteId)) slice.SpriteId = SpriteSliceData.NewId();
+            if (!ids.Add(slice.SpriteId))
+                throw new InvalidDataException($"Duplicate sprite identity on '{slice.Name}'. Use Duplicate to create a separate sprite.");
+        }
+        if (s.Mode == SpriteMode.Single && s.Slices.Count == 0 && string.IsNullOrWhiteSpace(s.SingleSpriteId)
+            && ReadFrom(settings).Mode != SpriteMode.Single)
+            s.SingleSpriteId = SpriteSliceData.NewId();
         settings[Key] = Serializer.Serialize(typeof(SpriteImportSettings), s);
     }
 
@@ -1007,7 +1045,10 @@ public static class TextureSpriteMeta
             if (!File.Exists(metaPath)) return new SpriteImportSettings();
             var settings = MetaFile.Read(metaPath).Settings;
             source = ComputeSpriteHash(settings);
-            return ReadFrom(settings);
+            var data = ReadFrom(settings);
+            if (data.Mode == SpriteMode.Single && data.Slices.Count == 0 && string.IsNullOrWhiteSpace(data.SingleSpriteId))
+                data.SingleSpriteId = Path.GetFileNameWithoutExtension(abs);
+            return data;
         }
         catch
         {
@@ -1046,11 +1087,10 @@ public static class TextureSpriteMeta
         if (s.Mode != SpriteMode.None)
         {
             var type = TextureImporter.ResolveImportType(meta.Settings);
-            // A pending Inspector conversion must take effect when Apply is clicked here first.
-            if (draft != null && type != TextureImportType.Sprite)
+            // First conversion through a script must match Apply in Sprite Editor. Keeping Default's
+            // repeat sampler or mip chain changes the image at the edges of a packed sprite.
+            if (type == TextureImportType.Default || draft != null && type != TextureImportType.Sprite)
                 TextureImportDefaults.Apply(meta.Settings, TextureImportType.Sprite);
-            else if (type == TextureImportType.Default)
-                meta.Settings["textureType"] = new EchoObject((int)TextureImportType.Sprite);
         }
         WriteInto(meta.Settings, s);
         MetaFile.Write(metaPath, meta);
@@ -1148,6 +1188,18 @@ public static class SpriteSlicer
 
     /// <summary>Runs the tool selected in <paramref name="data"/> and returns a fresh slice list.</summary>
     public static List<SpriteSliceData> Slice(SpriteImportSettings data, int textureWidth, int textureHeight, byte[]? alpha, string baseName)
+    {
+        var generated = Generate(data, textureWidth, textureHeight, alpha, baseName);
+        if (data.Slices.Count == 0) return generated;
+        // The low-level API returns only the requested grid. A user-facing edit reviews unmatched
+        // originals via SpriteReslicePlan before committing any ambiguous replacements.
+        var plan = new SpriteReslicePlan(data.Slices, generated);
+        for (int i = 0; i < plan.OriginalCount; i++)
+            if (plan.Replacement(i) == SpriteReslicePlan.Keep) plan.TryReplace(i, SpriteReslicePlan.Remove);
+        return plan.Resolve();
+    }
+
+    internal static List<SpriteSliceData> Generate(SpriteImportSettings data, int textureWidth, int textureHeight, byte[]? alpha, string baseName)
     {
         Float2 pivot = Sprite.PivotFromAlignment(data.GeneratedPivot, new Float2(0.5f, 0.5f));
 
@@ -1270,6 +1322,7 @@ public static class SpriteSlicer
     {
         list.Add(new SpriteSliceData
         {
+            SpriteId = SpriteSliceData.NewId(),
             Name = $"{baseName}_{list.Count}",
             Rect = rect,
             Alignment = align,

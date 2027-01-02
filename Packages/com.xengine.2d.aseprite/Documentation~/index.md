@@ -1,12 +1,26 @@
 # 2D Aseprite Importer
 
-AsepriteDotNet importer for layers, cels, tags, slices, tilesets, and tilemaps.
-The engine `AsepriteImporter` (Editor) also emits a packed `Texture2D` and one `Sprite` per opaque frame.
+在 Package Manager 安装 **2D Aseprite Importer** 或 **2D Feature**。把 `.ase` 或 `.aseprite` 放进 Assets，展开文件即可查看生成的 Sprite 和 Animation Clip。引擎导入器负责生成资源，这个包提供 Inspector 中的生成选项。
 
-This is an official optional package (`installByDefault: false`). Package Manager lists it as
-Available until Install copies it into `Library/PackageCache`. It is part of
-`com.xengine.feature.2d`. Install the feature package to get every 2D subpackage, or install this
-package independently when you only need 2D Aseprite Importer.
+## 如何组织动作
 
-Runtime Sprite, Renderer2D, PixelPerfectCamera, and Physics2D stay in `XEngine.Runtime`. This
-package adds the optional workflow layer on top of that core.
+在 Aseprite 时间轴上给每组帧添加 Tag。例如横版角色用 `Idle`、`Run`、`Jump` 和 `Fall`。每个 Tag 对应一个同名片段。没有 Tag 时会以文件名为名，把整个时间轴导入成一段动画。
+
+- 每帧保留源文件的毫秒时长。全透明帧会清空画面，仍占用时间。
+- 支持正向、反向、往返和反向往返。Repeat 为 0 时循环，有限次数按播放方向展开后停止。一次转向共用端点帧。单个片段展开上限为 1,048,576 帧。
+- 改图或调速后重新导入，保持源文件标识和唯一 Tag 名称不变时，已绑定的角色仍引用同一片段。重命名 Tag、删除 Tag 或调整同名 Tag 的顺序可能改变引用。
+
+## 长动画与透明帧
+
+导入器按编辑器当前设备的纹理上限打包。单行放得下时，仍按原顺序横排。超过上限时，从左到右、从上到下分行。例如设备上限为 16,384 像素时，150 帧 128 × 128 的动画会生成 9,600 × 256 的图集，每行 75 帧。空帧保留位置和时长，整个时间轴都透明时也会生成精灵。
+
+目前每个文件生成一张图集。若画布过大或全部帧放不进单张图集，控制台会显示文件路径、尺寸和限制。可在 Aseprite 中缩小画布或按动作拆成多个文件后再导入。已提取为独立资源的图集不会自动重排，改动画帧数后请核对它与精灵区域是否仍然对应。
+
+## 在引擎里调整
+
+- 选中文件，Inspector 的 **生成动画片段** 默认开启。修改后点 **应用** 或 **还原**。关闭后引用这些导入片段的角色会失去相应动画，重新开启后可恢复同名片段的引用。
+- 安装 **2D Animation** 后，给角色添加 Animator2D，把源文件拖到组件预览框即可选择动作并播放。需要改帧时点 **编辑序列帧**，或把源文件拖入 **Window → 2D → Sprite Animation**。保存修改过的导入片段会新建 `.anim` 副本。需要角色移动联动时，选中角色并点 **保存并绑定**。俯视角色可以使用 `Idle_Down`、`Run_Up` 这类方向标签。
+
+## 从旧版导入结果迁移
+
+如果角色曾引用 Aseprite 自动生成的状态机子资源，重新导入后该引用会失效。请把原始文档拖入 Sprite Animation，选中角色，点 **保存并绑定**，确认默认动作和方向正确后保存场景。独立创建的状态机文件会保留。已自行编辑过状态机的角色需先核对过渡条件，直接绑定只接管片段播放，不会转换原有逻辑。

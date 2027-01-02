@@ -1,0 +1,28 @@
+{
+  "name": "com.xengine.2d.combat",
+  "version": "0.1.1",
+  "displayName": "2D Combat",
+  "description": "GAS timeline attacks, XY weapon sweeps, hurtboxes and local impact feedback.",
+  "keywords": ["xengine", "2d"],
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "2D/Gameplay",
+  "documentationUrl": "Documentation~/index.md",
+  "changelogUrl": "CHANGELOG.md",
+  "licensesUrl": "LICENSE.md",
+  "license": "MIT",
+  "dependencies": {
+    "com.xengine.2d.animation": "0.2.1",
+    "com.xengine.gas": "0.4.1",
+    "com.xengine.inputsystem": "0.1.2",
+    "com.xengine.camerarig": "0.1.1"
+  },
+  "samples": [
+    {
+      "displayName": "Blade and Spark",
+      "description": "Side-scrolling and top-down combat in an empty scene.",
+      "path": "Samples~/BladeAndSpark"
+    }
+  ]
+}

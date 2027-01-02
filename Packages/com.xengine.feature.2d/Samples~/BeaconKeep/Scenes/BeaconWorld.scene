@@ -1,0 +1,61 @@
+{
+  "$id": 1,
+  "$type": "XEngine.Runtime.Resources.Scene, XEngine.Runtime",
+  "serializeObj": {
+    "$id": 2,
+    "array": [
+      {
+        "$id": 3,
+        "Name": "Beacon Camera",
+        "Identifier": "a39aa933-f1c2-4452-a4cc-d4503a401f99",
+        "Static": 0B,
+        "Enabled": 1B,
+        "EnabledInHierarchy": 1B,
+        "TagIndex": 1,
+        "LayerIndex": 0,
+        "HideFlags": 0,
+        "Transform": {
+          "$id": 4,
+          "$type": "XEngine.Vector.Transform, XEngine.Runtime",
+          "_localPosition": { "X": 0F, "Y": 0F, "Z": -10F },
+          "_localScale": { "X": 1F, "Y": 1F, "Z": 1F },
+          "_localRotation": { "X": 0F, "Y": 0F, "Z": 0F, "W": 1F }
+        },
+        "Components": [
+          {
+            "$id": 5,
+            "$type": "XEngine.Runtime.Camera, XEngine.Runtime",
+            "ClearFlags": 1L,
+            "ClearColor": { "R": 0.01F, "G": 0.025F, "B": 0.063F, "A": 1F },
+            "CullingMask": { "mask": 4294967295U },
+            "ProjectionMode": 1L,
+            "OrthographicSize": 8F,
+            "NearClipPlane": 0.1F,
+            "FarClipPlane": 150F,
+            "_identifier": "8e0b8501-ee85-4efa-af32-fa8ae3707e1b",
+            "_enabled": true,
+            "_enabledInHierarchy": true
+          },
+          {
+            "$id": 6,
+            "$type": "XEngine.Samples.BeaconKeep.BeaconRenderer2D, XEngine.Samples.BeaconKeep",
+            "_identifier": "c73de864-351c-4c76-9672-92ea33c366a4",
+            "_enabled": true,
+            "_enabledInHierarchy": true
+          },
+          {
+            "$id": 7,
+            "$type": "XEngine.Samples.BeaconKeep.BeaconWorld2D, XEngine.Samples.BeaconKeep",
+            "_identifier": "a9e376eb-fea0-4108-80df-307c5de15bec",
+            "_enabled": true,
+            "_enabledInHierarchy": true
+          }
+        ],
+        "Children": []
+      }
+    ]
+  },
+  "AssetPath": "Samples/2D Feature/Beacon Keep/Scenes/BeaconWorld.scene",
+  "AssetID": "00000000-0000-0000-0000-000000000000",
+  "Name": "BeaconWorld"
+}

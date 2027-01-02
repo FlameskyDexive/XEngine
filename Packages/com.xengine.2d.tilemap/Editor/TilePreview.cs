@@ -28,7 +28,10 @@ internal sealed class TilePreview
 
     internal bool TryTile(int x, int y, out int tile) => _tiles.TryGetValue((x, y), out tile);
 
-    internal void Prepare(TerrainTilemap map, TileGesture gesture, int x, int y)
+    internal TileBase? AssetAt(int x, int y) =>
+        _edits.TryGetValue((x, y), out int value) && value != 0 ? TileTools.Asset : null;
+
+    internal void Prepare(Tilemap map, TileGesture gesture, int x, int y)
     {
         _edits.Clear();
         _tiles.Clear();
@@ -67,27 +70,27 @@ internal sealed class TilePreview
         }
     }
 
-    internal void DrawScene(Canvas canvas, Rect viewport, TerrainTilemap map, Float4x4 mvp, Rect local)
+    internal void DrawScene(Canvas canvas, Rect viewport, Tilemap map, Float4x4 mvp, Rect local)
     {
         Grid? grid = map.GetComponentInParent<Grid>(includeSelf: true);
         canvas.SaveState();
         canvas.IntersectScissor(viewport.Min.X, viewport.Min.Y, viewport.Size.X, viewport.Size.Y);
         if (_tiles.Count > 0 && map.GetAtlas() is { IsDisposed: false } texture)
         {
-            int columns = map.AtlasColumns, rows = map.AtlasRows;
-            canvas.SetBrushTexture(texture);
             canvas.SetFillColor(Tint);
             foreach (var pair in _tiles)
             {
                 int tile = pair.Value;
-                if (tile < 0 || tile / columns >= rows) continue;
                 var (x, y) = pair.Key;
-                if (!Project(x, y, 1, 1)) continue;
+                if (!TerrainPainter.TryImage(map, tile, AssetAt(x, y), out var sprite, out var source, out _, x, y)) continue;
+                canvas.SetBrushTexture(sprite ?? texture);
+                float extraHeight = map.TileSet.Res?.GetTileData(tile)?.ExtraHeight ?? 0;
+                if (!Project(x, y, 1, 1, extraHeight)) continue;
                 // Local U and V point right and up from the bottom-left vertex.
                 Float2 u = _corners[1] - _corners[0], v = _corners[3] - _corners[0];
-                Float2 origin = _corners[0] - u * (tile % columns) - v * (rows - 1 - tile / columns);
-                canvas.SetBrushTextureTransform(new Transform2D(u.X * columns, u.Y * columns,
-                    v.X * rows, v.Y * rows, origin.X, origin.Y));
+                Float2 origin = _corners[0] - u * source.X - v * source.Y;
+                canvas.SetBrushTextureTransform(new Transform2D(u.X * source.Z, u.Y * source.Z,
+                    v.X * source.W, v.Y * source.W, origin.X, origin.Y));
                 Path(canvas);
                 canvas.Fill();
             }
@@ -118,12 +121,13 @@ internal sealed class TilePreview
         }
         canvas.RestoreState();
 
-        bool Project(int x, int y, int w, int h)
+        bool Project(int x, int y, int w, int h, float extraHeight = 0)
         {
             for (int i = 0; i < 4; i++)
             {
                 int a = x + (i is 1 or 2 ? w : 0), b = y + 1 - (i >= 2 ? 0 : h);
                 Float3 pos = grid is { IsDisposed: false } ? grid.CellToLocal(a, b) : new Float3(a, b, 0);
+                if (i >= 2) pos.Y += extraHeight * (grid?.CellSize.Y ?? 1);
                 if (GizmoUtils.WorldToScreen(local, mvp, pos) is not Float2 screen) return false;
                 _corners[i] = screen + viewport.Min;
             }

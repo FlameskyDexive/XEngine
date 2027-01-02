@@ -1,0 +1,27 @@
+{
+  "name": "com.xengine.2d.levels",
+  "version": "0.1.1",
+  "displayName": "2D Levels",
+  "description": "2D room transitions, objectives, interactions, checkpoints and persistent rewards.",
+  "keywords": ["xengine", "2d"],
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "2D/Gameplay",
+  "documentationUrl": "Documentation~/index.md",
+  "changelogUrl": "CHANGELOG.md",
+  "licensesUrl": "LICENSE.md",
+  "license": "MIT",
+  "dependencies": {
+    "com.xengine.progression": "0.1.1",
+    "com.xengine.2d.encounters": "0.1.1",
+    "com.xengine.inputsystem": "0.1.2"
+  },
+  "samples": [
+    {
+      "displayName": "Beacon Keep",
+      "description": "Script only. Requires the Twin Arenas sample. For playable scenes import Beacon Keep from 2D Feature → Samples.",
+      "path": "Samples~/BeaconKeep"
+    }
+  ]
+}

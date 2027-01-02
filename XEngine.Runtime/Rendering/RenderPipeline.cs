@@ -470,13 +470,13 @@ public abstract class RenderPipeline : EngineObject
     /// </summary>
     public static event Action<Scene, Camera, List<IRenderable>>? OnCollectAdditionalRenderables;
 
-    private static readonly List<Scene> s_multiSceneCollectScratch = new(8);
+    [ThreadStatic] private static Stack<List<Scene>>? s_multiSceneCollectScratch;
 
     [OnAssemblyUnload]
     internal static void ClearRenderPipelineStaticCaches()
     {
         OnCollectAdditionalRenderables = null;
-        s_multiSceneCollectScratch.Clear();
+        s_multiSceneCollectScratch = null;
     }
 
     /// <summary>
@@ -541,20 +541,47 @@ public abstract class RenderPipeline : EngineObject
 
         if (ShouldCollectMultiScene(camera, scene, in data))
         {
-            SceneManager.CopyTickableScenes(s_multiSceneCollectScratch);
-            for (int i = 0; i < s_multiSceneCollectScratch.Count; i++)
+            var pool = s_multiSceneCollectScratch ??= new();
+            var scenes = pool.TryPop(out var previous) ? previous : new List<Scene>(8);
+            try
             {
-                Scene s = s_multiSceneCollectScratch[i];
-                if (s.IsDisposed) continue;
-                s.CollectRenderables(camera, renderables, lights);
-                OnCollectAdditionalRenderables?.Invoke(s, camera, renderables);
+                SceneManager.CopyTickableScenes(scenes);
+                CollectManagedScenes(scenes, camera, renderables, lights);
             }
-            s_multiSceneCollectScratch.Clear();
+            finally
+            {
+                scenes.Clear();
+                pool.Push(scenes);
+            }
             return;
         }
 
         scene.CollectRenderables(camera, renderables, lights);
         OnCollectAdditionalRenderables?.Invoke(scene, camera, renderables);
+    }
+
+    // A later scene can insert a sprite or mask between two items from an earlier scene.
+    // Gather the whole camera list before merging any transparent sprite runs.
+    private static void CollectManagedScenes(List<Scene> scenes, Camera camera,
+        List<IRenderable> renderables, List<IRenderableLight> lights)
+    {
+        RenderStats.BeginRenderCollect();
+        try
+        {
+            using var sprites = new SpriteRendererRegistry.CollectionScope();
+            for (int i = 0; i < scenes.Count; ++i)
+            {
+                Scene scene = scenes[i];
+                if (scene.IsDisposed) continue;
+                scene.CollectRenderablesCore(camera, renderables, lights, includeOffscreen: false);
+                OnCollectAdditionalRenderables?.Invoke(scene, camera, renderables);
+            }
+            SpriteRendererRegistry.EndCollect(renderables);
+        }
+        finally
+        {
+            RenderStats.EndRenderCollect();
+        }
     }
 
     /// <summary>Render a scene through a camera without changing scene membership.
@@ -1214,7 +1241,7 @@ public abstract class RenderPipeline : EngineObject
     /// <param name="skipGBufferMaterials">When true, skip shaders that already wrote a GBuffer pass
     /// (Deferred hybrid: Lit deferred, Unlit/Terrain stay Forward).</param>
     internal void DrawRenderables(CommandBuffer cmd, IReadOnlyList<IRenderable> renderables, string shaderTag, string tagValue, ViewerData viewer, bool[] culledRenderableIndices, bool updatePreviousMatrices, RenderTexture? currentRT = null, bool skipGBufferMaterials = false, Material? overrideMaterial = null, bool depthPriming = false,
-        VirtualGeometryBatch? visibilityOwner = null)
+        VirtualGeometryBatch? visibilityOwner = null, LightTargets2D? lightGroups = null)
     {
         bool hasRenderOrder = !string.IsNullOrWhiteSpace(shaderTag);
         bool hasSortOffsets = false;
@@ -1318,6 +1345,8 @@ public abstract class RenderPipeline : EngineObject
             bool staticCandidate = meshBatchCandidate && owner!.IsStatic;
             bool dynamicCandidate = meshBatchCandidate && !staticCandidate;
             ulong propertyHash = baseBatchCandidate ? renderProperties.ComputeBatchHash() : 0UL;
+            // Never promote objects from different 2D light targets to one instanced draw.
+            if (lightGroups != null && baseBatchCandidate) propertyHash ^= renderable.GetRenderingLayerMask();
             if (twoSidedShadow) propertyHash ^= 0x9E3779B97F4A7C15UL;
             if (!renderable.ReceiveShadows) propertyHash ^= 0x517CC1B727220A95UL;
 
@@ -1853,6 +1882,7 @@ public abstract class RenderPipeline : EngineObject
             if (batch.IsIndirect)
             {
                 IRenderable indirectRenderable = renderables[batch.InstancedRenderableIndex];
+                lightGroups?.Bind(cmd, indirectRenderable.GetRenderingLayerMask());
                 DrawIndirectRenderablePass(cmd, indirectRenderable, batch.Material, batch.Mesh, batch.PassIndex, viewer, currentRT, batch.ForceTwoSidedCull);
                 lastBoundVariant = null;
                 lastBoundMaterial = null;
@@ -1868,6 +1898,7 @@ public abstract class RenderPipeline : EngineObject
                     skinned.EncodePaletteUpload(cmd);
                 else if (instancedRenderable is InstancedMeshRenderable instMesh)
                     instMesh.EncodePreDrawUpload(cmd);
+                lightGroups?.Bind(cmd, instancedRenderable.GetRenderingLayerMask());
                 DrawInstancedRenderablePass(cmd, instancedRenderable, batch.Material, batch.Mesh, batch.PassIndex,
                     viewer, currentRT, isTransparentTag, batch.ForceTwoSidedCull, overrideMaterial != null,
                     batch.PrepackedRunStart, batch.PrepackedRunCount, depthPriming,
@@ -1974,6 +2005,7 @@ public abstract class RenderPipeline : EngineObject
                     hasRasterState = true;
                 }
 
+                lightGroups?.Bind(cmd, renderable.GetRenderingLayerMask());
                 properties.SetInt("_RenderingLayerMask", unchecked((int)renderable.GetRenderingLayerMask()));
                 properties.SetFloat("_ReceiveShadows", renderable.ReceiveShadows ? 1.0f : 0.0f);
 
@@ -2566,6 +2598,8 @@ public abstract class RenderPipeline : EngineObject
             cmd.DrawIndexedInstanced(vao, Topology.Triangles, (uint)mesh.IndexCount,
                 instanceCount, 0, 0, useIndex32, firstInstance);
         }
+        if (renderable is SpriteBatchRenderable sprite)
+            RenderStats.RecordSpriteDraw(sprite.AtlasId, instanceCount);
     }
 
     private static bool IsInstanceWindingFlipped(in InstanceData instance)
@@ -2609,6 +2643,8 @@ public abstract class RenderPipeline : EngineObject
             cmd.DrawIndexedInstanced(vao, Topology.Triangles, (uint)mesh.IndexCount,
                 (uint)instances.Length, 0, 0, useIndex32);
         }
+        if (renderable is SpriteBatchRenderable sprite)
+            RenderStats.RecordSpriteDraw(sprite.AtlasId, (uint)instances.Length);
     }
 
     /// <summary>

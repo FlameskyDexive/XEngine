@@ -1,0 +1,16 @@
+{
+  "name": "com.xengine.2d.navigation",
+  "version": "0.1.1",
+  "displayName": "2D Navigation",
+  "description": "Find weighted grid paths and move NavMeshAgent2D on a NavigationGrid2D, a Tilemap or a custom grid layer.",
+  "keywords": ["xengine", "2d", "navigation", "pathfinding", "grid", "astar"],
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "2D/Navigation",
+  "documentationUrl": "Documentation~/index.md",
+  "changelogUrl": "CHANGELOG.md",
+  "licensesUrl": "LICENSE.md",
+  "license": "MIT",
+  "dependencies": {}
+}

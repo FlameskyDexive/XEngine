@@ -116,7 +116,7 @@ public sealed class CollectTask : IBuildTask
             {
                 if (entry.SubAssets != null)
                     foreach (var sub in entry.SubAssets)
-                        collected.Add((sub.Guid, entry, sub));
+                        if (!db.IsPreviewAtlasPage(sub.Guid)) collected.Add((sub.Guid, entry, sub));
             }
         }
         if (trackedWithoutAsset > 0)

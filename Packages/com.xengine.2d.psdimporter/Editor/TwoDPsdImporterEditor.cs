@@ -4,5 +4,5 @@ namespace XEngine.Editor.TwoD.PsdImporter;
 public static class TwoDPsdImporterEditor
 {
     public const string PackageName = "com.xengine.2d.psdimporter";
-    public const string Version = "0.1.0";
+    public const string Version = "0.1.1";
 }

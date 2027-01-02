@@ -13,6 +13,22 @@ Available until Install copies it into `Library/PackageCache`. Installing it upg
 handling from the built-in placeholder (dimensions and layer names only) to full pixels, and adds
 `.psb` support.
 
+## Keeping Sprite references through layer changes
+
+New documents use each layer's unique Photoshop ID (`lyid`) for its Sprite. Renaming the layer,
+moving it into another group or changing its stacking order keeps the reference when the exporting
+tool preserves that ID. The Project window still shows the current group path.
+
+Older documents keep their existing path keys on upgrade. **Before changing layer names or groups**,
+select the original file in the Project window and run **Tools → 2D → PSD → Preserve Layer IDs**.
+Commit the updated `.meta` beside the document. It pairs Photoshop IDs with the original Sprite keys.
+Running the command again leaves existing mappings unchanged.
+
+The Console warns when the file lacks unique positive IDs. Those layers still use their paths.
+Check references after renaming, regrouping or reordering same-name layers. If a fallback path
+conflicts with a preserved key, restore the original IDs and reimport. Deleting a layer and
+recreating it can assign a different ID even if the name stays the same.
+
 ## The parser
 
 `Editor/PsdPlugin/` vendors the MIT-licensed Photoshop PSD FileType Plugin for Paint.NET (the same

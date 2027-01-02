@@ -124,7 +124,6 @@
          new AssetBundle pipeline alongside the existing ZipArchive-based .xenginepak mode. -->
     <PackageReference Include="K4os.Compression.LZ4" Version="1.3.8" />
     <PackageReference Include="RectpackSharp" Version="1.2.0" />
-    <PackageReference Include="Box2D.NET" Version="3.1.654" />
 
     <!-- Video playback: FFmpeg C# bindings (P/Invoke only, no native payload). Excluded when
          XEngineIncludeVideo=false (browser-wasm, Android, iOS, or video-free Player builds). -->
@@ -143,6 +142,9 @@
     <ProjectReference Include="..\ThirdParty\Slang\Slang\XEngine.Slang.csproj" Condition="'$(XEngineIncludeRuntimeShaderCompilers)' == 'true'" />
     <ProjectReference Include="..\ThirdParty\Unwrapper\Unwrapper\Unwrapper.csproj" Condition="'$(IsPlayerRuntimeBuild)' != 'true'" />
     <!-- XEngine.Vector is pulled in transitively via Clay/Unwrapper ProjectReferences. -->
+
+    <!-- 2D physics kernel. Per-step memory optimizations are documented in ThirdParty/Box2D.NET/PATCHES.md. -->
+    <ProjectReference Include="..\ThirdParty\Box2D.NET\Box2D.NET.csproj" />
 
     <!-- 3D physics kernel. Vendored as source (with XEngine modifications) rather than
          consumed as the Jitter2 NuGet package; see ThirdParty/Jitter2/README.md. -->

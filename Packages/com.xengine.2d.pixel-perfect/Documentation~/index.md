@@ -1,11 +1,30 @@
-# 2D Pixel Perfect
+# 2D 相机
 
-Pixel-perfect camera crop, stretch fill, grid snapping, and upscale preview.
+## 让镜头跟随角色
 
-This is an official optional package (`installByDefault: false`). Package Manager lists it as
-Available until Install copies it into `Library/PackageCache`. It is part of
-`com.xengine.feature.2d`. Install the feature package to get every 2D subpackage, or install this
-package independently when you only need 2D Pixel Perfect.
+1. 在场景的 Camera 上添加 **2D → Camera Follow 2D**，把角色拖到 **Follow**。相机沿世界 XY 移动，Z 保持不变。相机朝向要垂直于地图。
+2. 点 **横版预设** 或 **俯视预设**，再点 **立即对准角色**。切换预设会重设偏移、死区、阻尼和前视，保留目标与边界。正交相机的 **Orthographic Size** 是画面的完整高度。
+3. 选中相机，在 Scene 里拖中心点调整构图，拖右侧和上方的蓝点改变死区。白框是可见范围。角色在死区内移动时镜头可以保持静止。拖动时按 Esc 取消，松手后可撤销。
+4. 把包含 Tilemap 的**图层对象**拖到 **Bounds Source**。选择覆盖整个房间的地面层。零散的树或装饰层通常不足以代表整张地图。没有 Tilemap 时勾选 **Use Limits**，拖橙色角点设置矩形。
 
-Runtime Sprite, Renderer2D, PixelPerfectCamera, and Physics2D stay in `XEngine.Runtime`. This
-package adds the optional workflow layer on top of that core.
+[横版与俯视样例](../Samples~/Starter/README.md)提供安装方法和操作说明。运行时组件内置于 XEngine.Runtime，单独使用相机无需安装 Tilemap、寻路或 Camera Rig。2D Feature 包含样例所需的依赖。需要多机位切换时使用 Camera Rig，同一台相机只启用一个位置控制器。
+
+## 构图和跟随
+
+- **Offset** 是相机相对目标的世界坐标偏移。正 Y 让角色在画面中靠下。
+- **Dead Zone** 是死区宽度和高度占整个视口的比例。横版预设为 12% × 32%，能容纳小跳。俯视为 10% × 10%。填 0 即可连续跟随。
+- **Advanced → Damping** 以秒计，按轴调整。0 表示立即跟上。值越大，镜头越慢。前视按 **Lookahead Time** 预测移动，**Lookahead Smoothing** 平滑预测值，**Max Lookahead** 限制每轴最大提前量。
+- 镜头在 LateUpdate 更新。换目标时立即定位。传送后调用 `follow.ResetSmoothing()` 清除前视和阻尼历史。自定义模拟循环可手动调用 `follow.UpdateCamera(dt, width, height, snap: true)`。宽高传完整输出目标的像素尺寸。手动驱动时避免同一帧再次自动更新。
+- 游戏逻辑读取 `SmoothedPosition` 可获得连续坐标。读取相机 Transform 得到最终显示坐标。不要把取整后的坐标写回角色。
+
+## 边界和像素画
+
+**Bounds Source** 取非空格的世界轴对齐包围矩形，包含图层变换，不计树冠或预制体额外高度。地图未改变时复用缓存。图层为空时回退到手动设置。手动和自动约束都按可见区域计算。小房间的短轴居中，两侧会看到背景。凹形关卡内部的空洞不参与限制。
+
+在同一台相机加 **Pixel Perfect Camera**。把 **Assets PPU** 设为素材每单位像素数，填写参考宽高。**Crop Frame** 把裁切区域放在当前相机视口内，支持分屏。**Snap** 在平滑与边界处理后取最接近的合法像素，房间过窄时优先居中。**Upscale** 按参考分辨率取整，**Stretch Fill** 关闭位置取整。
+
+## 视差背景
+
+把 **2D → Parallax 2D** 加到背景父对象，指定 **Camera**，也可以将父对象放到相机下面自动寻找相机。**Scroll Scale** 每轴分别设定。0 固定在画面上，0.5 是半速远景，1 固定在世界中，大于 1 适合近景。**Repeat Size** 是图案在世界中的重复周期，0 禁用该轴循环。
+
+组件只移动现有内容。用平铺精灵或一组连续的重复图案覆盖视口，至少多留一个周期。运行中手动调整背景位置后调用 `ResetOrigin()`。负坐标和反向移动使用同一循环规则。

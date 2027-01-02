@@ -7,6 +7,12 @@ tooling) are provided as the `com.xengine.2d.*` package family and can be instal
 demand. The official meta-package `com.xengine.feature.2d` installs all optional
 sub-packages at once (see [Package Overview](../packages/index.md)).
 
+## Play the complete sample
+
+Install or update **2D Feature** in Package Manager and select **Samples → Beacon Keep → Import**.
+Open `Assets/Samples/2D Feature/Beacon Keep/Scenes/BeaconKeepDemo.scene` and press Play for the automated demo.
+For manual play, open `BeaconKeep.scene` for side view or `BeaconKeepTopDown.scene` for top-down.
+
 ## Runtime Core
 
 - [SpriteRenderer](xref:XEngine.Runtime.SpriteRenderer): draws a
@@ -33,25 +39,32 @@ independently, or installed together via `com.xengine.feature.2d`.
 `com.xengine.2d.sprite` and `com.xengine.2d.common` are mounted automatically with the
 editor: the former provides the sprite atlas workflow, SpriteRenderer draw modes,
 retained-mode batching, and Sorting Groups; the latter is the shared library of 2D types,
-sorting, and utilities, depended on by Sprite, Tilemap, and Pixel Perfect. The runtime core
+sorting, and utilities, depended on by Sprite and Pixel Perfect. The runtime core
 remains in the engine Runtime; these two packages add the workflow layer on top.
 
 ## 2D Animation (Optional)
 
-`com.xengine.2d.animation` provides full editing support for the skeletal deformation
-workflow: `SpriteSkin` skinning, `Bone2D` bone hierarchies, `SpriteLibrary` skin-swap
-categories, IK (inverse kinematics) solving, and Sprite object reference tracks that can
-reference sprite objects on the timeline. After installing the package, bind bones to a
-sprite, paint weights, and drive the bones with ordinary animation clips.
+Install `com.xengine.2d.animation` and open **Window → 2D → Sprite Animation**. Drop sprites,
+a sheet or an Aseprite file into the panel. Select frames, adjust individual durations
+and preview with onion skinning. Select a character and click **Save & Bind** to
+play clips with Animator2D. You can also drop an Aseprite file or animation clips onto the
+component preview. Pick a clip, play, pause, scrub frames or set the default. The Scene view
+shows the current pose without entering Play mode.
 
-## 2D Tilemap and Tilemap Addons (Optional)
+Name platformer clips `Idle`, `Run`, `Jump` and `Fall`. For top-down movement use directional
+names such as `Idle_Down` and `Run_Left`. Animator2D uses actual CharacterController2D
+or NavMeshAgent2D velocity. It supports four or eight directions and mirrored sprites.
+Turn off Follow Motion for manual playback with `player.Play("Attack")`.
 
-`com.xengine.2d.tilemap`: the `Grid`, `Tilemap` tile layers, the `TilemapRenderer`,
-palette painting tools, and sparse chunk rendering—large maps generate render data only
-for regions that have tiles. The companion `com.xengine.2d.tilemap.extras` provides
-advanced tiles and brushes: `RuleTile` (adjacency rules pick sprites automatically),
-`AnimatedTile` (multi-frame animated tiles), `WeightedRandomTile` (weighted random
-variants), `GameObjectTile` (places prefabs), and extra brushes.
+## Grid, Tilemap and 2D Navigation
+
+Grid is built in. In Package Manager, install either package below individually or install
+**2D Feature** (`com.xengine.feature.2d`) for the complete 2D toolset.
+
+- **Tilemap** (`com.xengine.2d.tilemap`) includes rendering, collision, Tile Palette, TileSet,
+  terrain rules, RuleTile, AnimatedTile, WeightedRandomTile and GameObjectTile.
+- **2D Navigation** (`com.xengine.2d.navigation`) includes weighted A* and NavMeshAgent2D.
+  Assign a standalone NavigationGrid2D or a Tilemap to the agent's Grid field.
 
 ## 2D Shape Sprite (Optional)
 
@@ -77,10 +90,11 @@ art sharp across the whole chain from camera to UI.
 
 ## Aseprite Importer (Optional)
 
-`com.xengine.2d.aseprite` imports Aseprite files: it reads layers, cels, tags, slices,
-tilesets, and tilemaps. The engine importer outputs a packed `Texture2D` and one `Sprite`
-per frame (skipping empty frames); tags plug directly into animation clips—pixel animation
-moves from Aseprite into the engine with zero manual hauling.
+Drop `.ase` or `.aseprite` files into Assets. Each tag produces an Animation Clip
+with the same name. Untagged files produce a single full-length clip.
+Import preserves transparent frames, individual durations, directions and repeat counts.
+Install `com.xengine.2d.aseprite` to toggle clip generation in the Inspector. Reimport updates linked clips when
+the file identity and unique tag names stay the same.
 
 ## PSD Importer (Optional)
 
@@ -118,3 +132,9 @@ For a new 2D or hybrid project, install `com.xengine.feature.2d` directly; when 
 individual capabilities are needed (e.g. only Aseprite import), install packages
 independently. The built-in 2D Sprite / Common are always present, and installing any
 package never replaces the runtime core.
+
+## Animate a lit weapon strike
+
+The [Battle Effects 2D sample](../../../Packages/com.xengine.2d.sprite/Samples~/Starter/README.md) uses a Bone2D socket, distance-based emission and a two-ended slash. Set Particle System collision to **World2D** for a sweep against the scene's 2D colliders. Choose **Sprites** under UV Animation to play sliced frames. **Effect Ribbon 2D** also provides trails, paths and lightning.
+
+Use Renderer2D and the default Sprite Lit material for normal, emission and mask maps. The [sprite import guide](../../../Packages/com.xengine.2d.sprite/Documentation~/index.md#light-a-sprite) covers channel conventions, sampling, atlas previews and export.

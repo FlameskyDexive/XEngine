@@ -3,6 +3,8 @@ Shader "Default/Light2D"
 Variants
 {
     Variant("HAS_UV")
+    Variant("LIGHT_NORMALS_2D")
+    Variant("HAS_UV", "LIGHT_NORMALS_2D")
 }
 
 Properties
@@ -11,6 +13,8 @@ Properties
     _MainColor ("Color", Color) = (1.0, 1.0, 1.0, 1.0)
     _Tiling ("Inner Outer", Vector2) = (0.25, 3.0)
     _Offset ("Type Shadow", Vector2) = (1.0, 0.0)
+    _LightAxis ("Light Axis", Vector2) = (0.0, 0.0)
+    _Spot ("Spot direction and cone cosines", Vector4) = (1.0, 0.0, 1.0, 0.0)
     _CookieUvRect ("Cookie UV Rect", Vector4) = (0.0, 0.0, 1.0, 1.0)
 }
 
@@ -56,6 +60,7 @@ Pass "Light2D"
             #include "XEngineCG"
 
             layout (location = 0) out vec4 fragColor;
+            uniform vec2 _LightAxis;
 
             in vec2 texCoord0;
             in vec3 worldPos;
@@ -63,6 +68,7 @@ Pass "Light2D"
             uniform sampler2D _MainTex;
             uniform sampler2D _ShadowMask2D;
             uniform vec4 _MainColor;
+            uniform vec4 _Spot;
             uniform vec2 _Tiling;
             uniform vec2 _Offset;
 
@@ -87,13 +93,24 @@ Pass "Light2D"
                         t = pow(t, max(_MainColor.a, 1.0));
                     }
                     color *= t;
-                    if (lightType >= 1.5)
+                    if (lightType >= 2.5)
+                    {
+                        float c = dist > 1e-5 ? dot(worldPos.xy - origin, _Spot.xy) / dist : 1.0;
+                        float cone = c >= _Spot.z ? 1.0 : clamp((c - _Spot.w) / max(_Spot.z - _Spot.w, 1e-6), 0.0, 1.0);
+                        color *= cone * cone * (3.0 - 2.0 * cone);
+                    }
+                    else if (lightType >= 1.5)
                         color *= texture(_MainTex, texCoord0).rgb;
                 }
 
                 vec2 screenUv = gl_FragCoord.xy / _ScreenParams.xy;
                 float shadow = 1.0 - _Offset.y * (1.0 - texture(_ShadowMask2D, screenUv).r);
                 fragColor = vec4(color * shadow, 1.0);
+#ifdef LIGHT_NORMALS_2D
+                vec2 toLight = (XENGINE_MATRIX_M * vec4(0.0, 0.0, 0.0, 1.0)).xy - worldPos.xy;
+                vec2 slope = lightType < 0.5 ? vec2(0.0) : toLight / max(length(toLight), 0.0001);
+                fragColor.rgb *= dot(slope, _LightAxis);
+#endif
             }
         }
     ENDGLSL
@@ -109,6 +126,8 @@ Pass "Light2D"
                 float2 _Offset;
                 float4 _MainColor;
                 float4 _CookieUvRect;
+                float4 _Spot;
+                float2 _LightAxis;
             };
 
             struct VSInput
@@ -150,6 +169,8 @@ Pass "Light2D"
                 float2 _Offset;
                 float4 _MainColor;
                 float4 _CookieUvRect;
+                float4 _Spot;
+                float2 _LightAxis;
             };
 
             Texture2D _MainTex : register(t0);
@@ -185,12 +206,23 @@ Pass "Light2D"
                         t = pow(t, max(_MainColor.a, 1.0));
                     }
                     color *= t;
-                    if (lightType >= 1.5)
+                    if (lightType >= 2.5)
+                    {
+                        float c = dist > 1e-5 ? dot(input.worldPos.xy - origin, _Spot.xy) / dist : 1.0;
+                        float cone = c >= _Spot.z ? 1.0 : saturate((c - _Spot.w) / max(_Spot.z - _Spot.w, 1e-6));
+                        color *= cone * cone * (3.0 - 2.0 * cone);
+                    }
+                    else if (lightType >= 1.5)
                         color *= _MainTex.Sample(_MainTexSampler, input.texCoord0).rgb;
                 }
 
                 float2 screenUv = input.position.xy / _ScreenParams.xy;
                 float shadow = 1.0 - _Offset.y * (1.0 - _ShadowMask2D.Sample(_ShadowMask2DSampler, screenUv).r);
+#ifdef LIGHT_NORMALS_2D
+                float2 toLight = mul(XENGINE_MATRIX_M, float4(0.0, 0.0, 0.0, 1.0)).xy - input.worldPos.xy;
+                float2 slope = lightType < 0.5 ? float2(0.0, 0.0) : toLight / max(length(toLight), 0.0001);
+                color *= dot(slope, _LightAxis);
+#endif
                 return float4(color * shadow, 1.0);
             }
         }

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Resources;
@@ -17,6 +18,7 @@ namespace XEngine.Runtime.ParticleSystem;
 /// </summary>
 [AddComponentMenu("Effects/Particle System")]
 [ExecuteAlways]
+[ExecutionOrder(300)] // Sample sockets after BoneIK2D (200).
 [ComponentIcon("\ue2ca")] // WandMagicSparkles
 public class ParticleSystemComponent : MonoBehaviour
 {
@@ -30,6 +32,13 @@ public class ParticleSystemComponent : MonoBehaviour
     public bool Prewarm = false;
     /// <summary>Nonzero seeds make Play/Simulate replays deterministic; zero uses automatic randomness.</summary>
     public uint RandomSeed;
+    /// <summary>Optional emission socket. Existing particles stay in the selected simulation space.</summary>
+    public Bone2D? EmissionBone;
+    /// <summary>Offset in bone coordinates. X = bone length places the emitter at the tip.</summary>
+    public Float2 BoneOffset;
+    private Transform? Socket => EmissionBone is { IsDisposed: false } bone ? bone.Transform : null;
+    private Float3 EmitterPosition => Socket?.TransformPoint(new Float3(BoneOffset.X, BoneOffset.Y, 0)) ?? Transform.Position;
+
     public SimulationSpace SimulationSpace = SimulationSpace.Local;
     /// <summary>Controls how transform hierarchy scale affects emission shape and particle size (Unity parity).</summary>
     public ParticleScalingMode ScalingMode = ParticleScalingMode.Hierarchy;
@@ -87,6 +96,7 @@ public class ParticleSystemComponent : MonoBehaviour
     private Random _random = new();
     private float _time = 0;
     private bool _isPlaying = false;
+    private bool _paused;
     private bool _emissionComplete;
     private float _delayRemaining = 0f;
     private SimulationSpace _prevSimulationSpace = SimulationSpace.Local;
@@ -118,6 +128,15 @@ public class ParticleSystemComponent : MonoBehaviour
     }
 
     public bool HasPropertyBlock() => _propertyBlock != null && !_propertyBlock.IsEmpty;
+    /// <summary>Break distance emission on discontinuities longer than this. Zero disables automatic breaks.</summary>
+    public float TeleportDistance;
+    /// <summary>Optional local clock shared with animated weapons and ribbons.</summary>
+    public ActionClock2D? Clock;
+    [NonSerialized] internal bool PreviewControlled;
+    private Transform? _lastSocket;
+    private Float2 _lastOffset;
+    private Float4x4 _previousLocal;
+    private bool _sampleLate, _frozen;
     private Float3 _lastEmitterPosition;
     private Float3 _emitterStepStart;
     private Float3 _emitterWorldVelocity;
@@ -129,6 +148,10 @@ public class ParticleSystemComponent : MonoBehaviour
     private Float4[] _customData = Array.Empty<Float4>();
     private InstanceData[] _instanceData = Array.Empty<InstanceData>();
     private readonly List<InstancedMeshRenderable> _particleRenderables = new(2);
+    private bool SpriteSequence => UV.Enabled && UV.Mode == UVAnimationMode.Sprites;
+    private Texture2D?[] _frameTextures = [];
+    private readonly List<PropertyState> _frameProperties = new();
+    private Material? _spriteParticleMaterial;
     private const int MaxInstancesPerBatch = 1023;
     private AABB _bounds; // Computed bounds from particle positions + sizes
     private Material? _orientedMaterial;
@@ -172,7 +195,27 @@ public class ParticleSystemComponent : MonoBehaviour
         }
     }
 
-    public override void Update() => Simulate(Time.DeltaTime);
+    public override void Update()
+    {
+        _sampleLate = Socket != null;
+        if (!_sampleLate && !PreviewControlled) Simulate(Time.DeltaTime);
+    }
+
+    public override void LateUpdate()
+    {
+        if (_sampleLate && !PreviewControlled) Simulate(Time.DeltaTime);
+    }
+
+    /// <summary>Advance the current preview by one step and leave it paused, preserving the emission clock.</summary>
+    public void StepPreview(float seconds = 1f / 60)
+    {
+        if (Application.IsPlaying || seconds <= 0 || !float.IsFinite(seconds)) return;
+        // Consecutive editor steps are contiguous samples, unlike a user resuming after a pause.
+        if (_paused) { _paused = false; _isPlaying = true; }
+        else if (!_isPlaying) Play();
+        Simulate(seconds);
+        Pause();
+    }
 
     /// <summary>Advances the same simulation used by Update, without depending on wall-clock time.</summary>
     public void Simulate(float deltaTime)
@@ -182,22 +225,32 @@ public class ParticleSystemComponent : MonoBehaviour
         {
             MigrateParticleSpace(_prevSimulationSpace, SimulationSpace);
             _prevSimulationSpace = SimulationSpace;
+            ResetMotion();
         }
 
         if (!_isPlaying || deltaTime <= 0f || !float.IsFinite(deltaTime))
             return;
 
         float speed = float.IsFinite(SimulationSpeed) ? MathF.Max(0f, SimulationSpeed) : 1f;
-        deltaTime *= speed;
-        if (deltaTime <= 0f)
+        deltaTime *= speed * ActionClock2D.Rate(Clock);
+        Collision.BeginStep();
+        UV.PrepareSequence();
+        if (deltaTime <= 0f || !float.IsFinite(deltaTime))
+        {
+            _frozen = true;
             return;
+        }
+        if (_frozen || !ReferenceEquals(_lastSocket, Socket) || _lastOffset != BoneOffset ||
+            (TeleportDistance > 0 && Float3.DistanceSquared(EmitterPosition, _lastEmitterPosition) >
+                TeleportDistance * TeleportDistance))
+            ResetMotion();
 
         // rpgvfx: track the emitter's world velocity (transform delta per frame) so the
         // InheritVelocity module can hand it to freshly spawned particles. Runs before any
         // early-out so the velocity is valid on the first frame after Play().
         if (deltaTime > 0f)
         {
-            Float3 position = (Float3)Transform.Position;
+            Float3 position = EmitterPosition;
             InheritVelocity.EmitterVelocity = (position - _lastEmitterPosition) / deltaTime;
             _emitterStepStart = _lastEmitterPosition;
             _emitterWorldVelocity = InheritVelocity.EmitterVelocity;
@@ -249,6 +302,7 @@ public class ParticleSystemComponent : MonoBehaviour
         if (ForceOverLifetime.Enabled)
             ForceOverLifetime.ConfigureSpace(Transform.Rotation, SimulationSpace);
         Noise.AdvanceTime(deltaTime, Duration > 0f ? _time / Duration : 0f, RandomSeed);
+        int existing = _particles.Count;
         // Emit new particles
         int emitCount = emitting ? Emission.CalculateEmitCount(deltaTime, _time, _random, Duration) : 0;
         for (int i = 0; i < emitCount && _particles.Count < MaxParticles; i++)
@@ -270,10 +324,27 @@ public class ParticleSystemComponent : MonoBehaviour
         }
         _emitterStepStart = emitterStepEnd;
 
-        // Update existing particles
+        bool world2D = Collision.Enabled && Collision.Mode == CollisionMode.World2D;
+        var world = world2D && _particles.Count != 0 ? GameObject.Scene?.ExistingPhysics2D : null;
+        if (world != null && !world.PrepareParticleCasts()) world = null;
+        bool local = SimulationSpace == SimulationSpace.Local;
+        Float4x4 toWorld = Float4x4.Identity, toLocal = Float4x4.Identity;
+        Float4x4 previous = _previousLocal;
+        if (local)
+        {
+            _previousLocal = toWorld = SimulationToWorld;
+            toLocal = ScalingMode == ParticleScalingMode.Local ? toWorld.Invert() : Transform.WorldToLocalMatrix;
+        }
+
+        // Work in-place except when callbacks may append to the particle list. Reacquire
+        // the span per iteration since retiring an item shortens the list.
+        bool copyForCallbacks = SubEmitters.Enabled;
+        Particle copy = default;
+        int impactLimit = Math.Clamp(Collision.MaxImpacts2D, 1, 8);
         for (int i = _particles.Count - 1; i >= 0; i--)
         {
-            var particle = _particles[i];
+            if (copyForCallbacks) copy = _particles[i];
+            ref Particle particle = ref (copyForCallbacks ? ref copy : ref CollectionsMarshal.AsSpan(_particles)[i]);
 
             // Update lifetime
             particle.Lifetime -= deltaTime;
@@ -281,18 +352,7 @@ public class ParticleSystemComponent : MonoBehaviour
 
             if (particle.Lifetime <= 0)
             {
-                // rpgvfx: death hooks — sub-emitter Death trigger + trail retirement.
-                if (SubEmitters.Enabled && SubEmitters.HasTriggers(SubEmitterTrigger.Death))
-                {
-                    ToWorldSpace(particle.Position, particle.Velocity,
-                        out Float3 deathPos, out Float3 deathVel);
-                    SubEmitters.Trigger(SubEmitterTrigger.Death, this, deathPos, deathVel,
-                        particle.Color, particle.Size, 0f, _random);
-                }
-                if (Trails.Enabled)
-                    Trails.OnParticleDied(particle.RandomSeed);
-                SubEmitters.OnParticleDied(particle.RandomSeed);
-
+                Retire(particle);
                 _particles.RemoveAt(i);
                 continue;
             }
@@ -300,19 +360,57 @@ public class ParticleSystemComponent : MonoBehaviour
             // Update particle through modules
             Noise.RemoveLastContribution(ref particle);
             Initial.OnParticleUpdate(ref particle, deltaTime);
-            SizeOverLifetime.OnParticleUpdate(ref particle, deltaTime);
-            SizeBySpeed.OnParticleUpdate(ref particle, deltaTime);
-            ColorOverLifetime.OnParticleUpdate(ref particle, deltaTime);
-            RotationOverLifetime.OnParticleUpdate(ref particle, deltaTime);
-            ForceOverLifetime.OnParticleUpdate(ref particle, deltaTime);
+            if (SizeOverLifetime.Enabled) SizeOverLifetime.OnParticleUpdate(ref particle, deltaTime);
+            if (SizeBySpeed.Enabled) SizeBySpeed.OnParticleUpdate(ref particle, deltaTime);
+            if (ColorOverLifetime.Enabled) ColorOverLifetime.OnParticleUpdate(ref particle, deltaTime);
+            if (RotationOverLifetime.Enabled) RotationOverLifetime.OnParticleUpdate(ref particle, deltaTime);
+            if (ForceOverLifetime.Enabled) ForceOverLifetime.OnParticleUpdate(ref particle, deltaTime);
             VelocityOverLifetime.OnParticleUpdate(ref particle, deltaTime);
-            Noise.OnParticleUpdate(ref particle, deltaTime);
-            LimitVelocity.OnParticleUpdate(ref particle, deltaTime);
-            UV.OnParticleUpdate(ref particle, deltaTime);
+            if (Noise.Enabled) Noise.OnParticleUpdate(ref particle, deltaTime);
+            if (LimitVelocity.Enabled) LimitVelocity.OnParticleUpdate(ref particle, deltaTime);
+            if (UV.Enabled) UV.OnParticleUpdate(ref particle, deltaTime);
             CustomData.OnParticleUpdate(ref particle, deltaTime);
 
-            // Update position
+            Float3 start = particle.Position;
             particle.Position += particle.Velocity * deltaTime;
+            if (world != null)
+            {
+                Float3 velocity = local ? (toWorld * new Float4(particle.Velocity, 0)).XYZ : particle.Velocity;
+                // Newly emitted particles already use this step's pose.
+                Float3 a = local ? Float4x4.TransformPoint(start, i < existing ? previous : toWorld) : start;
+                Float3 b = local ? Float4x4.TransformPoint(particle.Position, toWorld) : particle.Position;
+                if (local && i < existing)
+                    velocity += (Float4x4.TransformPoint(start, toWorld) - a) / deltaTime;
+                float remaining = deltaTime;
+                int budget = impactLimit;
+                while (true)
+                {
+                    if (!Collision.Sweep2D(world, ref particle, a, b, velocity, toLocal, local, out float fraction))
+                    {
+                        if (remaining < deltaTime)
+                            particle.Position = local ? Float4x4.TransformPoint(b, toLocal) : b;
+                        break;
+                    }
+                    if (SubEmitters.Enabled && SubEmitters.HasTriggers(SubEmitterTrigger.Collision))
+                    {
+                        ToWorldSpace(particle.Position, particle.Velocity, out var pos, out var vel);
+                        SubEmitters.Trigger(SubEmitterTrigger.Collision, this, pos, vel,
+                            particle.Color, particle.Size, particle.Lifetime, _random);
+                    }
+                    if (!particle.IsAlive)
+                    {
+                        Retire(particle);
+                        _particles.RemoveAt(i);
+                        break;
+                    }
+                    if (--budget == 0 || fraction <= 0 || fraction >= 1) break;
+                    remaining *= 1 - fraction;
+                    ToWorldSpace(particle.Position, particle.Velocity, out a, out velocity);
+                    b = a + velocity * remaining;
+                    b.Z = a.Z; // The first sweep already integrated Z.
+                }
+                if (!particle.IsAlive) continue;
+            }
             if (SubEmitters.Enabled)
             {
                 ToWorldSpace(particle.Position, particle.Velocity, out Float3 parentPosition, out Float3 parentVelocity);
@@ -329,7 +427,7 @@ public class ParticleSystemComponent : MonoBehaviour
                     particle.Color, Trails.Lifetime);
             }
 
-            _particles[i] = particle;
+            if (copyForCallbacks) _particles[i] = particle;
         }
 
         // rpgvfx: age trail points / retire dead trails.
@@ -338,9 +436,9 @@ public class ParticleSystemComponent : MonoBehaviour
         SubEmitters.TickAttachedEmitters(deltaTime, _random);
 
         // Update collisions (bulk operation for efficiency)
-        if (Collision.Enabled && XEngine.Runtime.Build.RuntimeFeatureSwitches.IsPhysics3DEnabled)
+        if (Collision.Enabled && !world2D && XEngine.Runtime.Build.RuntimeFeatureSwitches.IsPhysics3DEnabled)
         {
-            Collision.UpdateCollisions(_particles, GameObject.Scene?.Physics, deltaTime, Transform, SimulationSpace);
+            Collision.UpdateCollisions(_particles, Collision.Mode == CollisionMode.World ? GameObject.Scene?.Physics : null, deltaTime, Transform, SimulationSpace);
 
             // rpgvfx: sub-emitter Collision trigger, driven by the collision sink.
             if (SubEmitters.Enabled && SubEmitters.HasTriggers(SubEmitterTrigger.Collision))
@@ -364,13 +462,32 @@ public class ParticleSystemComponent : MonoBehaviour
         }
     }
 
-    /// <summary>Converts a particle's stored (simulation-space) position/velocity to world.</summary>
+    private void Retire(in Particle particle)
+    {
+        // rpgvfx: death hooks — sub-emitter Death trigger + trail retirement.
+        if (SubEmitters.Enabled && SubEmitters.HasTriggers(SubEmitterTrigger.Death))
+        {
+            ToWorldSpace(particle.Position, particle.Velocity,
+                out Float3 deathPos, out Float3 deathVel);
+            SubEmitters.Trigger(SubEmitterTrigger.Death, this, deathPos, deathVel,
+                particle.Color, particle.Size, 0f, _random);
+        }
+        if (Trails.Enabled)
+            Trails.OnParticleDied(particle.RandomSeed);
+        SubEmitters.OnParticleDied(particle.RandomSeed);
+    }
+
+    private Float4x4 SimulationToWorld => ScalingMode == ParticleScalingMode.Local
+        ? Float4x4.CreateTRS(Transform.Position, Transform.Rotation, Transform.LocalScale)
+        : Transform.LocalToWorldMatrix;
+
     private void ToWorldSpace(Float3 position, Float3 velocity, out Float3 worldPosition, out Float3 worldVelocity)
     {
         if (SimulationSpace == SimulationSpace.Local)
         {
-            var p = Transform.LocalToWorldMatrix * new Float4(position, 1.0f);
-            var v = Transform.LocalToWorldMatrix * new Float4(velocity, 0.0f);
+            var matrix = SimulationToWorld;
+            var p = matrix * new Float4(position, 1.0f);
+            var v = matrix * new Float4(velocity, 0.0f);
             worldPosition = new Float3(p.X, p.Y, p.Z);
             worldVelocity = new Float3(v.X, v.Y, v.Z);
         }
@@ -389,9 +506,12 @@ public class ParticleSystemComponent : MonoBehaviour
             Trails.SubmitRenderables(camera, renderables, Material.Res, GameObject.LayerIndex);
         if (Light.Enabled)
             CollectParticleLights(lights);
-        var material = Material.Res;
-        if (material == null || _quadMesh == null || _particles.Count <= 0 || RenderMode == ParticleRenderMode.None)
-            return;
+        if (_quadMesh == null || _particles.Count <= 0 || RenderMode == ParticleRenderMode.None) return;
+        bool sequence = SpriteSequence;
+        var material = sequence && Material.IsExplicitNull
+            ? _spriteParticleMaterial ??= new Material(Shader.LoadDefault(DefaultShader.Particle))
+            : Material.Res;
+        if (material == null) return;
         // A particle texture carries its shape/alpha, not just its surface color. White
         // fallback during async streaming turns an entire billboard into a visible square.
         if (!material.PrepareRenderAssets())
@@ -427,20 +547,42 @@ public class ParticleSystemComponent : MonoBehaviour
 
         // Reuse the component-owned instanced proxy. Pass SortingFudge directly on the sort key
         // so RenderPipeline biases linear camera distance without wrapping past the camera plane.
-        Float3 sortPosition = Transform.Position;
+        Float3 sortPosition = EmitterPosition;
         RenderableSortKey sortKey = SpriteSorting.ResolveSortKey(this, SortingLayer, SortingOrder)
             .WithSortingFudge(SortingFudge);
         int remaining = _particles.Count;
         int offset = 0;
         int batchIndex = 0;
+        int submitted = 0;
         while (remaining > 0)
         {
             int batchSize = Math.Min(remaining, MaxInstancesPerBatch);
+            var properties = _properties;
+            if (sequence)
+            {
+                // Preserve transparent order. Only contiguous runs of one page can share a draw.
+                Texture2D? texture = _frameTextures[offset];
+                int length = 1;
+                while (length < batchSize && ReferenceEquals(_frameTextures[offset + length], texture)) length++;
+                batchSize = length;
+                if (texture == null)
+                {
+                    offset += length;
+                    remaining -= length;
+                    continue;
+                }
+                if (_frameProperties.Count == batchIndex) _frameProperties.Add(new());
+                properties = _frameProperties[batchIndex];
+                properties.Clear();
+                properties.ApplyOverride(_properties);
+                properties.SetTexture("_MainTex", texture);
+            }
+            submitted += batchSize;
             if (batchIndex == _particleRenderables.Count)
             {
                 _particleRenderables.Add(new InstancedMeshRenderable(
                     renderMesh, renderMaterial, _instanceData, sortPosition, GameObject.LayerIndex,
-                    _properties, _bounds, instanceCount: batchSize, instanceDataOffset: offset,
+                    properties, _bounds, instanceCount: batchSize, instanceDataOffset: offset,
                     shadowCastingMode: ShadowCastingMode.Off, receiveShadows: false)
                 {
                     UseMeshSkinning = false,
@@ -456,7 +598,7 @@ public class ParticleSystemComponent : MonoBehaviour
                 batchSize,
                 sortPosition,
                 GameObject.LayerIndex,
-                _properties,
+                properties,
                 _bounds,
                 subMeshIndex: -1,
                 renderingLayerMask: 0xFFu,
@@ -474,7 +616,11 @@ public class ParticleSystemComponent : MonoBehaviour
             remaining -= batchSize;
             batchIndex++;
         }
-
+        if (sequence)
+        {
+            Array.Clear(_frameTextures, 0, _particles.Count);
+            RenderStats.RecordSpriteParticles(submitted, batchIndex);
+        }
     }
 
     private Material GetOrientedMaterial(Material source)
@@ -608,6 +754,11 @@ public class ParticleSystemComponent : MonoBehaviour
         _orientedMaterial?.Dispose();
         _orientedMaterial = null;
         _orientedMaterialSource = null;
+        _spriteParticleMaterial?.Dispose();
+        _spriteParticleMaterial = null;
+        _frameProperties.Clear();
+        _frameTextures = [];
+        _particleRenderables.Clear();
         _customDataTexture?.Dispose();
         _customDataTexture = null;
         _customDataTextureHeight = 0;
@@ -633,19 +784,41 @@ public class ParticleSystemComponent : MonoBehaviour
     /// (bypassing rate/burst scheduling), respecting MaxParticles.</summary>
     public void Emit(int count)
     {
+        UV.PrepareSequence();
         for (int i = 0; i < count && _particles.Count < MaxParticles; i++)
             EmitParticle();
     }
 
+    /// <summary>Continue a paused cycle, or start a stopped system.</summary>
+    public void Resume()
+    {
+        if (_isPlaying) return;
+        if (!_paused) { Play(); return; }
+        ResetMotion(false);
+        _paused = false;
+        _isPlaying = true;
+    }
+
+    /// <summary>Rebase after a teleport or equipment swap without destroying live particles.</summary>
+    public void ResetMotion(bool clearDistance = true)
+    {
+        _lastSocket = Socket;
+        _lastOffset = BoneOffset;
+        _lastEmitterPosition = _emitterStepStart = EmitterPosition;
+        _emitterWorldVelocity = InheritVelocity.EmitterVelocity = Float3.Zero;
+        _previousLocal = SimulationSpace == SimulationSpace.Local ? SimulationToWorld : Float4x4.Identity;
+        if (clearDistance) Emission.DistanceAccumulator = 0;
+        _frozen = false;
+    }
+
     public void Play()
     {
+        _paused = false;
         _isPlaying = true;
         _emissionComplete = false;
         _time = 0;
         _delayRemaining = MathF.Max(0f, StartDelay);
-        _lastEmitterPosition = (Float3)Transform.Position;
-        _emitterStepStart = _lastEmitterPosition;
-        _emitterWorldVelocity = Float3.Zero;
+        ResetMotion();
         _prevSimulationSpace = SimulationSpace;
         if (RandomSeed != 0)
             _random = new Random(unchecked((int)RandomSeed));
@@ -660,19 +833,23 @@ public class ParticleSystemComponent : MonoBehaviour
 
     public void Stop()
     {
+        _paused = false;
         _isPlaying = false;
         _time = 0;
+        _emissionComplete = false;
         Clear();
     }
 
     public void Pause()
     {
+        _paused |= _isPlaying;
         _isPlaying = false;
     }
 
     public void Clear()
     {
         _particles.Clear();
+        Collision.BeginStep();
         Noise.Reset();
         Trails.Clear();
         SubEmitters.ClearCache();
@@ -702,6 +879,9 @@ public class ParticleSystemComponent : MonoBehaviour
 
     public bool IsPlaying => _isPlaying;
     public int ParticleCount => _particles.Count;
+
+    /// <summary>Read-only particle state in simulation space, valid until the next mutation.</summary>
+    public ReadOnlySpan<Particle> Particles => System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_particles);
 
     #endregion
 
@@ -737,13 +917,32 @@ public class ParticleSystemComponent : MonoBehaviour
 
         // Initialize through modules
         Initial.OnParticleSpawn(ref particle, _random);
+        // The inherited motion of a rotating socket is already a world vector.
+        var socket = Socket;
+        if (socket != null)
+        {
+            particle.SpawnRotation = socket.Rotation;
+            particle.Velocity = particle.SpawnRotation * particle.Velocity;
+        }
         InheritVelocity.OnParticleSpawn(ref particle, _random);
         RotationOverLifetime.OnParticleSpawn(ref particle, _random);
         UV.OnParticleSpawn(ref particle, _random);
         CustomData.OnParticleSpawn(ref particle, _random);
 
-        // Transform to world space if needed
-        if (SimulationSpace == SimulationSpace.World)
+        if (socket != null)
+        {
+            Float3 worldPosition = socket.TransformPoint(particle.Position + new Float3(BoneOffset.X, BoneOffset.Y, 0));
+            if (emitterPosition.HasValue) worldPosition += emitterPosition.Value - EmitterPosition;
+            if (SimulationSpace == SimulationSpace.Local)
+            {
+                var inverse = ScalingMode == ParticleScalingMode.Local ? SimulationToWorld.Invert() : Transform.WorldToLocalMatrix;
+                particle.Position = Float4x4.TransformPoint(worldPosition, inverse);
+                particle.Velocity = (inverse * new Float4(particle.Velocity, 0)).XYZ;
+            }
+            else particle.Position = worldPosition;
+            emitterPosition = null;
+        }
+        else if (SimulationSpace == SimulationSpace.World)
         {
             // Apply the GameObject's rotation to position offset and velocity direction
             var rotation = Transform.Rotation;
@@ -802,6 +1001,7 @@ public class ParticleSystemComponent : MonoBehaviour
             TotalTime = 0
         };
 
+        UV.PrepareSequence();
         Initial.OnParticleSpawn(ref particle, random);
         RotationOverLifetime.OnParticleSpawn(ref particle, random);
         UV.OnParticleSpawn(ref particle, random);
@@ -932,6 +1132,10 @@ public class ParticleSystemComponent : MonoBehaviour
             _instanceData = new InstanceData[capacity];
         }
 
+        bool sequence = SpriteSequence;
+        if (sequence && _frameTextures.Length < _particles.Count)
+            _frameTextures = new Texture2D?[_transforms.Length];
+
         // Initialize bounds tracking
         Float3 min = new Float3(float.MaxValue);
         Float3 max = new Float3(float.MinValue);
@@ -952,6 +1156,11 @@ public class ParticleSystemComponent : MonoBehaviour
         if (useCustomTex)
             EnsureCustomDataTextureCapacity(_particles.Count);
 
+        // A burst often shares one frame. Cache only for the duration of this
+        // collection so an atlas rebind or streaming completion is visible next frame.
+        int lastFrame = -1;
+        Float4 lastTile = new(0, 0, 1, 1);
+        Texture2D? lastTexture = null;
         // Fill separate arrays from particles
         for (int i = 0; i < _particles.Count; i++)
         {
@@ -1135,7 +1344,18 @@ public class ParticleSystemComponent : MonoBehaviour
             }
 
             // Get UV tile info if UV module is enabled
-            Float4 uvTileInfo = UV.Enabled ? UV.GetUVTileInfo(particle) : new Float4(0, 0, 1, 1);
+            Float4 uvTileInfo;
+            if (sequence)
+            {
+                if (lastFrame != (int)particle.UVFrame)
+                {
+                    lastFrame = (int)particle.UVFrame;
+                    lastTexture = UV.ResolveSprite(particle, out lastTile);
+                }
+                _frameTextures[i] = lastTexture;
+                uvTileInfo = lastTile;
+            }
+            else uvTileInfo = UV.Enabled ? UV.GetUVTileInfo(particle) : new Float4(0, 0, 1, 1);
             // c3.xyz carries translation; particle shaders do not use c3.w for
             // positions, so retain the independent flipbook Y/X scale ratio here.
             _transforms[i].c3.W = uvTileInfo.W / uvTileInfo.Z;

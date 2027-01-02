@@ -8,7 +8,7 @@ Retrieve any baseline file with `git show v2.8.6:Drift/<path>`.
 - Vendored at **v2.8.6 verbatim**; only mechanical rename applied (`Prowl.Drift` → `XEngine.Drift`,
   license header), sln renamed to `XEngine.Drift.sln`.
 - Upstream Anthology touched Drift in **0 commits** between v2.8.6 and v3.3.0 → nothing to sync this round.
-- **Not referenced** by engine projects — XEngine 2D physics uses the `Box2D.NET` NuGet package.
+- **Not referenced** by engine projects — XEngine 2D physics uses the vendored [Box2D.NET](../Box2D.NET/PATCHES.md) kernel.
   Drift stays vendored as a reference implementation.
 
 ## Patch log

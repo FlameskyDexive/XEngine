@@ -11,7 +11,7 @@ using XEngine.Vector;
 namespace XEngine.Runtime;
 
 /// <summary>Base for 2D colliders attached to a <see cref="Rigidbody2D"/> (or a static body of their own).</summary>
-public abstract class Collider2D : MonoBehaviour
+public abstract partial class Collider2D : MonoBehaviour
 {
     [SerializeField] private Float2 offset;
 

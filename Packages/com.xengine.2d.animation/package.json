@@ -1,8 +1,8 @@
 {
   "name": "com.xengine.2d.animation",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "displayName": "2D Animation",
-  "description": "SpriteSkin, Bone2D, SpriteLibrary, IK, and Sprite object-reference tracks. Official optional package: listed in Package Manager, not mounted until installed.",
+  "description": "Play sprite clips with Animator2D and preview them in the Inspector and Scene view. Drive playback from CharacterController2D or optional 2D Navigation.",
   "keywords": ["xengine"],
   "installByDefault": false,
   "xengine": "0.1.0",
@@ -13,7 +13,7 @@
   "licensesUrl": "LICENSE.md",
   "license": "MIT",
   "dependencies": {
-    "com.xengine.2d.common": "0.1.0",
-    "com.xengine.2d.sprite": "0.1.0"
+    "com.xengine.2d.common": "0.1.1",
+    "com.xengine.2d.sprite": "0.1.1"
   }
 }

@@ -45,6 +45,13 @@ public static class RenderStats
         public int DynamicCollectionCacheHits;
         /// <summary>Dynamic MeshRenderer proxy cache rebuilds.</summary>
         public int DynamicCollectionCacheBuilds;
+        public int SpriteSkinUploads, SpriteSkinVertices;
+        /// <summary>Sprite sequence particles and texture runs submitted across cameras.</summary>
+        public int SpriteParticles, SpriteParticleBatches;
+        /// <summary>XY ribbon submissions and active vertices, excluding padding.</summary>
+        public int EffectRibbons2D, EffectVertices2D;
+        /// <summary>Light groups with additional directional attachments.</summary>
+        public int NormalLightGroups2D;
         public long MeshVertexUploadBytes;
         public long MeshVertexBytesSaved;
 
@@ -68,6 +75,7 @@ public static class RenderStats
 
         // ── Lighting ─────────────────────────────────────────
         public int Lights;
+        public int VisibleLights2D, CulledLights2D, ShadowQuads2D, ShadowBatches2D, LightTargets2D;
         public int DirectionalLights;
         public int PointLights;
         public int SpotLights;
@@ -178,10 +186,17 @@ public static class RenderStats
         public int SpritesVisible;
         public int SpritesCulled;
         public int SpriteInstances;
+        /// <summary>Compatible runs collected before pass selection and GPU command encoding.</summary>
         public int SpriteBatches;
+        /// <summary>Encoded draw commands for instanced sprite quads, including winding splits and passes.</summary>
         public int SpriteDraws;
         public long SpriteUploadBytes;
+        /// <summary>Main texture changes between adjacent sorted sprite runs in each collection.</summary>
         public int SpriteAtlasSwitches;
+        /// <summary>Main texture changes between consecutive sprite draw commands in this frame.</summary>
+        public int SpriteDrawTextureSwitches;
+        public SpriteBatchBreaks SpriteBreaks;
+        public long SpriteAtlasResidentBytes;
 
         // ── Virtual geometry ─────────────────────────────────
         /// <summary>Clusters selected across all renderers and views this frame.</summary>
@@ -284,6 +299,26 @@ public static class RenderStats
     /// <summary>Snapshot of the most recently completed frame. Safe for UI to read.</summary>
     public static Frame Last => s_last;
 
+    internal static void RecordSpriteParticles(int count, int batches)
+    {
+        s_current.SpriteParticles += count;
+        s_current.SpriteParticleBatches += batches;
+    }
+
+    internal static void RecordRibbon2D(int vertices)
+    {
+        s_current.EffectRibbons2D++;
+        s_current.EffectVertices2D += vertices;
+    }
+
+    internal static void RecordNormalLightGroup() => s_current.NormalLightGroups2D++;
+
+    internal static void RecordSpriteSkinUpload(int count)
+    {
+        s_current.SpriteSkinUploads++;
+        s_current.SpriteSkinVertices += count;
+    }
+
     [HotPath] public static void RecordMeshVertexUpload(int bytes, int savedBytes)
     {
         s_current.MeshVertexUploadBytes += bytes;
@@ -322,6 +357,7 @@ public static class RenderStats
             s_frameIndex++;
         s_pendingStatistics = false;
         s_current = default;
+        s_lastSpriteTexture = 0;
         s_inShadowPass = false;
         s_frameActive = true;
         s_uiPassStart = 0;
@@ -345,6 +381,7 @@ public static class RenderStats
         s_current.FrameTimeMs = (float)Time.UnscaledDeltaTime * 1000f;
         int extraDraws = s_current.DrawCalls - s_current.RenderablesDrawn;
         s_current.OverdrawProxy = extraDraws > 0 ? extraDraws : 0;
+        s_current.SpriteAtlasResidentBytes = SpriteAtlas.ResidentBytes;
         s_last = s_current;
         s_frameActive = false;
 
@@ -606,6 +643,15 @@ public static class RenderStats
         s_current.LightClusterEntries += entries;
     }
 
+    internal static void RecordLights2D(int visible, int culled, int quads, int batches, int targets)
+    {
+        s_current.VisibleLights2D += visible;
+        s_current.CulledLights2D += culled;
+        s_current.ShadowQuads2D += quads;
+        s_current.ShadowBatches2D += batches;
+        s_current.LightTargets2D += targets;
+    }
+
     [HotPath] public static void RecordShadowPassSkipped() => s_current.ShadowPassesSkipped++;
     [HotPath] public static void RecordShadowPassCached() => s_current.ShadowPassesCached++;
 
@@ -741,6 +787,29 @@ public static class RenderStats
         if (!s_frameActive) return;
         s_current.ClipStateChanges++;
         if (usesStencil) s_current.StencilPasses++;
+    }
+
+    [HotPath]
+    internal static void RecordSpriteCollection(int instances, int batches, int atlasSwitches, in SpriteBatchBreaks breaks)
+    {
+        if (!s_frameActive) return;
+        s_current.SpritesVisible += instances;
+        s_current.SpriteInstances += instances;
+        s_current.SpriteBatches += batches;
+        s_current.SpriteAtlasSwitches += atlasSwitches;
+        s_current.SpriteBreaks.Add(breaks);
+    }
+
+    private static int s_lastSpriteTexture;
+
+    [HotPath]
+    internal static void RecordSpriteDraw(int textureId, uint instanceCount)
+    {
+        if (!s_frameActive || s_inShadowPass || instanceCount == 0) return;
+        if (s_current.SpriteDraws > 0 && s_lastSpriteTexture != textureId) s_current.SpriteDrawTextureSwitches++;
+        s_lastSpriteTexture = textureId;
+        s_current.SpriteDraws++;
+        s_current.SpriteUploadBytes += (long)instanceCount * System.Runtime.CompilerServices.Unsafe.SizeOf<InstanceData>();
     }
 
     [HotPath]

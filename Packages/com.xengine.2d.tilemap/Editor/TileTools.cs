@@ -54,6 +54,23 @@ internal static class TileTools
         new("Pan", "平移", EditorIcons.Hand, null, "Middle-drag to pan with any tool", "任意工具下按住中键拖动平移", TileTool.Pan)
     ];
     private static int[] _cells = [1];
+    private static AssetRef<TileBase> _asset;
+    internal static TileBase? Asset => _asset.Res;
+
+    // Selecting or hovering a Project asset never changes serialized scene data.
+    // Resolve a local slot on the target layer only when a stroke is committed.
+    internal static void SelectAsset(TileBase tile)
+    {
+        SetSingle(int.MinValue);
+        _asset = tile;
+        Choose(TileTool.Paint);
+    }
+
+    internal static void BindAsset(Tilemap map)
+    {
+        if (Asset is { } tile) _cells[0] = map.GetTileValue(tile);
+    }
+
     internal static int Width { get; private set; } = 1;
     internal static int Height { get; private set; } = 1;
     internal static int Value => _cells[0];
@@ -67,7 +84,7 @@ internal static class TileTools
     internal static TileArea Eraser { get; private set; } = new(-1, -1, 1, 1);
     internal static TileArea PaletteSelection => Tool == TileTool.Erase
         ? Eraser : new(_left, _top, Width, Height);
-    private static Guid _atlasId;
+    private static Guid _atlasId, _setId;
     private static int _columns, _rows;
     private static bool PickHeld => Input.IsCtrlPressed || Input.GetKey(KeyCode.SuperLeft) || Input.GetKey(KeyCode.SuperRight);
     private static TileTool _brush;
@@ -142,38 +159,45 @@ internal static class TileTools
 
     // Existing scenes and scripts can still use the procedural atlas. A fresh
     // layer waits for an explicit texture before enabling interactive painting.
-    internal static bool NeedsAtlas(TerrainTilemap map) => map.Atlas.IsExplicitNull && map.CellCount == 0;
+    internal static bool NeedsAtlas(Tilemap map) => Asset == null && map.TileSet.IsExplicitNull && map.ActiveAtlas.IsExplicitNull && map.CellCount == 0;
 
-    internal static bool SameSheet(TerrainTilemap map) =>
-        _atlasId == map.Atlas.AssetID && _columns == map.AtlasColumns && _rows == map.AtlasRows;
+    internal static bool SameSheet(Tilemap map) =>
+        _setId == map.TileSet.AssetID && _atlasId == map.ActiveAtlas.AssetID && _columns == map.AtlasColumns && _rows == map.AtlasRows;
 
-    internal static void SelectLayer(TerrainTilemap map)
+    internal static void SelectLayer(Tilemap map)
     {
         bool compatible = SameSheet(map);
-        _atlasId = map.Atlas.AssetID;
+        _setId = map.TileSet.AssetID;
+        _atlasId = map.ActiveAtlas.AssetID;
         _columns = map.AtlasColumns;
         _rows = map.AtlasRows;
         if (!compatible) Eraser = new(-1, -1, 1, 1);
+        if (Asset != null)
+        {
+            _cells[0] = int.MinValue;
+            return;
+        }
         if (compatible)
         {
             bool valid = true;
             for (int i = 0; valid && i < Width * Height; i++) valid = Available(_cells[i]);
             if (valid) return;
         }
-        if (map.Atlas.IsExplicitNull && map.Brushes.Count > 0) SetSingle(map.Brushes[0]?.Id ?? 1);
+        if (map.ActiveAtlas.IsExplicitNull && map.ActiveBrushes.Count > 0) SetSingle(map.ActiveBrushes[0]?.Id ?? 1);
         else { SetSingle(~0); _left = _top = 0; }
 
         bool Available(int cell)
         {
             if (cell <= 0) return cell == 0 || ~cell / _columns < _rows;
-            for (int i = 0; i < map.Brushes.Count; i++)
-                if (map.Brushes[i]?.Id == cell) return true;
+            for (int i = 0; i < map.ActiveBrushes.Count; i++)
+                if (map.ActiveBrushes[i]?.Id == cell) return true;
             return false;
         }
     }
 
     private static void SetSingle(int value)
     {
+        _asset = default;
         Width = Height = 1;
         _cells[0] = value;
         _left = _top = -1;
@@ -187,7 +211,7 @@ internal static class TileTools
         Choose(_brush);
     }
 
-    internal static void Atlas(TerrainTilemap map, int x0, int y0, int x1, int y1)
+    internal static void Atlas(Tilemap map, int x0, int y0, int x1, int y1)
     {
         if (Math.Min(x0, x1) < 0 || Math.Min(y0, y1) < 0 ||
             Math.Max(x0, x1) >= map.AtlasColumns || Math.Max(y0, y1) >= map.AtlasRows) return;
@@ -209,7 +233,7 @@ internal static class TileTools
         Choose(_brush);
     }
 
-    internal static void Pick(TerrainTilemap map, TileArea area)
+    internal static void Pick(Tilemap map, TileArea area)
     {
         EndPick();
         if (area.Count > 4096) { Hint = "Pick up to 4,096 cells."; return; }
@@ -223,14 +247,59 @@ internal static class TileTools
         _left = _top = -1;
         if (Width == 1 && Height == 1 && Value < 0)
         {
+            if (~Value / map.AtlasColumns >= map.AtlasRows && map.GetTile(area.X, area.Y) is { } tile)
+            {
+                _asset = tile;
+                Choose(_brush);
+                Hint = DescribeCell(map, area.X, area.Y);
+                return;
+            }
             _left = ~Value % map.AtlasColumns;
             _top = ~Value / map.AtlasColumns;
         }
         Choose(_brush);
+        if (area.Count == 1) Hint = DescribeCell(map, area.X, area.Y);
+    }
+
+    internal static string DescribeCell(Tilemap map, int x, int y)
+    {
+        static string Ui(string zh, string en) => TerrainPainter.Ui(zh, en);
+        int id = map.GetCell(x, y);
+        int tile = map.GetTileIndex(x, y);
+        string match = id <= 0 ? Ui("手绘", "Manual") : Ui("无对应地形", "Unknown terrain");
+        if (id > 0)
+        {
+            Span<int> rules = stackalloc int[2];
+            foreach (var brush in map.ActiveBrushes)
+            {
+                if (brush == null || brush.Id != id) continue;
+                int count = brush.GetMatchingRules(map, x, y, rules);
+                match = brush.Name + " · " + (count > 0
+                    ? Ui($"规则 #{rules[0]+1}", $"Rule #{rules[0]+1}")
+                    : Ui($"默认 {brush.Mode}", $"Fallback {brush.Mode}"));
+                if (count > 1)
+                    match += Ui($"（遮蔽 #{rules[1]+1} 等 {count-1} 条）", $" (overrides #{rules[1]+1}, {count-1} more)");
+                break;
+            }
+        }
+        var renderer = map.GetComponent<TilemapRenderer>();
+        float point = (renderer?.YSortOrigin ?? 0) + (map.GetTileData(x, y)?.YSortOrigin ?? 0);
+        string sorting = renderer?.RenderMode == TilemapRenderer.Mode.Individual ? "Individual" : "Chunk";
+        string cameras = "";
+        if (map.GameObject.Scene is { } scene)
+        {
+            var active = new List<Camera>();
+            scene.CollectEnabledCameras(active);
+            foreach (var camera in active)
+                cameras += " · " + camera.GameObject.Name + (TerrainPainter.IsYSorted(camera) ? " ✓Y" : " –Y");
+        }
+        return $"({x}, {y}) · {match} · #{tile} · {sorting} Y {point:0.###}" +
+            (cameras.Length > 0 ? cameras : Ui(" · 无相机", " · No camera"));
     }
 
     private static void Resize(TileArea area)
     {
+        _asset = default;
         Width = area.Width;
         Height = area.Height;
         if (_cells.Length < area.Count) _cells = new int[Width * Height];
@@ -249,7 +318,7 @@ internal readonly record struct TileArea(int X, int Y, int Width, int Height)
 // from the clicked cell in both directions, with gaps leaving existing cells intact.
 internal static class TileFill
 {
-    internal static bool Apply(TerrainTilemap map, int x, int y, bool erase)
+    internal static bool Apply(Tilemap map, int x, int y, bool erase)
     {
         if (erase || TileTools.Width * TileTools.Height == 1)
             return map.FloodFill(x, y, erase ? 0 : TileTools.Value);
@@ -260,7 +329,7 @@ internal static class TileFill
         return true;
     }
 
-    internal static bool Plan(TerrainTilemap map, int x, int y, bool erase, int limit,
+    internal static bool Plan(Tilemap map, int x, int y, bool erase, int limit,
         Dictionary<(int, int), int> edits, List<(int x, int y)> queue)
     {
         queue.Clear();
@@ -293,7 +362,7 @@ internal static class TileFill
 // One pointer gesture owns exactly one undo record. Box and pick commit only on release.
 internal sealed class TileGesture
 {
-    private TerrainTilemap? _map;
+    private Tilemap? _map;
     private TerrainPainter.Stroke? _undo;
     private int _x, _y, _lastX, _lastY;
     internal TileAction Action { get; private set; }
@@ -305,7 +374,7 @@ internal sealed class TileGesture
         return Action.StampAt(_lastX, _lastY);
     }
 
-    internal void Begin(TerrainTilemap map, TileAction action, int x, int y)
+    internal void Begin(Tilemap map, TileAction action, int x, int y)
     {
         Finish();
         Action = action;
@@ -314,6 +383,7 @@ internal sealed class TileGesture
         _y = _lastY = y;
         TileTools.Hint = "";
         if (action.Tool == TileTool.Pick || action.IsBox) return;
+        if (!action.Erasing) TileTools.BindAsset(map);
         _undo = new TerrainPainter.Stroke(map, action);
         if (!action.IsFill) Stamp(x, y);
         else if (!TileFill.Apply(map, x, y, action.Erasing))
@@ -368,6 +438,7 @@ internal sealed class TileGesture
             else if (Action.IsBox)
             {
                 // Like Unity's Box tool, the modifier on release decides which operation to commit.
+                if (!Action.Erasing) TileTools.BindAsset(_map);
                 _undo = new TerrainPainter.Stroke(_map, Action);
                 Apply(Area(x, y));
             }

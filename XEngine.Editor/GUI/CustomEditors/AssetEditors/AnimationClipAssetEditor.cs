@@ -42,7 +42,8 @@ public class AnimationClipAssetEditor : AssetImporterEditor
         if (parentEntry == null)
             return false;
 
-        ModelAssetEditor.StartupTab = ModelImportTab.Animation;
+        if (!IsAseprite(parentEntry.Path))
+            ModelAssetEditor.StartupTab = ModelImportTab.Animation;
         Selection.Select(new ContentItem
         {
             Name = Path.GetFileName(parentEntry.Path),
@@ -53,6 +54,10 @@ public class AnimationClipAssetEditor : AssetImporterEditor
         Selection.Ping(parentEntry.Guid);
         return true;
     }
+
+    private static bool IsAseprite(string path)
+        => path.EndsWith(".ase", StringComparison.OrdinalIgnoreCase) ||
+           path.EndsWith(".aseprite", StringComparison.OrdinalIgnoreCase);
 
     public override void OnGUI(Paper paper, string id, AssetEntry entry, EngineObject? asset)
     {
@@ -79,12 +84,17 @@ public class AnimationClipAssetEditor : AssetImporterEditor
 
         if (isImportedSubAsset)
         {
+            var db = EditorAssetBackend.Instance!;
+            bool spriteSource = db.TryGetParentGuid(clipGuid, out Guid parent) &&
+                                db.GetEntry(parent) is { } source && IsAseprite(source.Path);
             paper.Box($"{id}_readonly_banner").Height(UnitValue.Auto).Margin(8, 8, 4, 4).Padding(6, 4)
                 .BackgroundColor(EditorTheme.Field).Rounded(3)
-                .Text("Imported animation clips are read-only. Edit clip settings in the source model's Animation tab.", EditorTheme.DefaultFont!)
+                .Text(spriteSource
+                    ? "Imported clip. Edit the source in Aseprite or save a copy in Window → 2D → Sprite Animation."
+                    : "Imported animation clips are read-only. Edit clip settings in the source model's Animation tab.", EditorTheme.DefaultFont!)
                 .FontSize(EditorTheme.FontSizeSmall).TextColor(EditorTheme.Ink400)
                 .Wrap(XEngine.Scribe.TextWrapMode.Wrap).IsNotInteractable();
-            Origami.Button(paper, $"{id}_select_source_model", "Select Source Model (Animation Tab)",
+            Origami.Button(paper, $"{id}_select_source_model", spriteSource ? "Select Aseprite Source" : "Select Source Model (Animation Tab)",
                 () => TrySelectSourceModelAnimationTab(clipGuid)).Show();
         }
 

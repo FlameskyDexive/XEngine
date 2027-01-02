@@ -1,4 +1,3 @@
 # 2D Animation Samples
 
-Hidden sample folder. PackageManager, asmdef discovery, and ScriptCompiler skip directories whose
-names end with `~`. First-release samples land here in later 2D milestones.
+[**Ribbon Fish**](Starter/README.md) uses a three-joint skin, a looping animation, two costumes and a two-bone IK target. Copy the sample script into a game's `Assets` folder; `Samples~` is excluded from script compilation.

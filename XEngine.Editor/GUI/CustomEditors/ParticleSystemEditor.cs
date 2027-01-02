@@ -6,6 +6,7 @@ using XEngine.PaperUI;
 using XEngine.PaperUI.LayoutEngine;
 using XEngine.Runtime;
 using XEngine.Runtime.ParticleSystem;
+using XEngine.Runtime.Resources;
 using XEngine.Runtime.ParticleSystem.Modules;
 using VColor = XEngine.Vector.Color;
 using Gradient = XEngine.Runtime.Gradient;
@@ -59,6 +60,19 @@ public class ParticleSystemComponentEditor : CustomEditor
         BoolRow(paper, $"{id}_pw", "Prewarm", ps.Prewarm, v => ps.Prewarm = v);
         EnumRow(paper, $"{id}_sim", "Simulation Space", ps.SimulationSpace, v => ps.SimulationSpace = v);
 
+        PropertyGridUtils.DrawField(paper, $"{id}_socket", "Emission Bone", typeof(Bone2D), ps.EmissionBone,
+            v => ps.EmissionBone = v as Bone2D, 0);
+        PropertyGridUtils.DrawField(paper, $"{id}_clock", "Action Clock", typeof(ActionClock2D), ps.Clock,
+            v => ps.Clock = v as ActionClock2D, 0);
+        FloatRow(paper, $"{id}_teleport", "Teleport Distance", ps.TeleportDistance,
+            v => ps.TeleportDistance = MathF.Max(0, v));
+        if (ps.EmissionBone != null)
+            EditorGUI.Row(paper, $"{id}_bone", "Bone Offset", () =>
+                Origami.Float2Field(paper, $"{id}_bone_v", ps.BoneOffset, v => ps.BoneOffset = v).Show());
+        IntRow(paper, $"{id}_order", "Sorting Order", ps.SortingOrder, v => ps.SortingOrder = v);
+        FloatRow(paper, $"{id}_speed", "Simulation Speed", ps.SimulationSpeed, v => ps.SimulationSpeed = MathF.Max(0, v));
+        IntRow(paper, $"{id}_seed", "Random Seed", (int)ps.RandomSeed, v => ps.RandomSeed = (uint)Math.Max(0, v));
+
         paper.Box($"{id}_sp1").Height(6);
 
         // Initial Module
@@ -83,6 +97,8 @@ public class ParticleSystemComponentEditor : CustomEditor
             PropertyGridUtils.DrawField(paper, $"{id}_emit_rot", "Rate Over Time", typeof(MinMaxCurve), ps.Emission.RateOverTime,
                 v => ps.Emission.RateOverTime = v as MinMaxCurve ?? new MinMaxCurve(10f), 0);
 
+            PropertyGridUtils.DrawField(paper, $"{id}_emit_distance", "Rate Over Distance", typeof(MinMaxCurve), ps.Emission.RateOverDistance,
+                v => ps.Emission.RateOverDistance = v as MinMaxCurve ?? new MinMaxCurve(0f), 0);
             paper.Box($"{id}_emit_sp").Height(4);
 
             // Shape
@@ -103,9 +119,15 @@ public class ParticleSystemComponentEditor : CustomEditor
                         v => ps.Emission.LineLength = MathF.Max(0f, v));
                     break;
                 case EmissionShape.Circle:
+                    BoolRow(paper, $"{id}_emit_xy", "XY Plane", ps.Emission.ShapeUsesZAxis,
+                        v => ps.Emission.ShapeUsesZAxis = v);
+                    if (ps.Emission.ShapeUsesZAxis)
+                        FloatRow(paper, $"{id}_emit_arc", "Arc", ps.Emission.Arc,
+                            v => ps.Emission.Arc = Math.Clamp(v, 0, 360));
+                    goto case EmissionShape.Sphere;
                 case EmissionShape.Sphere:
                     FloatRow(paper, $"{id}_emit_rad", "Radius", ps.Emission.Radius,
-                        v => ps.Emission.Radius = MathF.Max(0.01f, v));
+                        v => ps.Emission.Radius = MathF.Max(0f, v));
                     BoolRow(paper, $"{id}_emit_shell", "Emit From Shell", ps.Emission.EmitFromShell,
                         v => ps.Emission.EmitFromShell = v);
                     break;
@@ -163,7 +185,10 @@ public class ParticleSystemComponentEditor : CustomEditor
         EditorGUI.ModuleSection(paper, $"{id}_coll", EditorIcons.Explosion, "Collision", ps.Collision.Enabled, v => ps.Collision.Enabled = v, () =>
         {
             EnumRow(paper, $"{id}_coll_mode", "Mode", ps.Collision.Mode, v => ps.Collision.Mode = v);
-            EnumRow(paper, $"{id}_coll_qual", "Quality", ps.Collision.Quality, v => ps.Collision.Quality = v);
+            if (ps.Collision.Mode == CollisionMode.World2D)
+                EnumRow(paper, $"{id}_coll_sensor", "Triggers", ps.Collision.Triggers2D, v => ps.Collision.Triggers2D = v);
+            if (ps.Collision.Mode == CollisionMode.World)
+                EnumRow(paper, $"{id}_coll_qual", "Quality", ps.Collision.Quality, v => ps.Collision.Quality = v);
             FloatRow(paper, $"{id}_coll_damp", "Dampen", ps.Collision.Dampen,
                 v => ps.Collision.Dampen = MathF.Max(0f, MathF.Min(1f, v)));
             FloatRow(paper, $"{id}_coll_bounce", "Bounce", ps.Collision.Bounce,
@@ -172,10 +197,18 @@ public class ParticleSystemComponentEditor : CustomEditor
                 v => ps.Collision.LifetimeLoss = MathF.Max(0f, v));
             FloatRow(paper, $"{id}_coll_mks", "Min Kill Speed", ps.Collision.MinKillSpeed,
                 v => ps.Collision.MinKillSpeed = MathF.Max(0f, v));
+            if (ps.Collision.Mode == CollisionMode.World2D)
+            {
+                IntRow(paper, $"{id}_impacts", "Max Impacts", ps.Collision.MaxImpacts2D,
+                    v => ps.Collision.MaxImpacts2D = Math.Clamp(v, 1, 8));
+                BoolRow(paper, $"{id}_relative", "Relative Velocity", ps.Collision.RelativeVelocity2D,
+                    v => ps.Collision.RelativeVelocity2D = v);
+            }
             FloatRow(paper, $"{id}_coll_rad", "Particle Radius", ps.Collision.ParticleRadius,
-                v => ps.Collision.ParticleRadius = MathF.Max(0.001f, v));
-            FloatRow(paper, $"{id}_coll_dist", "Max Distance", ps.Collision.MaxCollisionDistance,
-                v => ps.Collision.MaxCollisionDistance = MathF.Max(0.01f, v));
+                v => ps.Collision.ParticleRadius = MathF.Max(0f, v));
+            if (ps.Collision.Mode == CollisionMode.World)
+                FloatRow(paper, $"{id}_coll_dist", "Max Distance", ps.Collision.MaxCollisionDistance,
+                    v => ps.Collision.MaxCollisionDistance = MathF.Max(0.01f, v));
 
             PropertyGridUtils.DrawField(paper, $"{id}_coll_lm", "Collides With", typeof(LayerMask), ps.Collision.CollidesWith,
                 v => ps.Collision.CollidesWith = (LayerMask)v!, 0);
@@ -192,7 +225,34 @@ public class ParticleSystemComponentEditor : CustomEditor
         {
             EnumRow(paper, $"{id}_uv_mode", "Mode", ps.UV.Mode, v => ps.UV.Mode = v);
 
-            if (ps.UV.Mode == UVAnimationMode.GridAnimation)
+            if (ps.UV.Mode == UVAnimationMode.Sprites)
+            {
+                PropertyGridUtils.DrawField(paper, $"{id}_clip", "Sprite Clip", typeof(AssetRef<AnimationClip>),
+                    ps.UV.SpriteClip, v => ps.UV.SpriteClip = v is AssetRef<AnimationClip> clip ? clip : default, 0);
+                if (!ps.UV.SpriteClip.IsExplicitNull)
+                {
+                    BoolRow(paper, $"{id}_loop_clip", "Loop Clip", ps.UV.Loop, v => ps.UV.Loop = v);
+                    BoolRow(paper, $"{id}_random_clip", "Random Start Frame", ps.UV.RandomStartFrame, v => ps.UV.RandomStartFrame = v);
+                    if (ps.UV.SpriteClip.Res?.RootSpriteTrack() == null)
+                        Origami.Label(paper, $"{id}_missing_clip", "Missing root sprite track").Show();
+                    return;
+                }
+                IntRow(paper, $"{id}_frames", "Frame Count", ps.UV.Sprites.Length,
+                    v => Array.Resize(ref ps.UV.Sprites, Math.Clamp(v, 0, 4096)));
+                for (int i = 0; i < ps.UV.Sprites.Length; i++)
+                {
+                    int index = i;
+                    PropertyGridUtils.DrawField(paper, $"{id}_frame{i}", $"Frame {i}", typeof(AssetRef<Sprite>),
+                        ps.UV.Sprites[i], v => ps.UV.Sprites[index] = v is AssetRef<Sprite> frame ? frame : default, 0);
+                }
+                FloatRow(paper, $"{id}_fps", "FPS (0 = lifetime)", ps.UV.FramesPerSecond,
+                    v => ps.UV.FramesPerSecond = MathF.Max(0, v));
+                if (ps.UV.FramesPerSecond == 0)
+                    IntRow(paper, $"{id}_cycles", "Cycles", ps.UV.CycleCount, v => ps.UV.CycleCount = Math.Max(1, v));
+                BoolRow(paper, $"{id}_repeat", "Loop Frames", ps.UV.Loop, v => ps.UV.Loop = v);
+                BoolRow(paper, $"{id}_random", "Random Start Frame", ps.UV.RandomStartFrame, v => ps.UV.RandomStartFrame = v);
+            }
+            else if (ps.UV.Mode == UVAnimationMode.GridAnimation)
             {
                 IntRow(paper, $"{id}_uv_tx", "Tiles X", ps.UV.TilesX, v => ps.UV.TilesX = Math.Max(1, v));
                 IntRow(paper, $"{id}_uv_ty", "Tiles Y", ps.UV.TilesY, v => ps.UV.TilesY = Math.Max(1, v));
@@ -259,7 +319,20 @@ public class ParticleSystemComponentEditor : CustomEditor
     private static void DrawPlaybackControls(Paper paper, string id, ParticleSystemComponent ps, XEngine.Scribe.FontFile font)
     {
         float fs = EditorTheme.FontSize;
-
+        bool showHits = ps.Collision.Enabled && ps.Collision.Mode == CollisionMode.World2D;
+        if (!Application.IsPlaying || showHits)
+        {
+            using var row = paper.Row($"{id}_preview").Height(EditorTheme.RowHeight).ChildLeft(4).Enter();
+            if (!Application.IsPlaying)
+            {
+                Origami.Button(paper, $"{id}_restart", "Restart", () => { ps.Stop(); ps.Play(); }).Width(68).Show();
+                Origami.Button(paper, $"{id}_step", "1/60 s", () => ps.StepPreview()).Width(60).Show();
+            }
+            if (showHits)
+                paper.Box($"{id}_hits").Width(UnitValue.Stretch()).Height(EditorTheme.RowHeight)
+                    .Text($"Casts {ps.Collision.CastCount2D}   Hits {ps.Collision.CollidedSeeds.Count}", font)
+                    .TextColor(EditorTheme.Ink400).FontSize(fs - 2).Alignment(TextAlignment.MiddleRight);
+        }
         using (paper.Row(id).Height(EditorTheme.RowHeight + 4).RowBetween(4).ChildLeft(4).Enter())
         {
             if (ps.IsPlaying)
@@ -269,7 +342,7 @@ public class ParticleSystemComponentEditor : CustomEditor
             }
             else
             {
-                Origami.Button(paper, $"{id}_play", $"{EditorIcons.Play}  Play", () => { ps.Play(); }).Width(65).Show();
+                Origami.Button(paper, $"{id}_play", $"{EditorIcons.Play}  Play", ps.Resume).Width(65).Show();
             }
 
             Origami.Button(paper, $"{id}_clear", $"{EditorIcons.Trash}  Clear", () => { ps.Clear(); }).Width(70).Show();

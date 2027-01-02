@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Version>3.1.654</Version>
+    <!-- Preserve the assembly identity used by existing compiled engine packages. -->
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <Authors>ikpil</Authors>
+    <Nullable>disable</Nullable>
+    <DefineConstants>$(DefineConstants);ENABLED</DefineConstants>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>
