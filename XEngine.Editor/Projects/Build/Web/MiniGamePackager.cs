@@ -111,12 +111,20 @@ internal static class MiniGamePackager
 
         var bootAssemblies = new List<string>(assemblies.Count);
         var deferredAssemblies = new List<string>();
+        // Keep the Webcil metadata with the code subpackages. Platforms whose
+        // FileSystemManager supports readCompressedFileSync('br') (WeChat, Douyin, QQ,
+        // WeChatMiniProgram) read Brotli-compressed Webcil files synchronously before
+        // handing raw bytes to Mono, cutting code subpackage size by ~68%.
+        bool compressWebcil = options.PreferBrotliOnly &&
+            options.ResolveDescriptor().SupportsCompressedWebcil;
         foreach (string file in assemblies)
         {
+            string source = compressWebcil && file.EndsWith(".wasm", StringComparison.OrdinalIgnoreCase)
+                && File.Exists(file + ".br") ? file + ".br" : file;
             if (deferredSet.Count > 0 && IsDeferredAssembly(Path.GetFileName(file), deferredSet))
-                deferredAssemblies.Add(file);
+                deferredAssemblies.Add(source);
             else
-                bootAssemblies.Add(file);
+                bootAssemblies.Add(source);
         }
 
         int packIndex = 0;
@@ -260,8 +268,10 @@ internal static class MiniGamePackager
                     ? Path.GetFileName(entry.Source)
                     : entry.DestFileName;
                 string rel = pack.Name + "/" + destName;
-                files[destName] = rel;
-                string? unhashed = WeChatMiniGamePackager.StripAssemblyFingerprint(destName);
+                string key = destName.EndsWith(".wasm.br", StringComparison.OrdinalIgnoreCase)
+                    ? destName[..^3] : destName;
+                files[key] = rel;
+                string? unhashed = WeChatMiniGamePackager.StripAssemblyFingerprint(key);
                 if (unhashed is not null)
                     files.TryAdd(unhashed, rel);
             }

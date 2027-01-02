@@ -215,12 +215,13 @@ public class DesktopBuildPipeline : BuildPipeline
                 $"videoCodecs={includeVideoCodecs} ({desktopProfile.VideoCodecs}), stripSymbols={stripDebugSymbols}.",
                 0.305f);
 
+            bool packageWebGpu = targetBackends.HasFlag(DesktopGraphicsBackends.WebGPU);
             bool packageVulkan = targetBackends.HasFlag(DesktopGraphicsBackends.Vulkan);
             bool packageD3D12 = desktopProfile.Platform == BuildTarget.Windows && targetBackends.HasFlag(DesktopGraphicsBackends.Direct3D12);
             bool packageD3D11 = desktopProfile.Platform == BuildTarget.Windows && targetBackends.HasFlag(DesktopGraphicsBackends.Direct3D11);
             bool packageMetal = desktopProfile.Platform == BuildTarget.MacOS && hasMetalCompiler && targetBackends.HasFlag(DesktopGraphicsBackends.Metal);
 
-            VulkanShaderVariantCollection? runtimeVariants = (packageVulkan || packageD3D12 || packageD3D11)
+            VulkanShaderVariantCollection? runtimeVariants = (packageWebGpu || packageVulkan || packageD3D12 || packageD3D11)
                 ? VulkanShaderVariantCollector.CollectForBuild(collection.AllAssets,
                     usePrimitiveFallbacks: desktopProfile.Platform == BuildTarget.Windows)
                 : null;
@@ -228,13 +229,16 @@ public class DesktopBuildPipeline : BuildPipeline
                 ? MetalShaderVariantCollector.CollectForBuild(collection.AllAssets)
                 : null;
 
-            int backendMultiplier = (packageVulkan ? 1 : 0) + (packageD3D12 ? 1 : 0) + (packageD3D11 ? 1 : 0);
+            int backendMultiplier = (packageWebGpu ? 1 : 0) + (packageVulkan ? 1 : 0) + (packageD3D12 ? 1 : 0) + (packageD3D11 ? 1 : 0);
             var runtimeSelections = new List<ShaderArtifactBuildSelection>(
                 (runtimeVariants?.Descriptors.Count ?? 0) * backendMultiplier + (metalRuntimeVariants?.Descriptors.Count ?? 0));
             if (runtimeVariants != null)
             {
                 foreach (var variant in runtimeVariants.Descriptors)
                 {
+                    if (packageWebGpu)
+                        runtimeSelections.Add(new(variant.ShaderAssetGuid, variant.PassName,
+                            GraphicsBackend.WebGPU, variant.CanonicalKeywordSet));
                     if (packageVulkan)
                         runtimeSelections.Add(new(variant.ShaderAssetGuid, variant.PassName,
                             GraphicsBackend.Vulkan, variant.CanonicalKeywordSet));
@@ -277,12 +281,13 @@ public class DesktopBuildPipeline : BuildPipeline
                 0.32f);
 
             Guid defaultScene = enabledScenes[0].SceneGuid;
-            IReadOnlyDictionary<Guid, byte[]> textureOverrides = BuildTexturePayloadDowngrader.CreateOverrides(
+            var textureOverrides = BuildTexturePayloadDowngrader.CreateOverrides(
                 project,
                 collection.AllAssets,
                 BuildTexturePayloadDowngrader.ResolveSettings(context.Profile, desktopProfile.Platform),
                 context.CacheStore,
                 context.CacheSpec);
+            BuildBinaryAssetVariants.Merge(project, context.Profile, collection.AllAssets, textureOverrides, progress);
             bool compressMeshes = context.CompressMeshVertexData;
 
             // For embedded mode, copy assets to temp dir before csproj generation
@@ -293,9 +298,9 @@ public class DesktopBuildPipeline : BuildPipeline
                 progress?.Log("Preparing embedded assets...", 0.35f);
                 string embeddedDir = Path.Combine(buildTempDir, "Assets");
                 Directory.CreateDirectory(embeddedDir);
-                CopyLooseAssets(collection.AllAssets, embeddedDir, progress, textureOverrides, compressMeshes);
+                CopyLooseAssets(collection.AllAssets, embeddedDir, progress, textureOverrides, compressMeshes, separateWorldPages: false);
                 GenerateManifest(Path.Combine(embeddedDir, "asset_manifest.bin"),
-                    collection.AllAssets, collection.ResourcesMap, defaultScene);
+                    collection.AllAssets, collection.ResourcesMap, defaultScene, enabledScenes);
 
                 string compressedShadersDir = Path.Combine(buildTempDir, "ShadersCompressed");
                 long compressedShaderBytes = ShaderArtifactBuildPackager.WritePreparedAsCompressedPack(
@@ -480,7 +485,7 @@ public class DesktopBuildPipeline : BuildPipeline
             }
             if (options.PackagingMode != AssetPackagingMode.AssetBundle)
                     GenerateManifest(Path.Combine(contentDir, "asset_manifest.bin"),
-                        collection.AllAssets, collection.ResourcesMap, defaultScene);
+                        collection.AllAssets, collection.ResourcesMap, defaultScene, enabledScenes);
                 long compressedShaderBytes = ShaderArtifactBuildPackager.WritePreparedAsCompressedPack(
                     shaderPackageDir,
                     Path.Combine(contentDir, "Shaders"));
@@ -643,6 +648,12 @@ public class DesktopBuildPipeline : BuildPipeline
             using System.Runtime.InteropServices;
             using System.Runtime.Loader;
 
+            // Resolve runtime imports before the window opens. Installing this in Game.Initialize
+            // can split a WebGPU surface between an SDK DLL on PATH and the packaged DLL.
+            #if !XENGINE_DESKTOP_NATIVEAOT
+            NativeLibrary.SetDllImportResolver(typeof(XEngine.Runtime.Game).Assembly, ModuleInitializer.ResolveNativeLibrary);
+            #endif
+
             // Configure the offline shader package before Game.Run creates PaperRenderer.
             // Packaged Players do not ship the runtime Slang compiler, so even the startup UI
             // shaders must resolve from the catalog on the first window-load callback.
@@ -667,7 +678,9 @@ public class DesktopBuildPipeline : BuildPipeline
             {
                 var __opts = new XEngine.Runtime.HeadlessRunOptions();
                 string __captureDir = null;
+                string __capturePipe = null;
                 int __captureFrames = 0;
+                int __captureWarmup = 0;
                 int __captureFps = 30;
                 int __captureWidth = {{desktopProfile.WindowWidth}};
                 int __captureHeight = {{desktopProfile.WindowHeight}};
@@ -682,6 +695,8 @@ public class DesktopBuildPipeline : BuildPipeline
                     else if (__args[__i] == "--telemetry") __opts.TelemetryPath = __args[__i + 1];
                     else if (__args[__i] == "--stop-on-error") __opts.StopOnError = true;
                     else if (__args[__i] == "--capture-dir") __captureDir = __args[__i + 1];
+                    else if (__args[__i] == "--capture-pipe-handle") __capturePipe = __args[__i + 1];
+                    else if (__args[__i] == "--capture-warmup" && int.TryParse(__args[__i + 1], out var __pre)) __captureWarmup = __pre;
                     else if (__args[__i] == "--capture-frames" && int.TryParse(__args[__i + 1], out var __cf)) __captureFrames = __cf;
                     else if (__args[__i] == "--capture-fps" && int.TryParse(__args[__i + 1], out var __cfps)) __captureFps = __cfps;
                     else if (__args[__i] == "--capture-width" && int.TryParse(__args[__i + 1], out var __cw)) __captureWidth = __cw;
@@ -689,10 +704,14 @@ public class DesktopBuildPipeline : BuildPipeline
                 }
                 if (!string.IsNullOrWhiteSpace(__captureDir))
                 {
+                    using var __rawOutput = __capturePipe == null ? null :
+                        new System.IO.Pipes.AnonymousPipeClientStream(System.IO.Pipes.PipeDirection.Out, __capturePipe);
                     __game.RunCapture(new XEngine.Runtime.CaptureOptions
                     {
                         OutputDirectory = __captureDir,
+                        RawFrameStream = __rawOutput,
                         Frames = __captureFrames > 0 ? __captureFrames : 90,
+                        WarmupFrames = __captureWarmup,
                         Fps = __captureFps,
                         Width = __captureWidth,
                         Height = __captureHeight,
@@ -709,7 +728,15 @@ public class DesktopBuildPipeline : BuildPipeline
             }
             else
             {
-                __game.Run("{{productName}}", {{desktopProfile.WindowWidth}}, {{desktopProfile.WindowHeight}});
+                int __width = {{desktopProfile.WindowWidth}}, __height = {{desktopProfile.WindowHeight}};
+                for (int __i = 0; __i < __args.Length - 1; __i++)
+                {
+                    if (__args[__i] == "--window-width" && int.TryParse(__args[__i + 1], out var w) && w > 0) __width = w;
+                    if (__args[__i] == "--window-height" && int.TryParse(__args[__i + 1], out var h) && h > 0) __height = h;
+                }
+                __game.BorderlessWindow = __args.Contains("--borderless");
+                __game.StartHidden = __args.Contains("--hidden-window");
+                __game.Run("{{productName}}", __width, __height);
             }
 
             internal static class ModuleInitializer
@@ -932,7 +959,6 @@ public class DesktopBuildPipeline : BuildPipeline
                     XEngine.Runtime.Application.DataPath = System.AppContext.BaseDirectory;
 
                     #if !XENGINE_DESKTOP_NATIVEAOT
-                    NativeLibrary.SetDllImportResolver(typeof(XEngine.Runtime.Game).Assembly, ModuleInitializer.ResolveNativeLibrary);
                     // Load user game script assemblies (default + asmdef-defined) in dependency order.
                     foreach (var __asmName in new string[] { {{gameAssembliesLiteral}} })
                     {
@@ -963,11 +989,11 @@ public class DesktopBuildPipeline : BuildPipeline
                 public override void OnUpdate(XEngine.Runtime.Resources.Scene? scene)
                 {
                     _assetDb?.TickIdleSweep();
-                    scene?.Update();
+                    base.OnUpdate(scene);
                 }
 
-                public override void OnRender(XEngine.Runtime.Resources.Scene? scene) => scene?.Render();
-                public override void OnGui(XEngine.Runtime.Resources.Scene? scene, XEngine.PaperUI.Paper paper) => scene?.OnGui(paper);
+                public override void OnRender(XEngine.Runtime.Resources.Scene? scene) => base.OnRender(scene);
+                public override void OnGui(XEngine.Runtime.Resources.Scene? scene, XEngine.PaperUI.Paper paper) => base.OnGui(scene, paper);
             }
             """);
     }

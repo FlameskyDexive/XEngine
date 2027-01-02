@@ -66,6 +66,123 @@ public class TextureImporter : AssetImporter
 {
     public override int Version => 10; // Preserve linear HDR/EXR pixels without destructive ImageMagick sRGB->RGB conversion.
 
+    // ---- Strongly-typed importer properties for AssetPostprocessor & scripting ----
+
+    public TextureImportType TextureType
+    {
+        get => ResolveImportType(MetaSettings);
+        set => SetIntSetting("textureType", (int)value);
+    }
+
+    public TextureShape TextureShape
+    {
+        get => ResolveTextureShape(MetaSettings);
+        set => SetIntSetting("textureShape", (int)value);
+    }
+
+    public int MaxTextureSize
+    {
+        get => ResolveMaxSize(MetaSettings);
+        set => SetIntSetting("maxTextureSize", Math.Clamp(value, 32, UnlimitedSize));
+    }
+
+    public TextureNPOTScale NpotScale
+    {
+        get => TryGetInt(MetaSettings, "npotScale", out int v) && Enum.IsDefined(typeof(TextureNPOTScale), v)
+            ? (TextureNPOTScale)v : TextureNPOTScale.None;
+        set => SetIntSetting("npotScale", (int)value);
+    }
+
+    public TextureAlphaSource AlphaSource
+    {
+        get => ResolveAlphaSource(MetaSettings);
+        set => SetIntSetting("alphaSource", (int)value);
+    }
+
+    public bool AlphaIsTransparency
+    {
+        get => GetBoolSetting("alphaIsTransparency", false);
+        set => SetBoolSetting("alphaIsTransparency", value);
+    }
+
+    public bool MipmapEnabled
+    {
+        get => GetBoolSetting("generateMipmaps", true);
+        set => SetBoolSetting("generateMipmaps", value);
+    }
+
+    public bool SRGBTexture
+    {
+        get => GetBoolSetting("sRGB", true);
+        set => SetBoolSetting("sRGB", value);
+    }
+
+    public bool SrgbSampling
+    {
+        get => ResolveSrgbSampling(MetaSettings);
+        set => SetBoolSetting("sRGBSampling", value);
+    }
+
+    public TextureMin MinFilter
+    {
+        get => TryGetInt(MetaSettings, "minFilter", out int v) ? (TextureMin)v : TextureMin.LinearMipmapLinear;
+        set => SetIntSetting("minFilter", (int)value);
+    }
+
+    public TextureMag MagFilter
+    {
+        get => TryGetInt(MetaSettings, "magFilter", out int v) ? (TextureMag)v : TextureMag.Linear;
+        set => SetIntSetting("magFilter", (int)value);
+    }
+
+    public TextureWrap WrapMode
+    {
+        get => TryGetInt(MetaSettings, "wrapMode", out int v) ? (TextureWrap)v : TextureWrap.Repeat;
+        set => SetIntSetting("wrapMode", (int)value);
+    }
+
+    public int AnisoLevel
+    {
+        get => ResolveAnisoLevel(MetaSettings);
+        set => SetIntSetting("anisoLevel", Math.Clamp(value, 1, 16));
+    }
+
+    public float MipMapBias
+    {
+        get => ResolveMipBias(MetaSettings);
+        set => SetFloatSetting("mipBias", value);
+    }
+
+    public int CubemapFaceSize
+    {
+        get => (int)ResolveCubemapFaceSize(MetaSettings);
+        set => SetIntSetting("cubemapFaceSize", Math.Clamp(value, 16, 2048));
+    }
+
+    public SpriteMode SpriteImportMode
+    {
+        get => TextureSpriteMeta.ReadFrom(MetaSettings).Mode;
+        set
+        {
+            var settings = EnsureSettings();
+            var sprite = TextureSpriteMeta.ReadFrom(settings);
+            sprite.Mode = value;
+            TextureSpriteMeta.WriteInto(settings, sprite);
+        }
+    }
+
+    public float SpritePixelsPerUnit
+    {
+        get => TextureSpriteMeta.ReadFrom(MetaSettings).PixelsPerUnit;
+        set
+        {
+            var settings = EnsureSettings();
+            var sprite = TextureSpriteMeta.ReadFrom(settings);
+            sprite.PixelsPerUnit = MathF.Max(0.01f, value);
+            TextureSpriteMeta.WriteInto(settings, sprite);
+        }
+    }
+
     /// <summary>What a texture with no max size of its own may be. Textures imported before the setting
     /// existed had no limit, and keep having none.</summary>
     public const int UnlimitedSize = 16384;

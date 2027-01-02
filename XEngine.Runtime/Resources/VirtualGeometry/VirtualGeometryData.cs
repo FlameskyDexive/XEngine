@@ -6,6 +6,7 @@ using System.IO;
 
 using XEngine.Echo;
 using XEngine.Runtime.MeshFeatures;
+using XEngine.Runtime.Resources;
 using XEngine.Vector;
 
 namespace XEngine.Runtime.VirtualGeometry;
@@ -85,6 +86,9 @@ public sealed class VirtualGeometryData : EngineObject, IMeshFeature
     private int _subMeshCount = 1;
     private int _sourceTriangleCount;
     private int _sourceVertexCount;
+    private Mesh?[]? _rayProxies;
+    private VirtualGeometryHierarchy? _hierarchy;
+    internal VirtualGeometryHierarchy Hierarchy => _hierarchy ??= new VirtualGeometryHierarchy(this);
 
     public Float3[] Positions { get { EnsureNotDisposed(); return _positions; } set { EnsureNotDisposed(); _positions = value; } }
     public Float3[]? Normals { get { EnsureNotDisposed(); return _normals; } set { EnsureNotDisposed(); _normals = value; } }
@@ -109,7 +113,85 @@ public sealed class VirtualGeometryData : EngineObject, IMeshFeature
     public bool HasUV2 => _uv2 != null;
     public bool HasColors => _colors != null;
 
+    /// <summary>Number of external or inline detail pages. Zero for a wholly resident mesh.
+    /// On paged meshes the attribute arrays contain the fallback cut and ray geometry only.</summary>
+    public int DetailPageCount => Stream?.Archive.Count ?? 0;
+    internal VirtualGeometryStream? Stream { get; private set; }
+
     public VirtualGeometryData() { }
+
+    // A reimport can temporarily expose an empty or retired mesh feature.
+    // Streamed hierarchies keep at least their permanent roots in the asset.
+    internal bool HasRenderableHierarchy => !IsDisposed && _levels.Length != 0 &&
+        _clusters.Length != 0 && _indices.Length >= 3;
+
+    internal int RayProxyLevel(int subMesh, out int indexCount, out int vertexCount)
+    {
+        const int targetTriangles = 512;
+        int selected = -1;
+        indexCount = vertexCount = 0;
+        for (int l = 0; l < _levels.Length; l++)
+        {
+            ref readonly var level = ref _levels[l];
+            int nv = 0, ni = 0;
+            for (int c = level.ClusterStart; c < level.ClusterStart + level.ClusterCount; c++)
+            {
+                ref readonly var cluster = ref _clusters[c];
+                if (cluster.SubMesh != subMesh) continue;
+                nv += cluster.VertexCount;
+                ni += cluster.IndexCount;
+            }
+            if (ni == 0) break;
+            selected = l;
+            vertexCount = nv;
+            indexCount = ni;
+            if (ni <= targetTriangles * 3) break;
+        }
+        return selected;
+    }
+
+    /// <summary>
+    /// Returns a view-independent mesh for GI and ray queries. Pick the most detailed complete
+    /// level within the target per material, or its coarsest level if simplification stalled.
+    /// A level is always complete, even when a different submesh has deeper LODs. In particular
+    /// never trace the view-selected index buffer, which omits off-screen occluders.
+    /// </summary>
+    internal Mesh? RayProxy(int subMesh)
+    {
+        EnsureNotDisposed();
+        if ((uint)subMesh >= (uint)_subMeshCount) return null;
+        _rayProxies ??= new Mesh?[_subMeshCount];
+        if (_rayProxies[subMesh] is { IsDisposed: false } cached) return cached;
+        int selected = RayProxyLevel(subMesh, out int indexCount, out int vertexCount);
+        if (selected < 0) return null;
+
+        var vertices = new Float3[vertexCount];
+        var indices = new uint[indexCount];
+        int v = 0, t = 0;
+        ref readonly var lod = ref _levels[selected];
+        for (int c = lod.ClusterStart; c < lod.ClusterStart + lod.ClusterCount; c++)
+        {
+            ref readonly var cluster = ref _clusters[c];
+            if (cluster.SubMesh != subMesh) continue;
+            Array.Copy(_positions, cluster.VertexStart, vertices, v, cluster.VertexCount);
+            for (int i = 0; i < cluster.IndexCount; i++)
+                indices[t++] = (uint)(v + (int)_indices[cluster.IndexStart + i] - cluster.VertexStart);
+            v += cluster.VertexCount;
+        }
+        var proxy = new Mesh { Vertices = vertices, Indices = indices };
+        proxy.RecalculateBounds();
+        _rayProxies[subMesh] = proxy;
+        return proxy;
+    }
+
+    public override void OnDispose()
+    {
+        Rendering.VirtualGeometry.VirtualGeometrySystem.RetireIdle(InstanceID);
+        if (_rayProxies != null)
+            for (int i = 0; i < _rayProxies.Length; i++) _rayProxies[i]?.Dispose();
+        _rayProxies = null;
+        base.OnDispose();
+    }
 
     public void Serialize(ref EchoObject compoundTag, SerializationContext ctx)
     {
@@ -198,6 +280,8 @@ public sealed class VirtualGeometryData : EngineObject, IMeshFeature
         }
 
         compoundTag.Add("VGData", new EchoObject(memoryStream.ToArray()));
+        if (Stream != null)
+            compoundTag.Add("VGPages", new EchoObject(Stream.Directory));
     }
 
     public void Deserialize(EchoObject value, SerializationContext ctx)
@@ -301,6 +385,9 @@ public sealed class VirtualGeometryData : EngineObject, IMeshFeature
                 TriangleCount = reader.ReadInt32(),
             };
         }
+        Stream = value.TryGet("VGPages", out var directory)
+            ? new VirtualGeometryStream(directory.ByteArrayValue, this)
+            : null;
     }
 
     private static void WriteAabb(BinaryWriter writer, in AABB aabb)

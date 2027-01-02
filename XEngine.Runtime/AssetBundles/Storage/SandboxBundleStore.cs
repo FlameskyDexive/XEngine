@@ -165,8 +165,8 @@ public sealed class SandboxBundleStore : IBundleStore
         // Atomic promote: rename into the cache, then index.
         string finalPath = Path.Combine(_root, bundle.BundleGuid.ToString() + ".bundle");
         Directory.CreateDirectory(_root);
-        if (File.Exists(finalPath)) File.Delete(finalPath);
-        File.Move(tempPath, finalPath);
+        cancellation.ThrowIfCancellationRequested();
+        File.Move(tempPath, finalPath, overwrite: true);
         lock (_indexLock) _index[bundle.BundleGuid] = finalPath;
     }
 

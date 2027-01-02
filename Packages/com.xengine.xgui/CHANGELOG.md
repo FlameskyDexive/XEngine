@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.1] - 2027-01-01
+
+- Added `GridView` (2D fixed-column/row virtualized grid with four corner arrangements, uniform cell spacing/padding, optional cross-axis scrolling, row/column lookup & refresh, `ScrollToRowColumn`, and 2D snap-to-cell) and `StaggeredGridView` (masonry/waterfall virtualized grid with per-group Fenwick trees, shortest-group placement, auto-fit cross size, custom group offsets, and variable-size reflow).
+- Completed `ListView` snap/loop/viewport APIs (`SnapNearestChanged`, `SnapFinished`, `GetItemStart`, `GetItemEnd`, `GetItemViewportOffset`, `IsItemInViewport`), added `ScrollRect.IsDragging` and immediate `ComputedRect` synchronization inside `ScrollRect.SetContentPosition`, restored template `SizeDelta` on `ItemPool.Get()`, and added creation menus, default templates, and custom inspectors for `ListView`, `GridView`, and `StaggeredGridView`.
+
 ## [0.2.0] - 2026-12-17
 
 - Added `GraphicRaycaster` (`IUICanvasRaycaster` host contract with `IgnoreReversedGraphics` and `BlockingObjects`), `InputSystemUIInputModule`, and `UITween` (zero-allocation `XTask`-based UI animation helpers on `Time.UnscaledDeltaTime`).

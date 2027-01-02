@@ -252,25 +252,25 @@ public static class PlayerSettingsLoader
             var scene = Resources.Scene.Current;
             if (scene != null)
             {
-                scene.Physics.Gravity = new Vector.Float3(gx, gy, gz);
-                scene.Physics.SolverIterations = solverIter;
-                scene.Physics.RelaxIterations = relaxIter;
-                scene.Physics.Substep = subSteps;
-                scene.Physics.AllowSleep = sleep;
-                scene.Physics.UseMultithreading = mt;
-                scene.Physics.AutoSyncTransforms = sync;
-                scene.Physics.EnhancedDeterminism = determ;
-                scene.Physics.ThreadModel = persistThreads ? PhysicsThreadModel.Persistent : PhysicsThreadModel.Regular;
-                scene.Physics.EnableAuxiliaryContactPoints = auxcp;
-                scene.Physics.PersistentContactManifold = persistManifold;
-                scene.Physics.SpeculativeRelaxationFactor = specRelax;
-                scene.Physics.SweepVelocityThreshold = sweepVelocity;
-                scene.Physics.BounceThreshold = bounceThreshold;
-                scene.Physics.QueriesHitTriggers = queriesHitTriggers;
-                scene.Physics.DefaultMaterial = defaultMaterial;
-                scene.Physics2D.Gravity = new Vector.Float2(gx, gy);
-                scene.Physics2D.AutoSyncTransforms = sync;
-                scene.Physics2D.QueriesHitTriggers = queriesHitTriggers;
+                scene.ConfigurePhysics(new ScenePhysicsSettings
+                {
+                    Gravity = new Vector.Float3(gx, gy, gz),
+                    SolverIterations = solverIter,
+                    RelaxIterations = relaxIter,
+                    Substep = subSteps,
+                    AllowSleep = sleep,
+                    UseMultithreading = mt,
+                    AutoSyncTransforms = sync,
+                    EnhancedDeterminism = determ,
+                    ThreadModel = persistThreads ? PhysicsThreadModel.Persistent : PhysicsThreadModel.Regular,
+                    EnableAuxiliaryContactPoints = auxcp,
+                    PersistentContactManifold = persistManifold,
+                    SpeculativeRelaxationFactor = specRelax,
+                    SweepVelocityThreshold = sweepVelocity,
+                    BounceThreshold = bounceThreshold,
+                    QueriesHitTriggers = queriesHitTriggers,
+                    DefaultMaterial = defaultMaterial,
+                });
             }
 
             // Collision matrix (uint[] serializes as a compound holding an "array" list)
@@ -423,8 +423,11 @@ public static class PlayerSettingsLoader
         try
         {
             if (!Application.IsEditor)
+            {
                 Application.TargetFrameRate = settings.TryGet("TargetFrameRate", out var frameRate)
                     ? Math.Max(0, frameRate!.IntValue) : 0;
+                Application.RunInBackground = !settings.TryGet("RunInBackground", out var runInBg) || runInBg!.BoolValue;
+            }
             var orientation = ScreenOrientation.AutoRotation;
             if (settings.TryGet("DefaultOrientation", out var orientationProperty))
             {

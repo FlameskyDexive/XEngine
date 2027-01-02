@@ -281,16 +281,22 @@ public static class ShaderParser
 
             if (!string.IsNullOrEmpty(parsedPass.HlslProgram))
             {
+#if !XENGINE_OFFLINE_SHADERS_ONLY
                 if (!TryBuildStageSources(sourceFilePath, parsedPass.HlslProgram!, parsedPass.HlslProgramStartLine,
                         parsedPass.Line, parsedPass.Name, ".hlsl", includeResolver,
                         out hlslVertexShader, out hlslFragmentShader, out hlslComputeShader))
                 {
                     return false;
                 }
+#endif
             }
 
             bool hasGraphicsGlsl = !string.IsNullOrEmpty(vertexShader) && !string.IsNullOrEmpty(fragmentShader);
+#if XENGINE_OFFLINE_SHADERS_ONLY
+            bool hasGraphicsHlsl = !string.IsNullOrEmpty(parsedPass.HlslProgram);
+#else
             bool hasGraphicsHlsl = !string.IsNullOrEmpty(hlslVertexShader) && !string.IsNullOrEmpty(hlslFragmentShader);
+#endif
             bool hasCompute = !string.IsNullOrEmpty(hlslComputeShader) || !string.IsNullOrEmpty(glslComputeShader);
             if (!hasGraphicsGlsl && !hasGraphicsHlsl && !hasCompute)
             {

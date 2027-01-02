@@ -28,14 +28,32 @@ public sealed class AssetStreamBuiltinStorage : IAssetStorage
         string packageName,
         string packageRoot,
         AssetBundlePlatform platform)
+        : this(provider, packageName, packageRoot, platform, deferBundleScan: false, verifyBundleIntegrity: true)
+    {
+    }
+
+    public AssetStreamBuiltinStorage(
+        IAssetStreamProvider provider,
+        string packageName,
+        string packageRoot,
+        AssetBundlePlatform platform,
+        bool deferBundleScan,
+        bool verifyBundleIntegrity = true)
     {
         _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         ArgumentException.ThrowIfNullOrWhiteSpace(packageName);
         _packageName = packageName;
         _packageRoot = AssetStreamPath.Normalize(packageRoot);
-        _store = new AssetStreamBundleStore(provider, _packageRoot, platform);
-        _store.InitializeAsync().GetAwaiter().GetResult();
+        _store = new AssetStreamBundleStore(provider, _packageRoot, platform, verifyBundleIntegrity);
+        if (!deferBundleScan)
+            _store.InitializeAsync().GetAwaiter().GetResult();
     }
+
+    /// <summary>
+    /// Populates the builtin bundle index directly from <paramref name="manifest"/> using a single
+    /// directory listing without opening individual <c>.bundle</c> files at startup.
+    /// </summary>
+    public void IndexManifestBundles(PackageManifest manifest) => _store.InitializeFromManifest(manifest);
 
     public string Name => "asset-stream-builtin";
     public string PackageName => _packageName;
@@ -190,17 +208,54 @@ public sealed class AssetStreamBundleStore : IBundleStore
     private readonly IAssetStreamProvider _provider;
     private readonly string _root;
     private readonly AssetBundlePlatform _platform;
+    private readonly bool _verifyBundleIntegrity;
     private readonly Dictionary<BundleHash, string> _paths = new();
     private readonly Dictionary<BundleHash, long> _sizes = new();
 
     public AssetStreamBundleStore(
         IAssetStreamProvider provider,
         string root,
-        AssetBundlePlatform platform)
+        AssetBundlePlatform platform,
+        bool verifyBundleIntegrity = true)
     {
         _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         _root = AssetStreamPath.Normalize(root);
         _platform = platform;
+        _verifyBundleIntegrity = verifyBundleIntegrity;
+    }
+
+    /// <summary>
+    /// Indexes packaged bundles directly from <paramref name="manifest"/> using only the provider's
+    /// directory listing (<see cref="IAssetStreamProvider.GetFiles"/>), avoiding upfront opens and
+    /// header reads across hundreds of bundles during player cold startup.
+    /// </summary>
+    public void InitializeFromManifest(PackageManifest manifest)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        _paths.Clear();
+        _sizes.Clear();
+
+        IReadOnlyList<string> files = _provider.GetFiles(_root, ".bundle");
+        if (files.Count == 0)
+            return;
+
+        var available = new HashSet<string>(files.Count, StringComparer.Ordinal);
+        for (int i = 0; i < files.Count; i++)
+            available.Add(AssetStreamPath.Normalize(files[i]));
+
+        List<BundleInfo> bundles = manifest.BundleList;
+        for (int i = 0; i < bundles.Count; i++)
+        {
+            BundleInfo bundle = bundles[i];
+            if (!bundle.BundleGuid.IsValid || string.IsNullOrWhiteSpace(bundle.FileName))
+                continue;
+            string logicalPath = AssetStreamPath.Combine(_root, bundle.FileName);
+            if (!available.Contains(logicalPath))
+                continue;
+            if (!_paths.TryAdd(bundle.BundleGuid, logicalPath))
+                throw new InvalidDataException($"Duplicate AssetBundle identity in manifest: {logicalPath}");
+            _sizes[bundle.BundleGuid] = bundle.FileSize;
+        }
     }
 
     public string Name => "asset-stream-builtin";
@@ -304,11 +359,14 @@ public sealed class AssetStreamBundleStore : IBundleStore
             }
             if (stream.Length != bundle.FileSize)
                 throw new InvalidDataException($"Bundle '{bundle.BundleName}' byte count mismatch.");
-            BundleHash hash = BundleHash.Compute(stream, includeCrc: true, out uint crc);
-            if (crc != bundle.FileCrc)
-                throw new InvalidDataException($"Bundle '{bundle.BundleName}' CRC mismatch.");
-            if (hash != bundle.FileHash)
-                throw new InvalidDataException($"Bundle '{bundle.BundleName}' file hash mismatch.");
+            if (_verifyBundleIntegrity)
+            {
+                BundleHash hash = BundleHash.Compute(stream, includeCrc: true, out uint crc);
+                if (crc != bundle.FileCrc)
+                    throw new InvalidDataException($"Bundle '{bundle.BundleName}' CRC mismatch.");
+                if (hash != bundle.FileHash)
+                    throw new InvalidDataException($"Bundle '{bundle.BundleName}' file hash mismatch.");
+            }
             if (encrypted) return new VerifiedBundle(null, bytes);
 
             stream.Position = 0;

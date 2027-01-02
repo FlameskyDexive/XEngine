@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
 using XEngine.Runtime.Rendering.RayTracing;
@@ -13,7 +14,63 @@ namespace XEngine.Runtime.Rendering;
 /// <summary>Per-camera state for Surface Cache GI. Scene geometry is shared; patch history is not.</summary>
 public sealed class SurfaceCacheGiContext : IDisposable
 {
-    private const int MaxGpuPatchesPerFrame = 64;
+    internal const int MaxResolvedPatches = 1024;
+    internal int WorkingSetCapacity => Math.Min(Settings.CacheCapacity, Settings.Quality switch
+    {
+        GiQuality.Low => 128,
+        GiQuality.Medium => 256,
+        GiQuality.High => 512,
+        _ => MaxResolvedPatches,
+    });
+
+    private readonly SurfaceCacheSeedSelector _selector = new();
+    private int[] _prefetched = [];
+    private int _prefetchCount;
+    private uint _prefetchVersion;
+    private Float3 _prefetchPosition;
+
+    /// <summary>
+    /// Resolve the candidate surfaces for an upcoming teleport or camera cut.
+    /// Call from the main thread between frames. This only reads the acceleration
+    /// structure and never replaces the currently visible light cache.
+    /// </summary>
+    public void PrefetchNeighborhood(Float3 position)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        SceneGeometry.EnsureTlasBuilt();
+        var selected = _selector.Select(SceneGeometry, position, Settings.CacheSize, WorkingSetCapacity);
+        if (_prefetched.Length < selected.Length) _prefetched = new int[selected.Length];
+        selected.CopyTo(_prefetched);
+        _prefetchCount = selected.Length;
+        _prefetchPosition = position;
+        _prefetchVersion = SceneGeometry.TlasVersion;
+    }
+
+    internal ReadOnlySpan<int> SelectNeighborhood(Float3 eye)
+    {
+        // Allow less than half a patch cell of travel between prediction and cut.
+        // A cut resets lighting history, but does not change the scene indices.
+        float tolerance = Settings.CacheSize / 64f;
+        if (_prefetchCount != 0 && SceneGeometry.TlasVersion == _prefetchVersion &&
+            Float3.DistanceSquared(eye, _prefetchPosition) <= tolerance * tolerance)
+        {
+            int count = _prefetchCount;
+            _prefetchCount = 0;
+            return _prefetched.AsSpan(0, count);
+        }
+        return _selector.Select(SceneGeometry, eye, Settings.CacheSize, WorkingSetCapacity);
+    }
+
+    internal int GpuUpdatesPerFrame => Math.Min(Settings.UpdatesPerFrame, Settings.Quality switch
+    {
+        GiQuality.Low => 32,
+        GiQuality.High => 128,
+        GiQuality.Ultra or GiQuality.Custom => 256,
+        _ => 64,
+    });
+    internal int LastGpuBatchSize { get; private set; }
+    internal uint NeighborhoodRevision { get; private set; }
+    private Float3 _neighborhoodCenter;
 
     private SurfaceCachePatchCache _patches;
     private GraphicsBuffer? _gpuPatchBuffer;
@@ -33,6 +90,8 @@ public sealed class SurfaceCacheGiContext : IDisposable
     private IRayTracingAccelStruct? _unifiedAccelStruct;
     private IRayTracingShader? _unifiedShader;
     private uint _unifiedSyncedTlasVersion = uint.MaxValue;
+    private readonly Dictionary<int, (SurfaceCacheRayScene.MeshBlas Mesh, int Handle, uint Version)> _unifiedInstances = new();
+    private readonly List<int> _unifiedStale = new();
     private RayTracingBackend? _activeGpuTraceBackend;
     private bool _disposed;
 
@@ -59,17 +118,35 @@ public sealed class SurfaceCacheGiContext : IDisposable
     private bool _hasLightingHash;
     private Float3 _lastCameraPosition;
     private bool _hasCameraHistory;
+    private uint _validatedScene, _validatedLayout;
+
+    // SceneGeometry is fixed for this camera. A light update alters neither
+    // the instance revisions nor the keys owned by the working set.
+    internal int InvalidateStaleGeometry()
+    {
+        uint scene = SceneGeometry.TlasVersion;
+        if (_validatedScene == scene && _validatedLayout == _patches.LayoutVersion)
+            return 0;
+        int removed = _patches.InvalidateStaleGeometry(SceneGeometry);
+        _validatedScene = scene;
+        _validatedLayout = _patches.LayoutVersion;
+        return removed;
+    }
 
     public void Reconfigure(in SurfaceCacheSettings settings)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         bool invalidate = settings.CacheSize != Settings.CacheSize
             || settings.CascadeCount != Settings.CascadeCount
+            || settings.Quality != Settings.Quality
+            // A changed work quota affects how quickly we update, never the validity
+            // of already traced patches. Keep the history during frame-pressure changes.
             || settings.TraceMode != Settings.TraceMode
             || settings.MultiBounce != Settings.MultiBounce;
         if (settings.CacheCapacity != Settings.CacheCapacity)
         {
             _patches = new SurfaceCachePatchCache(settings.CacheCapacity);
+            _validatedLayout = 0;
             invalidate = true;
         }
         else if (invalidate)
@@ -77,7 +154,10 @@ public sealed class SurfaceCacheGiContext : IDisposable
         Settings = settings;
         if (invalidate)
         {
+            _prefetchCount = 0;
             Generation++;
+            NeighborhoodRevision++;
+            _lastGpuTracedMutationVersion = uint.MaxValue;
             _gpuTraceCursor = 0;
             _gpuTraceTotal = 0;
             _gpuTraceFilterPending = false;
@@ -87,10 +167,15 @@ public sealed class SurfaceCacheGiContext : IDisposable
     internal void BeginFrame(Float3 cameraPosition, Float3 cameraForward)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        // World-space patches remain valid under camera rotation.
-        // Only a large single-frame camera teleport beyond CacheSize/8 resets the local cache.
-        bool reject = _hasCameraHistory
-            && Float3.Distance(_lastCameraPosition, cameraPosition) > MathF.Max(Settings.CacheSize / 8f, 0.25f);
+        // Rotation preserves world-space history. Detect smooth travel relative to the last
+        // working set, not just the previous frame, so a long fly-through also visits new cells.
+        float step = MathF.Max(Settings.CacheSize / 8f, 0.25f);
+        bool reject = _hasCameraHistory && Float3.DistanceSquared(_lastCameraPosition, cameraPosition) > step * step;
+        if (!_hasCameraHistory || reject || Float3.DistanceSquared(_neighborhoodCenter, cameraPosition) > step * step)
+        {
+            _neighborhoodCenter = cameraPosition;
+            NeighborhoodRevision++;
+        }
         if (reject)
         {
             _patches.Clear();
@@ -127,7 +212,7 @@ public sealed class SurfaceCacheGiContext : IDisposable
         ref SurfaceCachePatch patch = ref RequestPatch(in key, position, normal, out added);
         Lighting.UpdatePatch(ref patch, lights, skyColor, skyIntensity, multiBounce);
         patch.EvaluatedLightingGen = LightingGeneration;
-        _patches.MarkMutated();
+        _patches.MarkLightingUpdated();
     }
 
     public void InvalidateInstance(int instanceId) => _patches.InvalidateInstance(instanceId);
@@ -157,6 +242,8 @@ public sealed class SurfaceCacheGiContext : IDisposable
         _unifiedRtContext?.Dispose();
         _unifiedRtContext = null;
         _unifiedSyncedTlasVersion = uint.MaxValue;
+        _unifiedInstances.Clear();
+        _unifiedStale.Clear();
         _activeGpuTraceBackend = null;
         _hasCameraHistory = false;
         _disposed = true;
@@ -183,13 +270,13 @@ public sealed class SurfaceCacheGiContext : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         resolvedPatchCount = 0;
         dispatched = false;
+        LastGpuBatchSize = 0;
         if (!SurfaceCacheGpu.IsGpuRayTracingSupported || _patches.Count == 0)
             return false;
 
-        SurfaceCacheGpuBvh gpuBvh = SceneGeometry.GetOrCreateGpuBvh();
-        if (!gpuBvh.SyncIfNeeded(SceneGeometry))
-            return false;
-
+        // Hardware tracing consumes the scene BLAS directly. Do not allocate a second full
+        // software BVH just to discover the hardware path is available.
+        SceneGeometry.EnsureTlasBuilt();
         int patchCount = Math.Min(_patches.Count, maxPatches);
         if (patchCount <= 0)
             return false;
@@ -201,6 +288,10 @@ public sealed class SurfaceCacheGiContext : IDisposable
 
         if (_gpuPatchBuffer == null || _gpuPatchCapacity < patchCount)
         {
+            // Resolve both kernels while the scene is initializing. Compiling
+            // PatchUpdate when the last slice arrives stalls a moving camera.
+            // Filtering itself still runs only when the entire set is ready.
+            SurfaceCacheGpu.TryGetUpdateVariant(out _);
             _gpuPatchBuffer?.Dispose();
             int cap = Math.Max(patchCount, 256);
             _gpuPatchScratch = new SurfaceCachePatchGpu[cap];
@@ -246,7 +337,9 @@ public sealed class SurfaceCacheGiContext : IDisposable
             _lastGpuTracedLightingGen = LightingGeneration;
             _lastGpuTracedMutationVersion = _patches.MutationVersion;
             _gpuTracedPatchCount = patchCount;
-            _gpuTraceCursor = 0;
+            // A moving sun changes the lighting hash every frame. Always restarting at zero
+            // would starve patches past the first dispatch slice indefinitely.
+            if (patchesChanged || _gpuTraceCursor >= patchCount) _gpuTraceCursor = 0;
             _gpuTraceTotal = patchCount;
             _gpuTraceFilterPending = true;
         }
@@ -260,13 +353,13 @@ public sealed class SurfaceCacheGiContext : IDisposable
             }
 
             int startPatch = _gpuTraceCursor;
-            int batchCount = Math.Min(MaxGpuPatchesPerFrame, _gpuTraceTotal - startPatch);
+            int batchCount = Math.Min(GpuUpdatesPerFrame, _gpuTraceTotal - startPatch);
             bool isFinalSlice = startPatch + batchCount >= _gpuTraceTotal;
 
             var paramData = new SurfaceCacheGpuEstimateParams
             {
                 SkyAndIntensity = new Float4(skyColor.X, skyColor.Y, skyColor.Z, skyIntensity),
-                CountsAndFlags = new Float4(_gpuTraceTotal, lights.Length, gpuBvh.TlasNodeCount, multiBounce ? 1f : 0f),
+                CountsAndFlags = new Float4(_gpuTraceTotal, lights.Length, SceneGeometry.TlasNodes.Length, multiBounce ? 1f : 0f),
                 SliceRange = new Float4(startPatch, batchCount, 0f, 0f),
             };
             command.UpdateBuffer(_gpuParamsBuffer, System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref paramData, 1));
@@ -287,6 +380,8 @@ public sealed class SurfaceCacheGiContext : IDisposable
 
             if (!encoded)
             {
+                SurfaceCacheGpuBvh gpuBvh = SceneGeometry.GetOrCreateGpuBvh();
+                if (!gpuBvh.SyncIfNeeded(SceneGeometry, command)) return false;
                 if (!SurfaceCacheGpu.EncodeEstimateCompute(
                         command, gpuBvh, _gpuParamsBuffer, _gpuLightsBuffer, _gpuPatchBuffer,
                         _gpuTraceTotal, batchCount, runSpatialFilter: isFinalSlice && _gpuTraceFilterPending))
@@ -295,6 +390,7 @@ public sealed class SurfaceCacheGiContext : IDisposable
             }
 
             _gpuTraceCursor = startPatch + batchCount;
+            LastGpuBatchSize = batchCount;
             if (isFinalSlice)
                 _gpuTraceFilterPending = false;
             dispatched = true;
@@ -339,7 +435,9 @@ public sealed class SurfaceCacheGiContext : IDisposable
         if (_unifiedSyncedTlasVersion == SceneGeometry.TlasVersion && _unifiedAccelStruct.InstanceCount > 0)
             return;
 
-        _unifiedAccelStruct.ClearInstances();
+        // A moving car changes the TLAS version, but its mesh and all stationary
+        // buildings keep the same BLAS. Match by instance ID, never by BVH order.
+        uint version = SceneGeometry.TlasVersion;
         SurfaceCacheRayScene.Instance[] instances = SceneGeometry.TlasInstances;
         for (int i = 0; i < instances.Length; i++)
         {
@@ -356,6 +454,13 @@ public sealed class SurfaceCacheGiContext : IDisposable
                 Ior = 1.5f,
                 Transmission = 0f,
             };
+            if (_unifiedInstances.TryGetValue(inst.Id, out var tracked) && ReferenceEquals(inst.Blas, tracked.Mesh))
+            {
+                _unifiedAccelStruct.UpdateInstanceTransform(tracked.Handle, in inst.LocalToWorld);
+                _unifiedAccelStruct.UpdateInstanceMaterial(tracked.Handle, in mat);
+                _unifiedInstances[inst.Id] = (tracked.Mesh, tracked.Handle, version);
+                continue;
+            }
             var desc = RayTracingMeshInstanceDesc.Create(
                 inst.Blas.Vertices,
                 inst.Blas.Indices,
@@ -364,9 +469,23 @@ public sealed class SurfaceCacheGiContext : IDisposable
                 meshKey: inst.Blas,
                 customInstanceId: (uint)inst.Id,
                 opaque: !inst.AlphaClip);
-            _unifiedAccelStruct.AddInstance(in desc);
+            int handle = _unifiedAccelStruct.AddInstance(in desc);
+            if (tracked.Mesh != null) _unifiedAccelStruct.RemoveInstance(tracked.Handle);
+            _unifiedInstances[inst.Id] = (inst.Blas, handle, version);
         }
-        _unifiedSyncedTlasVersion = SceneGeometry.TlasVersion;
+        // Remove after insertion so meshes shared by replaced objects remain resident.
+        if (_unifiedInstances.Count > instances.Length)
+        {
+            foreach (var pair in _unifiedInstances)
+                if (pair.Value.Version != version) _unifiedStale.Add(pair.Key);
+            foreach (int key in _unifiedStale)
+            {
+                if (_unifiedInstances.Remove(key, out var stale))
+                    _unifiedAccelStruct.RemoveInstance(stale.Handle);
+            }
+            _unifiedStale.Clear();
+        }
+        _unifiedSyncedTlasVersion = version;
     }
 
     internal bool EncodeGpuUpdate(CommandBuffer command)
@@ -427,6 +546,8 @@ public static class SurfaceCacheGiRuntime
         SurfaceCacheSettings settings = SurfaceCacheSettings.FromSceneAndVolume(
             in scene.Gi,
             VolumeManager.Instance.Get<GlobalIlluminationVolumeComponent>());
+        if (settings.Enabled)
+            settings = camera.WorldBudget.Current.Limit(in settings);
         if (!settings.Enabled)
         {
             Reset(camera);

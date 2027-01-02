@@ -399,9 +399,9 @@ internal sealed unsafe class D3D11CommandTranslator
                 case CommandOpcode.SetInstanceProperties:
                 {
                     var properties = (PropertyState?)objects[ReadU16(stream, ref pos)];
-                    ApplyObjectProperties(properties);
+                    ApplyObjectProperties(properties, out bool materialOverrides);
                     PropertyState? overrides =
-                        properties != null && (MaterialUniformPacking.HasMaterialBlockOverrides(properties)
+                        properties != null && (materialOverrides
                             || (_usesTextureSampling && TextureSamplingMetadata.HasCompanionTextureOverride(_currentShader?.Bytecode, properties)))
                             ? properties
                             : null;
@@ -845,6 +845,7 @@ internal sealed unsafe class D3D11CommandTranslator
                 {
                     _ = (GpuBarrierKind)ReadU8(stream, ref pos);
                     _ = objects[ReadU16(stream, ref pos)];
+                    if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                     // D3D11 immediate context tracks resource dependencies implicitly; UAV/SRV
                     // hazards are handled explicitly at bind/dispatch boundaries.
                     break;
@@ -852,14 +853,12 @@ internal sealed unsafe class D3D11CommandTranslator
                 case CommandOpcode.BeginOcclusionQuery:
                 {
                     ulong queryId = unchecked((ulong)ReadI64(stream, ref pos));
-                    if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                     _device.BeginOcclusionQuery(queryId);
                     break;
                 }
                 case CommandOpcode.EndOcclusionQuery:
                 {
                     ulong queryId = unchecked((ulong)ReadI64(stream, ref pos));
-                    if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                     _device.EndOcclusionQuery(queryId);
                     break;
                 }
@@ -3030,42 +3029,15 @@ internal sealed unsafe class D3D11CommandTranslator
         _objectUniformsDirty = false;
     }
 
-    private void ApplyObjectProperties(PropertyState? properties)
+    private ObjectUniformSnapshotCache _instanceSnapshots;
+
+    private void ApplyObjectProperties(PropertyState? properties, out bool materialOverrides)
     {
         ObjectUniformsData previous = _objectUniforms;
-        _objectUniforms = ObjectUniformsData.Identity;
+        _instanceSnapshots.Resolve(properties, out _objectUniforms, out materialOverrides);
         ClearObjectTextureBindings();
         if (properties != null)
         {
-            if (properties._matrices.TryGetValue("xengine_ObjectToWorld", out Vector.Float4x4 objectToWorld))
-                _objectUniforms.xengine_ObjectToWorld = objectToWorld;
-            if (properties._matrices.TryGetValue("xengine_WorldToObject", out Vector.Float4x4 worldToObject))
-                _objectUniforms.xengine_WorldToObject = worldToObject;
-            if (properties._matrices.TryGetValue("xengine_PrevObjectToWorld", out Vector.Float4x4 prevObjectToWorld))
-                _objectUniforms.xengine_PrevObjectToWorld = prevObjectToWorld;
-            if (properties._ints.TryGetValue("_ObjectID", out int objectId))
-                _objectUniforms._ObjectID = objectId;
-            if (properties._ints.TryGetValue("_GIMode", out int giMode))
-                _objectUniforms._GIMode = giMode;
-            if (properties._ints.TryGetValue("_LightmapUV", out int lightmapUV))
-                _objectUniforms._LightmapUV = lightmapUV;
-            if (properties._ints.TryGetValue("_RenderingLayerMask", out int renderingLayerMask))
-                _objectUniforms._RenderingLayerMask = renderingLayerMask;
-            if (properties._floats.TryGetValue("_ReceiveShadows", out float receiveShadows))
-                _objectUniforms._ReceiveShadows = receiveShadows;
-            if (properties._ints.TryGetValue("_BakedLightingFlags", out int bakedLightingFlags))
-                _objectUniforms._BakedLightingFlags = bakedLightingFlags;
-            if (properties._floats.TryGetValue("_LodFade", out float lodFade))
-                _objectUniforms._LodFade = lodFade;
-            if (properties._vectors4.TryGetValue("_LightmapScaleOffset", out Vector.Float4 lightmapScaleOffset))
-                _objectUniforms._LightmapScaleOffset = lightmapScaleOffset;
-            if (properties._vectors4.TryGetValue("xengine_SHAr", out Vector.Float4 shAr)) _objectUniforms.xengine_SHAr = shAr;
-            if (properties._vectors4.TryGetValue("xengine_SHAg", out Vector.Float4 shAg)) _objectUniforms.xengine_SHAg = shAg;
-            if (properties._vectors4.TryGetValue("xengine_SHAb", out Vector.Float4 shAb)) _objectUniforms.xengine_SHAb = shAb;
-            if (properties._vectors4.TryGetValue("xengine_SHBr", out Vector.Float4 shBr)) _objectUniforms.xengine_SHBr = shBr;
-            if (properties._vectors4.TryGetValue("xengine_SHBg", out Vector.Float4 shBg)) _objectUniforms.xengine_SHBg = shBg;
-            if (properties._vectors4.TryGetValue("xengine_SHBb", out Vector.Float4 shBb)) _objectUniforms.xengine_SHBb = shBb;
-            if (properties._vectors4.TryGetValue("xengine_SHC", out Vector.Float4 shC)) _objectUniforms.xengine_SHC = shC;
 
             foreach (var entry in properties._textures)
             {

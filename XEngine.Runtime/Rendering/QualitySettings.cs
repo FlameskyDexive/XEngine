@@ -370,7 +370,7 @@ public static class QualitySettings
         AntiAliasing = AntiAliasingMode.Disabled;
     }
 
-    /// <summary>Player / play-mode: Full tier + 4096 atlas default (1024 / 2 cascades on Web/MiniGame for VRAM budget).</summary>
+    /// <summary>Player / play-mode: Full tier + 4096 atlas on desktop, 2048 / 2 cascades on mobile, 1024 / 2 cascades on Web/MiniGame.</summary>
     public static void ApplyPlayerDefaults()
     {
         Tier = QualityTier.Full;
@@ -380,12 +380,30 @@ public static class QualitySettings
         MaxShadowCascades = 2;
         ShadowsEnabled = true;
         SoftShadowQuality = global::XEngine.Runtime.Rendering.SoftShadowQuality.Low;
-#else
-        ShadowAtlasSize = 4096;
-        ShadowDistance = 100f;
-        MaxShadowCascades = 4;
+#elif XENGINE_MOBILE
+        ShadowAtlasSize = 2048;
+        ShadowDistance = 75f;
+        MaxShadowCascades = 2;
         ShadowsEnabled = true;
-        SoftShadowQuality = global::XEngine.Runtime.Rendering.SoftShadowQuality.Medium;
+        SoftShadowQuality = global::XEngine.Runtime.Rendering.SoftShadowQuality.Low;
+#else
+        if (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()
+            || Application.RuntimePlatform == ApplicationRuntimePlatform.HarmonyOS)
+        {
+            ShadowAtlasSize = 2048;
+            ShadowDistance = 75f;
+            MaxShadowCascades = 2;
+            ShadowsEnabled = true;
+            SoftShadowQuality = global::XEngine.Runtime.Rendering.SoftShadowQuality.Low;
+        }
+        else
+        {
+            ShadowAtlasSize = 4096;
+            ShadowDistance = 100f;
+            MaxShadowCascades = 4;
+            ShadowsEnabled = true;
+            SoftShadowQuality = global::XEngine.Runtime.Rendering.SoftShadowQuality.Medium;
+        }
 #endif
         ImageEffectsEnabled = true;
         HeavyImageEffectsEnabled = true;

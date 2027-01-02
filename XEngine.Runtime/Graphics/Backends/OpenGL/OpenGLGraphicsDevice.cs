@@ -48,7 +48,13 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
     private bool _frameBegun;
     private ulong _fenceValue;
     private float _lastFrameWaitMs;
+    private const int MaxGpuCommandTimingsPerFrame = 32;
     private readonly uint[] _timestampQueries = new uint[4];
+    private uint[]? _cmdTimestampQueries; // 2 slots * MaxGpuCommandTimingsPerFrame * 2 (begin/end)
+    private readonly int[] _cmdTimestampCounts = new int[2];
+    private readonly string?[,] _cmdTimestampNames = new string?[2, MaxGpuCommandTimingsPerFrame];
+    private readonly PresentationSurfaceId[] _cmdTimestampSurfaces = new PresentationSurfaceId[2];
+    private readonly GpuCommandTimingBuffer _gpuCommandTimings = new();
     private bool _timestampQueriesReady;
     private bool _timestampFrameRequested;
     private bool _timestampFrameStarted;
@@ -469,6 +475,10 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
         }
     }
 
+    public bool SupportsGpuCommandTimings => _timestampQueriesReady;
+    public long DroppedGpuCommandTimings => _gpuCommandTimings.Dropped;
+    public bool TryDequeueGpuCommandTiming(out GpuCommandTiming timing) => _gpuCommandTimings.TryRead(out timing);
+
     public void WaitFence(ulong fenceValue)
     {
         // OpenGL path completes work in FIFO order; drain until idle if the caller
@@ -479,8 +489,12 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
 
     public void Dispose() => Shutdown();
 
+    private static readonly Profiling.ProfilerMarker s_rtExecuteMarker = new(Profiling.ProfilerCategory.Render, "RenderThread.Execute");
+    private static readonly Profiling.ProfilerMarker s_rtPresentMarker = new(Profiling.ProfilerCategory.Render, "RenderThread.Present");
+
     private void RenderThreadLoop()
     {
+        Profiling.ProfilerFrames.RegisterThread("Render Thread");
         _renderSurface = _surface;
         if (_renderSurface == null) { SignalAllFrameDoneEvents(); return; }
         try { _renderSurface.MakeCurrent(); }
@@ -509,6 +523,7 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
                 {
                     try
                     {
+                        using var _presentScope = s_rtPresentMarker.Auto();
                         ActivateContext(job.PresentationSurface!);
                         RecordFrameEndTimestamp();
                         int desiredInterval = _renderSurface!.VSync ? 1 : 0;
@@ -552,12 +567,16 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
 
                 var cmd = job.Cmd;
                 bool pushed = false;
+                int timingSlot = -1;
                 try
                 {
+                    using var _execScope = s_rtExecuteMarker.Auto();
                     ActivateContext(job.PresentationSurface!);
                     pushed = PushCBDebugGroup(cmd.Name);
                     RecordFrameStartTimestamp();
+                    timingSlot = BeginGlCommandTiming(cmd, job.PresentationSurface);
                     _renderContext!.Executor.Execute(cmd);
+                    EndGlCommandTiming(timingSlot);
                 }
                 catch (Exception ex)
                 {
@@ -615,6 +634,7 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
             _timestampFrameSlot = (_timestampFrameSlot + 1) & 1;
             _timestampFrameRequested = !_timestampFrameSubmitted[_timestampFrameSlot];
             _timestampFrameStarted = false;
+            _cmdTimestampCounts[_timestampFrameSlot] = 0;
             _timestampFrameIds[_timestampFrameSlot] = ++_nextTimestampFrameId;
         }
         else
@@ -708,7 +728,63 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
                 (end - start) / 1_000_000f);
             _hasGpuTimestampFrame = true;
         }
+        int cmdCount = _cmdTimestampCounts[slot];
+        _cmdTimestampCounts[slot] = 0;
+        if (cmdCount > 0 && _cmdTimestampQueries != null && _gl != null)
+        {
+            int slotBase = slot * MaxGpuCommandTimingsPerFrame * 2;
+            for (int i = 0; i < cmdCount; i++)
+            {
+                string name = _cmdTimestampNames[slot, i] ?? string.Empty;
+                _cmdTimestampNames[slot, i] = null;
+                uint qStart = _cmdTimestampQueries[slotBase + i * 2];
+                uint qEnd = _cmdTimestampQueries[slotBase + i * 2 + 1];
+                int avail = (int)_gl.GetQueryObject(qEnd, QueryObjectParameterName.ResultAvailable);
+                if (avail != 0)
+                {
+                    _gl.GetQueryObject(qStart, QueryObjectParameterName.Result, out ulong cStart);
+                    _gl.GetQueryObject(qEnd, QueryObjectParameterName.Result, out ulong cEnd);
+                    if (cEnd >= cStart)
+                    {
+                        _gpuCommandTimings.Publish(new GpuCommandTiming(
+                            _timestampFrameIds[slot], _cmdTimestampSurfaces[slot], name, (cEnd - cStart) / 1_000_000f));
+                        continue;
+                    }
+                }
+                _gpuCommandTimings.RecordDropped(1);
+            }
+        }
         _timestampFrameSubmitted[slot] = false;
+    }
+
+    private int BeginGlCommandTiming(CommandBuffer cmd, IWindowSurface? surface)
+    {
+        if (!cmd.CaptureGpuTiming || !_timestampFrameStarted || _gl == null)
+            return -1;
+        int slot = _cmdTimestampCounts[_timestampFrameSlot];
+        if (slot >= MaxGpuCommandTimingsPerFrame)
+        {
+            _gpuCommandTimings.RecordDropped(1);
+            return -1;
+        }
+        if (_cmdTimestampQueries == null)
+        {
+            _cmdTimestampQueries = new uint[2 * MaxGpuCommandTimingsPerFrame * 2];
+            _gl.GenQueries(_cmdTimestampQueries.AsSpan());
+        }
+        _cmdTimestampCounts[_timestampFrameSlot] = slot + 1;
+        _cmdTimestampNames[_timestampFrameSlot, slot] = cmd.Name ?? string.Empty;
+        _cmdTimestampSurfaces[_timestampFrameSlot] = _activePresentationSurface;
+        int idx = _timestampFrameSlot * MaxGpuCommandTimingsPerFrame * 2 + slot * 2;
+        _gl.QueryCounter(_cmdTimestampQueries[idx], QueryCounterTarget.Timestamp);
+        return slot;
+    }
+
+    private void EndGlCommandTiming(int slot)
+    {
+        if (slot < 0 || _gl == null || _cmdTimestampQueries == null) return;
+        int idx = _timestampFrameSlot * MaxGpuCommandTimingsPerFrame * 2 + slot * 2 + 1;
+        _gl.QueryCounter(_cmdTimestampQueries[idx], QueryCounterTarget.Timestamp);
     }
 
 #if DEBUG

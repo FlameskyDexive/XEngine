@@ -126,12 +126,14 @@ internal static partial class VulkanShaderVariantCollector
         };
 
         var descriptors = new Dictionary<DescriptorIdentity, MutableDescriptor>();
+        var shaderByGuid = new Dictionary<Guid, Shader>();
         foreach (VulkanShaderVariantRoot root in roots)
         {
             if (root.ShaderAssetGuid == Guid.Empty)
                 throw new ArgumentException("Shader roots require a non-empty asset GUID.", nameof(roots));
             ArgumentNullException.ThrowIfNull(root.Shader);
             ArgumentNullException.ThrowIfNull(root.Usages);
+            shaderByGuid[root.ShaderAssetGuid] = root.Shader;
             if (!stripper.KeepShaderAsset(root.ShaderAssetGuid) || !stripper.KeepShader(root.Shader))
                 continue;
 
@@ -184,8 +186,14 @@ internal static partial class VulkanShaderVariantCollector
                 // shaders keep their small offline manifests for runtime-instantiated materials.
                 bool isHeavyBuiltIn3D = pass.ShaderName == "Default/Standard"
                     || pass.ShaderName == "Default/StandardTransparent";
+                // Authored variants of a project shader are also reachable from
+                // runtime-created materials. Material keyword keys are shared
+                // by all passes, even a depth pass that ignores a given define.
+                bool projectManifest = root.Shader.HasOfflineVariantManifest
+                    && !BuiltInAssets.IsBuiltIn(root.ShaderAssetGuid);
                 bool expandOfflineManifest =
-                    (isHeavyBuiltIn3D && (root.Usages.Count > 0 || !stripper.IsStripping))
+                    projectManifest
+                    || (isHeavyBuiltIn3D && (root.Usages.Count > 0 || !stripper.IsStripping))
                     || (!isHeavyBuiltIn3D && (backend == GraphicsBackend.Metal
                         || pass.ShaderName == "Default/Unlit"
                         || pass.ShaderName == "Default/Particle"
@@ -384,7 +392,78 @@ internal static partial class VulkanShaderVariantCollector
                 ? comparison
                 : StringComparer.Ordinal.Compare(left.CanonicalKeywordSet, right.CanonicalKeywordSet);
         });
+
+        result = ApplyPreprocessShaderHooks(result, shaderByGuid, backendName);
         return new VulkanShaderVariantCollection(Array.AsReadOnly(result.ToArray()));
+    }
+
+    private static List<VulkanShaderVariantDescriptor> ApplyPreprocessShaderHooks(
+        List<VulkanShaderVariantDescriptor> descriptors,
+        Dictionary<Guid, Shader> shaderByGuid,
+        string backendName)
+    {
+        if (descriptors.Count == 0) return descriptors;
+        List<IPreprocessShaders> hooks = BuildCallbackDispatcher.Discover<IPreprocessShaders>();
+        if (hooks.Count == 0)
+        {
+            if (BuildPipeline.ActiveBuildReport is { } rpt)
+                rpt.Stripping.ShaderVariantsCollected += descriptors.Count;
+            return descriptors;
+        }
+
+        var filtered = new List<VulkanShaderVariantDescriptor>(descriptors.Count);
+        int i = 0;
+        while (i < descriptors.Count)
+        {
+            Guid guid = descriptors[i].ShaderAssetGuid;
+            string passStableId = descriptors[i].PassStableId;
+            string passName = descriptors[i].PassName;
+            int groupEnd = i + 1;
+            while (groupEnd < descriptors.Count
+                && descriptors[groupEnd].ShaderAssetGuid == guid
+                && string.Equals(descriptors[groupEnd].PassStableId, passStableId, StringComparison.Ordinal))
+            {
+                groupEnd++;
+            }
+
+            if (!shaderByGuid.TryGetValue(guid, out Shader? shader))
+            {
+                for (int k = i; k < groupEnd; k++) filtered.Add(descriptors[k]);
+                i = groupEnd;
+                continue;
+            }
+
+            var compilerData = new List<ShaderCompilerData>(groupEnd - i);
+            var lookup = new Dictionary<ShaderCompilerData, VulkanShaderVariantDescriptor>(groupEnd - i);
+            for (int k = i; k < groupEnd; k++)
+            {
+                VulkanShaderVariantDescriptor d = descriptors[k];
+                string[] kwArr = string.IsNullOrEmpty(d.CanonicalKeywordSet)
+                    ? Array.Empty<string>()
+                    : d.CanonicalKeywordSet.Split(';', StringSplitOptions.RemoveEmptyEntries);
+                var cd = new ShaderCompilerData
+                {
+                    CanonicalKeywordSet = d.CanonicalKeywordSet,
+                    Keywords = kwArr,
+                    PassStableId = d.PassStableId,
+                    Backend = backendName,
+                    Reasons = d.Reasons,
+                };
+                compilerData.Add(cd);
+                lookup[cd] = d;
+            }
+
+            var snippet = new ShaderSnippetData(guid, shader.Name ?? string.Empty, passName, passStableId, backendName);
+            BuildCallbackDispatcher.RunPreprocessShaders(shader, snippet, compilerData, BuildPipeline.ActiveBuildReport);
+
+            for (int k = 0; k < compilerData.Count; k++)
+            {
+                if (lookup.TryGetValue(compilerData[k], out VulkanShaderVariantDescriptor? kept))
+                    filtered.Add(kept);
+            }
+            i = groupEnd;
+        }
+        return filtered;
     }
 
     internal static IReadOnlyList<ShaderArtifactBuildSelection> CreateArtifactSelections(
@@ -492,7 +571,7 @@ internal static partial class VulkanShaderVariantCollector
                     continue;
                 }
                 AssetEntry? entry = database.GetEntry(guid);
-                if (entry == null)
+                if (entry == null || IsTextureRoot(entry, guid))
                     continue;
                 EngineObject? asset = AssetDatabase.Get(guid);
                 if (asset is Shader shader)
@@ -1408,6 +1487,12 @@ internal static partial class VulkanShaderVariantCollector
         }
     }
 
+    // Both passes only inspect the main object returned by Get. Reading every
+    // texture into the editor cache can exhaust memory before we reach a shader.
+    // Keep unknown types, sub-assets and referenced textures on the normal path.
+    internal static bool IsTextureRoot(AssetEntry entry, Guid guid)
+        => entry.Guid == guid && typeof(Texture).IsAssignableFrom(entry.MainAssetType);
+
     private static bool CollectedAssetsEnableRealtimeGi(
         IEnumerable<Guid> collectedAssets,
         EditorAssetBackend database)
@@ -1417,7 +1502,7 @@ internal static partial class VulkanShaderVariantCollector
             if (BuiltInAssets.IsBuiltIn(guid))
                 continue;
             AssetEntry? entry = database.GetEntry(guid);
-            if (entry == null)
+            if (entry == null || IsTextureRoot(entry, guid))
                 continue;
             EngineObject? asset = AssetDatabase.Get(guid);
             if (asset is Scene scene)

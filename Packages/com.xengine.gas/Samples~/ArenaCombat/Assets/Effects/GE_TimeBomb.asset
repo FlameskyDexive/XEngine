@@ -1,0 +1,216 @@
+{
+  "$id": 1,
+  "$type": "XEngine.GAS.GameplayEffectAsset, XEngine.GAS.Runtime",
+  "EffectName": "TimeBomb",
+  "Description": "Delayed detonation bomb: explodes on routine expiration, harmless if dispelled early.",
+  "DurationPolicy": 1L,
+  "Duration": {
+    "Value": 3F,
+    "UseCurve": false,
+    "ScalingCurve": NULL,
+    "MultiplyByCurve": true
+  },
+  "DurationCalculation": NULL,
+  "Period": 0F,
+  "ExecutePeriodicEffectOnApplication": false,
+  "PeriodExecutionEffect": {
+    "AssetID": "00000000-0000-0000-0000-000000000000"
+  },
+  "Modifiers": {
+    "$id": 2,
+    "$values": [
+
+    ]
+  },
+  "Executions": {
+    "$id": 3,
+    "$values": [
+
+    ]
+  },
+  "ExecutionAssets": {
+    "$id": 4,
+    "$values": [
+
+    ]
+  },
+  "Tags": {
+    "$id": 5,
+    "AssetTags": {
+      "Tags": [
+        "State.Debuff.TimeBomb"
+      ]
+    },
+    "GrantedTags": {
+      "Tags": [
+        "State.Debuff.TimeBomb"
+      ]
+    },
+    "ApplicationSourceTags": {
+      "RequireTags": {
+        "Tags": [
+
+        ]
+      },
+      "IgnoreTags": {
+        "Tags": [
+
+        ]
+      },
+      "TagQuery": NULL
+    },
+    "ApplicationTargetTags": {
+      "RequireTags": {
+        "Tags": [
+
+        ]
+      },
+      "IgnoreTags": {
+        "Tags": [
+
+        ]
+      },
+      "TagQuery": NULL
+    },
+    "OngoingSourceTags": {
+      "RequireTags": {
+        "Tags": [
+
+        ]
+      },
+      "IgnoreTags": {
+        "Tags": [
+
+        ]
+      },
+      "TagQuery": NULL
+    },
+    "OngoingTargetTags": {
+      "RequireTags": {
+        "Tags": [
+
+        ]
+      },
+      "IgnoreTags": {
+        "Tags": [
+
+        ]
+      },
+      "TagQuery": NULL
+    },
+    "RemovalTargetTags": {
+      "RequireTags": {
+        "Tags": [
+
+        ]
+      },
+      "IgnoreTags": {
+        "Tags": [
+
+        ]
+      },
+      "TagQuery": NULL
+    },
+    "RemoveEffectsWithTags": {
+      "Tags": [
+
+      ]
+    },
+    "ApplicationImmunityTags": {
+      "Tags": [
+
+      ]
+    }
+  },
+  "Stacking": {
+    "$id": 6,
+    "StackingType": 0L,
+    "StackCode": "",
+    "LimitCount": 1,
+    "DurationRefreshPolicy": 1L,
+    "PeriodResetPolicy": 0L,
+    "ExpirationPolicy": 0L,
+    "DenyOverflowApplication": false,
+    "ClearStackOnOverflow": false,
+    "OverflowEffectAssets": {
+      "$id": 7,
+      "$values": [
+
+      ]
+    },
+    "RuntimeOverflowEffects": {
+      "$id": 8,
+      "$values": [
+
+      ]
+    }
+  },
+  "CueTags": {
+    "Tags": [
+
+    ]
+  },
+  "CueOnExecute": {
+    "$id": 9,
+    "$values": [
+
+    ]
+  },
+  "CueDurational": {
+    "$id": 10,
+    "$values": [
+
+    ]
+  },
+  "CueOnAdd": {
+    "$id": 11,
+    "$values": [
+
+    ]
+  },
+  "CueOnRemove": {
+    "$id": 12,
+    "$values": [
+
+    ]
+  },
+  "CueOnActivate": {
+    "$id": 13,
+    "$values": [
+
+    ]
+  },
+  "CueOnDeactivate": {
+    "$id": 14,
+    "$values": [
+
+    ]
+  },
+  "CueOnImmunity": {
+    "$id": 15,
+    "$values": [
+
+    ]
+  },
+  "RoutineExpirationEffects": {
+    "$id": 16,
+    "$values": [
+
+    ]
+  },
+  "PrematureExpirationEffects": {
+    "$id": 17,
+    "$values": [
+
+    ]
+  },
+  "GrantedAbilities": {
+    "$id": 18,
+    "$values": [
+
+    ]
+  },
+  "AssetPath": "",
+  "AssetID": "00000000-0000-0000-0000-000000000000",
+  "Name": "GE_TimeBomb"
+}

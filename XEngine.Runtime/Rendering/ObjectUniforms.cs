@@ -63,3 +63,76 @@ internal struct ObjectUniformsData
         _ReceiveShadows = 1.0f,
     };
 }
+
+// Per translator. Depth, color and reflected batches frequently submit the same
+// immutable instance for consecutive materials. Keep a value copy, independent
+// of SetMatrix/SetInt commands that can change the active uniforms between draws.
+// Texture handles and companion overrides depend on live resources and shaders.
+// Resolve them on each draw in the backend, even on a cache hit.
+internal struct ObjectUniformSnapshotCache
+{
+    private long _snapshotId;
+    private ObjectUniformsData _baseline;
+    private bool _materialOverrides;
+
+    public void Resolve(PropertyState? properties, out ObjectUniformsData uniforms, out bool materialOverrides)
+    {
+        if (properties == null)
+        {
+            uniforms = ObjectUniformsData.Identity;
+            materialOverrides = false;
+            return;
+        }
+
+        long id = properties.SnapshotId;
+        if (id != 0 && id == _snapshotId)
+        {
+            uniforms = _baseline;
+            materialOverrides = _materialOverrides;
+            return;
+        }
+
+        ReadValues(properties, out uniforms);
+        materialOverrides = MaterialUniformPacking.HasMaterialBlockOverrides(properties);
+        if (id != 0)
+        {
+            _baseline = uniforms;
+            _materialOverrides = materialOverrides;
+            _snapshotId = id;
+        }
+    }
+
+    private static void ReadValues(PropertyState properties, out ObjectUniformsData uniforms)
+    {
+        uniforms = ObjectUniformsData.Identity;
+        if (properties._matrices.TryGetValue("xengine_ObjectToWorld", out Float4x4 objectToWorld))
+            uniforms.xengine_ObjectToWorld = objectToWorld;
+        if (properties._matrices.TryGetValue("xengine_WorldToObject", out Float4x4 worldToObject))
+            uniforms.xengine_WorldToObject = worldToObject;
+        if (properties._matrices.TryGetValue("xengine_PrevObjectToWorld", out Float4x4 previousObjectToWorld))
+            uniforms.xengine_PrevObjectToWorld = previousObjectToWorld;
+        if (properties._ints.TryGetValue("_ObjectID", out int objectId))
+            uniforms._ObjectID = objectId;
+        if (properties._ints.TryGetValue("_GIMode", out int giMode))
+            uniforms._GIMode = giMode;
+        if (properties._ints.TryGetValue("_LightmapUV", out int lightmapUV))
+            uniforms._LightmapUV = lightmapUV;
+        if (properties._ints.TryGetValue("_RenderingLayerMask", out int renderingLayerMask))
+            uniforms._RenderingLayerMask = renderingLayerMask;
+        if (properties._floats.TryGetValue("_ReceiveShadows", out float receiveShadows))
+            uniforms._ReceiveShadows = receiveShadows;
+        if (properties._ints.TryGetValue("_BakedLightingFlags", out int bakedLightingFlags))
+            uniforms._BakedLightingFlags = bakedLightingFlags;
+        if (properties._floats.TryGetValue("_LodFade", out float lodFade))
+            uniforms._LodFade = lodFade;
+        if (properties._vectors4.TryGetValue("_LightmapScaleOffset", out Float4 lightmapScaleOffset))
+            uniforms._LightmapScaleOffset = lightmapScaleOffset;
+        if (properties._vectors4.TryGetValue("xengine_SHAr", out Float4 shAr)) uniforms.xengine_SHAr = shAr;
+        if (properties._vectors4.TryGetValue("xengine_SHAg", out Float4 shAg)) uniforms.xengine_SHAg = shAg;
+        if (properties._vectors4.TryGetValue("xengine_SHAb", out Float4 shAb)) uniforms.xengine_SHAb = shAb;
+        if (properties._vectors4.TryGetValue("xengine_SHBr", out Float4 shBr)) uniforms.xengine_SHBr = shBr;
+        if (properties._vectors4.TryGetValue("xengine_SHBg", out Float4 shBg)) uniforms.xengine_SHBg = shBg;
+        if (properties._vectors4.TryGetValue("xengine_SHBb", out Float4 shBb)) uniforms.xengine_SHBb = shBb;
+        if (properties._vectors4.TryGetValue("xengine_SHC", out Float4 shC)) uniforms.xengine_SHC = shC;
+    }
+}

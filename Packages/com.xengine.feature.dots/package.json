@@ -1,0 +1,32 @@
+{
+  "name": "com.xengine.feature.dots",
+  "version": "0.1.0",
+  "displayName": "XEngine DOTS",
+  "description": "Optional feature bundle that enables the XEngine DOTS package family.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "feature",
+  "category": "Official",
+  "dependencies": {
+    "com.xengine.collections": "0.1.0",
+    "com.xengine.jobs": "0.1.0",
+    "com.xengine.ecs": "0.1.0",
+    "com.xengine.mathematics": "0.1.0",
+    "com.xengine.ecs.physics": "0.1.0",
+    "com.xengine.ecs.graphics": "0.1.0",
+    "com.xengine.ecs.animation": "0.1.0",
+    "com.xengine.ecs.editor": "0.1.0",
+    "com.xengine.ecs.netcode": "0.1.0",
+    "com.xengine.burst": "0.1.0",
+    "com.xengine.ecs.sourcegen": "0.1.0",
+    "com.xengine.ecs.physics2d": "0.1.0"
+  },
+  "documentationUrl": "Documentation~/index.md",
+  "license": "MIT",
+  "keywords": [
+    "xengine",
+    "dots",
+    "feature",
+    "ecs"
+  ]
+}

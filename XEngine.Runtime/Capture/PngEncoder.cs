@@ -1,7 +1,10 @@
 using System;
-using System.IO.Compression;
+using System.Buffers;
 using System.IO;
+using System.IO.Compression;
+using System.Numerics;
 using System.Text;
+using XEngine.Runtime.AssetBundles;
 
 namespace XEngine.Runtime.Capture;
 
@@ -11,35 +14,82 @@ internal static class PngEncoder
 
     public static void Write(string path, ReadOnlySpan<byte> rgba, int width, int height)
     {
-        File.WriteAllBytes(path, Encode(rgba, width, height));
+        using var compressed = new MemoryStream();
+        Write(path, rgba, width, height, compressed);
+    }
+
+    internal static void Write(string path, ReadOnlySpan<byte> rgba, int width, int height, MemoryStream compressed)
+    {
+        using var destination = File.Create(path);
+        WritePng(destination, rgba, width, height, compressed, filter: width >= 64);
     }
 
     /// <summary>Encodes top-down 8-bit RGBA pixels as a PNG, unfiltered rows in one zlib stream.</summary>
     internal static byte[] Encode(ReadOnlySpan<byte> rgba, int width, int height)
     {
-        if (width <= 0 || height <= 0 || rgba.Length < width * height * 4)
+        using var png = new MemoryStream();
+        using var compressed = new MemoryStream();
+        WritePng(png, rgba, width, height, compressed, filter: false);
+        return png.ToArray();
+    }
+
+    private static void WritePng(Stream png, ReadOnlySpan<byte> rgba, int width, int height, MemoryStream compressed, bool filter)
+    {
+        if (width <= 0 || height <= 0 || (long)width * height > rgba.Length / 4)
             throw new ArgumentException("RGBA buffer does not match width/height.");
 
-        using var raw = new MemoryStream((width * 4 + 1) * height);
-        for (int y = 0; y < height; y++)
-        {
-            raw.WriteByte(0);
-            raw.Write(rgba.Slice(y * width * 4, width * 4));
-        }
-
-        using var compressed = new MemoryStream();
+        // Write scanlines directly to zlib. Large frame sequences need a single
+        // reusable compressed buffer, no duplicate raw image or IDAT copies.
+        compressed.SetLength(0);
         using (var zlib = new ZLibStream(compressed, CompressionLevel.Fastest, leaveOpen: true))
         {
-            raw.Position = 0;
-            raw.CopyTo(zlib);
+            int stride = width * 4;
+            byte[]? rented = filter ? ArrayPool<byte>.Shared.Rent(stride + 1) : null;
+            try
+            {
+                for (int y = 0; y < height; y++)
+                {
+                    ReadOnlySpan<byte> row = rgba.Slice(y * stride, stride);
+                    if (rented == null)
+                    {
+                        zlib.WriteByte(0);
+                        zlib.Write(row);
+                        continue;
+                    }
+                    Span<byte> packed = rented.AsSpan(0, stride + 1);
+                    packed[0] = 1; // PNG Sub filter, four bytes per pixel.
+                    SubtractLeft(row, packed[1..]);
+                    zlib.Write(packed);
+                }
+            }
+            finally
+            {
+                if (rented != null) ArrayPool<byte>.Shared.Return(rented);
+            }
         }
-
-        using var png = new MemoryStream();
         png.Write(Signature);
         WriteChunk(png, "IHDR", Header(width, height));
-        WriteChunk(png, "IDAT", compressed.ToArray());
+        WriteChunk(png, "IDAT", compressed.GetBuffer().AsSpan(0, (int)compressed.Length));
         WriteChunk(png, "IEND", []);
-        return png.ToArray();
+    }
+
+    // Subtract the adjacent pixel in the source row, leaving the input intact
+    // for its RGBA digest. The first pixel has a zero-valued left neighbour.
+    private static void SubtractLeft(ReadOnlySpan<byte> row, Span<byte> result)
+    {
+        row[..4].CopyTo(result);
+        int i = 4;
+        if (System.Numerics.Vector.IsHardwareAccelerated)
+        {
+            for (; i <= row.Length - Vector<byte>.Count; i += Vector<byte>.Count)
+            {
+                var pixels = new Vector<byte>(row[i..]);
+                var left = new Vector<byte>(row[(i - 4)..]);
+                (pixels - left).CopyTo(result[i..]);
+            }
+        }
+        for (; i < row.Length; i++)
+            result[i] = unchecked((byte)(row[i] - row[i - 4]));
     }
 
     private static byte[] Header(int width, int height)
@@ -52,13 +102,13 @@ internal static class PngEncoder
         return header;
     }
 
-    private static void WriteChunk(Stream stream, string type, byte[] data)
+    private static void WriteChunk(Stream stream, string type, ReadOnlySpan<byte> data)
     {
         WriteInt(stream, data.Length);
         byte[] typeBytes = Encoding.ASCII.GetBytes(type);
         stream.Write(typeBytes);
         stream.Write(data);
-        uint crc = Crc32(typeBytes, data);
+        uint crc = ~Crc32Algorithm.Append(Crc32Algorithm.Append(Crc32Algorithm.InitialValue, typeBytes), data);
         WriteInt(stream, unchecked((int)crc));
     }
 
@@ -76,21 +126,5 @@ internal static class PngEncoder
         data[offset + 1] = (byte)(value >> 16);
         data[offset + 2] = (byte)(value >> 8);
         data[offset + 3] = (byte)value;
-    }
-
-    private static uint Crc32(byte[] type, byte[] data)
-    {
-        uint crc = 0xffffffffu;
-        for (int i = 0; i < type.Length; i++) crc = Step(crc, type[i]);
-        for (int i = 0; i < data.Length; i++) crc = Step(crc, data[i]);
-        return crc ^ 0xffffffffu;
-    }
-
-    private static uint Step(uint crc, byte value)
-    {
-        crc ^= value;
-        for (int i = 0; i < 8; i++)
-            crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xedb88320u : crc >> 1;
-        return crc;
     }
 }

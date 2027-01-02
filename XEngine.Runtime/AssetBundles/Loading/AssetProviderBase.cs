@@ -204,10 +204,9 @@ internal abstract class AssetProviderBase : AsyncOperationBase
             if (!read.IsCompletedSuccessfully)
                 _ = read.ContinueWith(static t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
         }
-        // NOTE: do NOT release bundle loader references here. InternalDispose runs when the load
-        // OPERATION completes, but the provider stays resident in the manager's pool to serve handle
-        // reads afterward. Loader references are released in Destroy(), which the manager calls when
-        // the provider is actually being retired (all handles released, or package teardown).
+        // The last handle may already have been released while this request was in flight.
+        // A retired manager cannot rely on a future UnloadUnusedAssets pass.
+        _manager.OnProviderFinished(this);
     }
 
     /// <summary>True if the provider is done and has no live handles, so the manager can pool it.</summary>

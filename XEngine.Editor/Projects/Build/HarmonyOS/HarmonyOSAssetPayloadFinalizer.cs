@@ -11,6 +11,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
+using XEngine.Editor.Build.Profiles;
 using XEngine.Editor.Projects;
 using XEngine.Runtime;
 
@@ -39,7 +40,8 @@ internal static class HarmonyOSAssetPayloadFinalizer
         IReadOnlyCollection<Guid> expectedAssets,
         string? shaderPackageDirectory = null,
         CancellationToken cancellationToken = default,
-        string? projectRoot = null)
+        string? projectRoot = null,
+        WorldPageClosure? pages = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(payloadRoot);
         ArgumentNullException.ThrowIfNull(expectedAssets);
@@ -54,7 +56,8 @@ internal static class HarmonyOSAssetPayloadFinalizer
             root,
             packagingMode,
             FilterPackableAssets(expectedAssets, projectRoot),
-            shaderArtifacts);
+            shaderArtifacts,
+            pages);
         return new HarmonyOSFinalizedAssetPayload(root, manifestPath, shaderArtifacts, inspection);
     }
 

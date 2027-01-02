@@ -32,6 +32,7 @@ public sealed class AssetManager
     private int _bundleLoadingCount;
     private int _maxBundleLoadConcurrency = int.MaxValue;
     private bool _autoUnloadBundleWhenUnused;
+    private volatile Action? _onRetired;
 
     public AssetManager(PackageManifest manifest, Func<BundleInfo, AsyncOperationBase<IBundleHandle>> bundleHandleFactory)
     {
@@ -153,6 +154,25 @@ public sealed class AssetManager
 
     // ---- Internal: provider pool ----
 
+    // Close admission and observe the last provider under the same lock as Acquire.
+    // Existing handles, including in-flight scene reads, continue using this manager.
+    internal void Retire(Action onRetired)
+    {
+        lock (PoolGate)
+        {
+            _onRetired = onRetired;
+            TryDestroyIdleProviders();
+            if (_providers.Count == 0) onRetired();
+        }
+    }
+
+    internal void OnProviderFinished(AssetProviderBase provider)
+    {
+        if (_onRetired == null) return;
+        lock (PoolGate)
+            if (!provider.IsDestroyed && provider.IsIdle) OnProviderIdle(provider);
+    }
+
     // Take the first reference before scheduling. Concurrent release/unload must never
     // observe a provider between lookup and handle creation.
     private THandle Acquire<TOptions, TProvider, THandle>(string key, AssetLoadInfo info, TOptions options,
@@ -161,6 +181,7 @@ public sealed class AssetManager
     {
         lock (PoolGate)
         {
+            ObjectDisposedException.ThrowIf(_onRetired != null, this);
             if (_providers.TryGetValue(key, out var existing))
                 return createHandle((TProvider)existing);
 
@@ -187,7 +208,8 @@ public sealed class AssetManager
             provider.AbortOperation();
         }
 
-        if (_autoUnloadBundleWhenUnused) UnloadUnusedAssets();
+        if (_providers.Count == 0 && _onRetired != null) _onRetired();
+        else if (_autoUnloadBundleWhenUnused) UnloadUnusedAssets();
     }
 
     private void TryDestroyIdleProviders()
@@ -294,6 +316,7 @@ public sealed class AssetManager
         var info = ResolveByGuid(guid, typeof(SceneDataProvider));
         lock (PoolGate)
         {
+            ObjectDisposedException.ThrowIf(_onRetired != null, this);
             string key = BuildProviderKey(info);
             if (_providers.TryGetValue(key, out var existing))
                 return ((SceneDataProvider)existing).ReadAsync();

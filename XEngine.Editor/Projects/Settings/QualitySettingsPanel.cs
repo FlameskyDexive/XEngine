@@ -35,12 +35,18 @@ public sealed class QualitySettingsPanel : ProjectSettingsBase
     public override void Apply()
     {
         QualitySettings.AnisotropicFiltering = AnisotropicFiltering;
-        QualitySettings.SetPipelineOverride(QualitySettings.QualityTier.Preview, Resolve(PreviewPipeline));
-        QualitySettings.SetPipelineOverride(QualitySettings.QualityTier.Full, Resolve(FullPipeline));
+        ApplyPipelineOverrides();
 
         // Re-resolve the assignment chain; the Graphics settings may apply before or after this
         // panel depending on load order, and GraphicsSettings.ApplyPipeline is idempotent.
         EditorRegistries.GetSettings<GraphicsSettings>().ApplyPipeline();
+    }
+
+    internal void ApplyPipelineOverrides()
+    {
+        bool ready = !Runtime.Application.IsEditor || Runtime.AssetDatabase.Current != null;
+        QualitySettings.SetPipelineOverride(QualitySettings.QualityTier.Preview, ready ? Resolve(PreviewPipeline) : null);
+        QualitySettings.SetPipelineOverride(QualitySettings.QualityTier.Full, ready ? Resolve(FullPipeline) : null);
     }
 
     public override void ResetToDefaults()

@@ -1,0 +1,6 @@
+{
+  "name": "XEngine.Burst.Runtime",
+  "references": ["XEngine.Runtime", "XEngine.Collections.Runtime", "XEngine.Mathematics.Runtime"],
+  "includePlatforms": [], "excludePlatforms": [], "allowUnsafeCode": true,
+  "autoReferenced": false, "overrideReferences": false
+}

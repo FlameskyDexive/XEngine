@@ -125,13 +125,23 @@ public static class BrowserAssetHost
         return hasContent;
     }
 
-    public static void AddPackageFile(string path, byte[] data)
+    public static void AddPackageFile(string path, byte[] data) =>
+        AddPackageFile(path, data, takeOwnership: false);
+
+    /// <summary>
+    /// Mounts an in-memory package. Transfer ownership only for fresh, exclusive
+    /// arrays. The caller must then never write to or pool the array again.
+    /// </summary>
+    public static void AddPackageFile(string path, byte[] data, bool takeOwnership)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(data);
         if (Package == null || FileSystem == null)
             InstallPackage();
-        Package!.Add(path, data);
+        if (takeOwnership)
+            Package!.AddOwned(path, data);
+        else
+            Package!.Add(path, data);
     }
 
     public static void Shutdown()

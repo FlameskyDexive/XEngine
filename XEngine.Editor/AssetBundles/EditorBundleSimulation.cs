@@ -6,6 +6,8 @@ using System.Text.Json;
 using XEngine.Editor.AssetBundles.BuildPipeline;
 using XEngine.Editor.AssetBundles.Builder;
 using XEngine.Editor.AssetBundles.Collector;
+using XEngine.Editor.Build.PlatformCache;
+using XEngine.Editor.Build.Profiles;
 using XEngine.Editor.Projects;
 using XEngine.Runtime;
 using XEngine.Runtime.AssetBundles;
@@ -67,13 +69,14 @@ internal sealed class EditorBundleSimulation : IDisposable
             throw new InvalidOperationException("AssetBundleCollector must explicitly collect the active scene.");
         bool reused = EditorSimulationCache.Prepare(cacheRoot, Convert.ToHexString(hash.GetHashAndReset()), buildOutput =>
         {
+            var transform = BuildWorldPages.BundleTransform(buildOutput, WorldPageArtifacts.Store(Project.Current!),
+                collections, handheld: false, compressMeshes, simulate: true);
             for (int i = 0; i < setting.Packages.Count; i++)
                 AssetBundleBuilder.Build(setting.Packages[i], new Builder.AssetBundleBuildOptions
                 {
                     OutputRoot = buildOutput, Platform = AssetBundlePlatform.Any,
                     PrecollectedCollection = collections[i],
-                    PayloadTransform = compressMeshes
-                        ? (_, payload) => Build.Profiles.BuildMeshVertexCompression.Transform(payload) : null,
+                    PayloadTransform = transform,
                 });
         });
         var provider = new DirectoryAssetStreamProvider(output);

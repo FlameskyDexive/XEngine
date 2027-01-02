@@ -1,0 +1,266 @@
+{
+  "$id": 1,
+  "$type": "XEngine.GAS.GameplayEffectAsset, XEngine.GAS.Runtime",
+  "EffectName": "Burning",
+  "Description": "Periodic fire DoT stacking up to 3x; 4th stack overflows into Ignite Explosion.",
+  "DurationPolicy": 1L,
+  "Duration": {
+    "Value": 6F,
+    "UseCurve": false,
+    "ScalingCurve": NULL,
+    "MultiplyByCurve": true
+  },
+  "DurationCalculation": NULL,
+  "Period": 1F,
+  "ExecutePeriodicEffectOnApplication": true,
+  "PeriodExecutionEffect": {
+    "AssetID": "00000000-0000-0000-0000-000000000000"
+  },
+  "Modifiers": {
+    "$id": 2,
+    "$values": [
+      {
+        "$id": 3,
+        "Attribute": {
+          "Set": "Combat",
+          "Attr": "IncomingDamage"
+        },
+        "Operation": 0L,
+        "Magnitude": {
+          "Value": 18F,
+          "UseCurve": false,
+          "ScalingCurve": NULL,
+          "MultiplyByCurve": true
+        },
+        "Calculation": {
+          "$id": 4,
+          "$type": "XEngine.GAS.StackCountMMC, XEngine.GAS.Runtime",
+          "CoefficientPerStack": 1F,
+          "BaseOffset": 0F,
+          "MultiplyWithBaseMagnitude": true,
+          "StackCurve": NULL
+        },
+        "CalculationAsset": {
+          "AssetID": "00000000-0000-0000-0000-000000000000"
+        },
+        "SourceTagRequirements": {
+          "RequireTags": {
+            "Tags": [
+
+            ]
+          },
+          "IgnoreTags": {
+            "Tags": [
+
+            ]
+          },
+          "TagQuery": NULL
+        },
+        "TargetTagRequirements": {
+          "RequireTags": {
+            "Tags": [
+
+            ]
+          },
+          "IgnoreTags": {
+            "Tags": [
+
+            ]
+          },
+          "TagQuery": NULL
+        }
+      }
+    ]
+  },
+  "Executions": {
+    "$id": 5,
+    "$values": [
+
+    ]
+  },
+  "ExecutionAssets": {
+    "$id": 6,
+    "$values": [
+
+    ]
+  },
+  "Tags": {
+    "$id": 7,
+    "AssetTags": {
+      "Tags": [
+        "State.Debuff.Burn"
+      ]
+    },
+    "GrantedTags": {
+      "Tags": [
+        "State.Debuff.Burn"
+      ]
+    },
+    "ApplicationSourceTags": {
+      "RequireTags": {
+        "Tags": [
+
+        ]
+      },
+      "IgnoreTags": {
+        "Tags": [
+
+        ]
+      },
+      "TagQuery": NULL
+    },
+    "ApplicationTargetTags": {
+      "RequireTags": {
+        "Tags": [
+
+        ]
+      },
+      "IgnoreTags": {
+        "Tags": [
+
+        ]
+      },
+      "TagQuery": NULL
+    },
+    "OngoingSourceTags": {
+      "RequireTags": {
+        "Tags": [
+
+        ]
+      },
+      "IgnoreTags": {
+        "Tags": [
+
+        ]
+      },
+      "TagQuery": NULL
+    },
+    "OngoingTargetTags": {
+      "RequireTags": {
+        "Tags": [
+
+        ]
+      },
+      "IgnoreTags": {
+        "Tags": [
+
+        ]
+      },
+      "TagQuery": NULL
+    },
+    "RemovalTargetTags": {
+      "RequireTags": {
+        "Tags": [
+
+        ]
+      },
+      "IgnoreTags": {
+        "Tags": [
+
+        ]
+      },
+      "TagQuery": NULL
+    },
+    "RemoveEffectsWithTags": {
+      "Tags": [
+
+      ]
+    },
+    "ApplicationImmunityTags": {
+      "Tags": [
+
+      ]
+    }
+  },
+  "Stacking": {
+    "$id": 8,
+    "StackingType": 2L,
+    "StackCode": "Arena.Burning",
+    "LimitCount": 3,
+    "DurationRefreshPolicy": 1L,
+    "PeriodResetPolicy": 0L,
+    "ExpirationPolicy": 0L,
+    "DenyOverflowApplication": true,
+    "ClearStackOnOverflow": true,
+    "OverflowEffectAssets": {
+      "$id": 9,
+      "$values": [
+
+      ]
+    },
+    "RuntimeOverflowEffects": {
+      "$id": 10,
+      "$values": [
+
+      ]
+    }
+  },
+  "CueTags": {
+    "Tags": [
+
+    ]
+  },
+  "CueOnExecute": {
+    "$id": 11,
+    "$values": [
+
+    ]
+  },
+  "CueDurational": {
+    "$id": 12,
+    "$values": [
+
+    ]
+  },
+  "CueOnAdd": {
+    "$id": 13,
+    "$values": [
+
+    ]
+  },
+  "CueOnRemove": {
+    "$id": 14,
+    "$values": [
+
+    ]
+  },
+  "CueOnActivate": {
+    "$id": 15,
+    "$values": [
+
+    ]
+  },
+  "CueOnDeactivate": {
+    "$id": 16,
+    "$values": [
+
+    ]
+  },
+  "CueOnImmunity": {
+    "$id": 17,
+    "$values": [
+
+    ]
+  },
+  "RoutineExpirationEffects": {
+    "$id": 18,
+    "$values": [
+
+    ]
+  },
+  "PrematureExpirationEffects": {
+    "$id": 19,
+    "$values": [
+
+    ]
+  },
+  "GrantedAbilities": {
+    "$id": 20,
+    "$values": [
+
+    ]
+  },
+  "AssetPath": "",
+  "AssetID": "00000000-0000-0000-0000-000000000000",
+  "Name": "GE_Burning"
+}

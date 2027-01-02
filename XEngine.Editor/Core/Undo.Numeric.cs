@@ -53,7 +53,7 @@ public static partial class Undo
     }
 
     private static bool IsLiveComponent(MonoBehaviour component) => !component.IsDisposed
-        && ReferenceEquals(component.Scene, Scene.Current)
+        && component.Scene is { IsDisposed: false }
         && ReferenceEquals(FindComponent(component.Identifier), component);
 
     private sealed class MultiComponentTargets
@@ -214,11 +214,13 @@ public static partial class Undo
     {
         private readonly MonoBehaviour _target;
         private readonly ComponentNumericDelta _delta;
+        private readonly string _description;
         internal bool Active { get; private set; } = true;
 
-        internal ComponentDrag(MonoBehaviour target)
+        internal ComponentDrag(MonoBehaviour target, string description = "Edit Collider")
         {
             _target = target;
+            _description = string.IsNullOrWhiteSpace(description) ? "Edit Component" : description;
             _delta = new(target);
             _delta.CaptureBefore();
             TrackAssetEdit(this);
@@ -244,8 +246,8 @@ public static partial class Undo
             if (cancel) _delta.Cancel();
             else if (!Application.IsPlaying)
             {
-                PushStep(new UndoStep("Edit Collider", [_delta.Record()]));
-                EditorSceneManager.MarkDirty();
+                PushStep(new UndoStep(_description, [_delta.Record()]));
+                EditorSceneManager.MarkSceneDirty(_target.Scene);
                 _delta.Notify(CurrentProvenance);
             }
         }
@@ -285,22 +287,48 @@ public static partial class Undo
         }
     }
 
-    private sealed class NumericDeltaRecord(object target, EchoObject before, EchoObject after) : UndoRecord
+    private sealed class NumericDeltaRecord : UndoRecord
     {
-        private readonly PropertyRecord _target = new(target, before, after);
-        private readonly EchoObject _undo = EchoObject.CreateDelta(after, before);
-        private readonly EchoObject _redo = EchoObject.CreateDelta(before, after);
-        private readonly HashSet<string> _fields = ChangedRootFields(before, after);
+        private readonly Guid _componentId;
+        private readonly WeakReference<object>? _fallbackRef;
+        private readonly EchoObject _undo;
+        private readonly EchoObject _redo;
+        private readonly HashSet<string> _fields;
+
+        public NumericDeltaRecord(object target, EchoObject before, EchoObject after)
+        {
+            if (target is MonoBehaviour mb)
+                _componentId = mb.Identifier;
+            else
+                _fallbackRef = new WeakReference<object>(target);
+            _undo = EchoObject.CreateDelta(after, before);
+            _redo = EchoObject.CreateDelta(before, after);
+            _fields = ChangedRootFields(before, after);
+        }
+
         public override void PerformUndo() => Restore(_undo);
         public override void PerformRedo() => Restore(_redo);
+
+        private object? ResolveTarget()
+        {
+            if (_componentId != Guid.Empty)
+                return FindComponent(_componentId);
+            if (_fallbackRef != null && _fallbackRef.TryGetTarget(out var obj))
+            {
+                if (obj is EngineObject eo && eo.IsDisposed) return null;
+                return obj;
+            }
+            return null;
+        }
+
         private void Restore(EchoObject delta)
         {
-            var live = _target.ResolveTarget();
+            var live = ResolveTarget();
             if (live == null) return;
             var state = Serializer.Serialize(live.GetType(), live);
             CopyFieldsFromEcho(live, live.GetType(), EchoObject.ApplyDelta(state, delta), _fields);
-            (live as EngineObject)?.OnValidate();
         }
+
         private static HashSet<string> ChangedRootFields(EchoObject from, EchoObject to)
         {
             var fields = new HashSet<string>();

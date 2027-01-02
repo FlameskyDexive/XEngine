@@ -41,6 +41,23 @@ public static class ProfilerTelemetrySampler
             capabilities |= ProfilerTelemetryCapabilities.GpuFrameTimestampSample;
         }
 
+        long rhiBytes = 0;
+        long vramBudget = 0;
+        ProfilerMetricSource rhiSource = ProfilerMetricSource.Unavailable;
+        ProfilerMetricSource budgetSource = ProfilerMetricSource.Unavailable;
+        if (device != null && device.TryCaptureMemorySnapshot(out RhiMemorySnapshot rhiSnap))
+        {
+            rhiBytes = Math.Max(0, rhiSnap.TotalAllocatedBytes);
+            rhiSource = ProfilerMetricSource.Rhi;
+            capabilities |= ProfilerTelemetryCapabilities.RhiMemory;
+            if (rhiSnap.AdapterBudgetBytes > 0)
+            {
+                vramBudget = rhiSnap.AdapterBudgetBytes;
+                budgetSource = ProfilerMetricSource.Rhi;
+                capabilities |= ProfilerTelemetryCapabilities.AdapterVramBudget;
+            }
+        }
+
         return new ProfilerTelemetryFrame(
             DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             frameIndex,
@@ -48,16 +65,16 @@ public static class ProfilerTelemetrySampler
             gpuFrameTimeMs,
             workingSetBytes,
             managedHeapBytes,
-            RhiMemoryBytes: 0,
-            AdapterVramBudgetBytes: 0,
+            RhiMemoryBytes: rhiBytes,
+            AdapterVramBudgetBytes: vramBudget,
             device?.Backend ?? GraphicsBackend.Null,
             target,
             capabilities,
             processCpuSource,
             workingSetSource,
             ProfilerMetricSource.Runtime,
-            ProfilerMetricSource.Unavailable,
-            ProfilerMetricSource.Unavailable);
+            rhiSource,
+            budgetSource);
     }
 
     internal static void ResetForTests()

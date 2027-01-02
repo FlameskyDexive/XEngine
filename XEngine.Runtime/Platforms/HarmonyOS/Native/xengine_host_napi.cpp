@@ -32,6 +32,7 @@ enum class LifecycleEventType : uint8_t {
     SetResumed,
     FocusChanged,
     DisplayOrientationChanged,
+    SafeAreaInsetsChanged,
     Destroy,
 };
 
@@ -51,6 +52,10 @@ struct QueuedLifecycleEvent {
     int32_t height = 0;
     bool resumed = false;
     int32_t orientation = 0;
+    int32_t inset_left = 0;
+    int32_t inset_top = 0;
+    int32_t inset_right = 0;
+    int32_t inset_bottom = 0;
 };
 
 struct QueuedKeyEvent {
@@ -737,6 +742,18 @@ void DrainLifecycleEventsLocked(std::unique_lock<std::mutex>& guard)
                     xengine_player_set_display_orientation(g_host.player, event.orientation);
                 }
                 break;
+            case LifecycleEventType::SafeAreaInsetsChanged:
+                if (g_host.player != nullptr) {
+                    xengine_player_set_safe_area_insets(
+                        g_host.player,
+                        event.inset_left,
+                        event.inset_top,
+                        event.inset_right,
+                        event.inset_bottom,
+                        event.width,
+                        event.height);
+                }
+                break;
             case LifecycleEventType::FocusChanged:
                 if (g_host.player != nullptr) {
                     xengine_player_focus(g_host.player, event.resumed ? 1 : 0);
@@ -1257,6 +1274,39 @@ napi_value SetDisplayOrientation(napi_env env, napi_callback_info info)
     return BooleanResult(env, true);
 }
 
+// ArkTS reports HarmonyOS avoid-area (status bar, navigation indicator, cutout) insets in view pixels.
+napi_value SetSafeAreaInsets(napi_env env, napi_callback_info info)
+{
+    size_t argument_count = 6;
+    napi_value arguments[6] = {nullptr};
+    int32_t values[6] = {0};
+    if (napi_get_cb_info(env, info, &argument_count, arguments, nullptr, nullptr) != napi_ok ||
+        argument_count != 6) {
+        return Throw(env, "setSafeAreaInsets requires six integer arguments (left, top, right, bottom, width, height).");
+    }
+    for (size_t i = 0; i < 6; ++i) {
+        if (napi_get_value_int32(env, arguments[i], &values[i]) != napi_ok) {
+            return Throw(env, "setSafeAreaInsets arguments must be integers.");
+        }
+    }
+
+    std::lock_guard<std::mutex> guard(g_host.mutex);
+    if (g_host.player == nullptr) {
+        return BooleanResult(env, false);
+    }
+    QueuedLifecycleEvent ev{};
+    ev.type = LifecycleEventType::SafeAreaInsetsChanged;
+    ev.inset_left = values[0];
+    ev.inset_top = values[1];
+    ev.inset_right = values[2];
+    ev.inset_bottom = values[3];
+    ev.width = values[4];
+    ev.height = values[5];
+    EnqueueLifecycleLocked(ev);
+    SignalPlayerWorkerLocked();
+    return BooleanResult(env, true);
+}
+
 napi_value Init(napi_env env, napi_value exports)
 {
     napi_property_descriptor descriptors[] = {
@@ -1272,6 +1322,7 @@ napi_value Init(napi_env env, napi_value exports)
         {"setTextInput", nullptr, SetTextInput, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"endTextInput", nullptr, EndTextInput, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setDisplayOrientation", nullptr, SetDisplayOrientation, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setSafeAreaInsets", nullptr, SetSafeAreaInsets, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     if (napi_define_properties(
             env,

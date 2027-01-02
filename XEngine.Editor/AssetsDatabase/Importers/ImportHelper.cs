@@ -68,6 +68,10 @@ public static class ImportHelper
                 && TryReadGuid(prefabIdTag, out Guid prefabGuid))
                 deps.Add(prefabGuid);
 
+            if (echo.TryGet("BasePrefabAssetId", out var basePrefabIdTag)
+                && TryReadGuid(basePrefabIdTag, out Guid basePrefabGuid))
+                deps.Add(basePrefabGuid);
+
             // An inline VideoClip names its media file by SourceGuid instead of AssetID.
             if (echo.TryGet("SourceGuid", out var mediaIdTag)
                 && echo.TryGet("SourceExtension", out _)

@@ -62,25 +62,33 @@ public class GraphicsFrameBuffer
 
     private GraphicsFrameBuffer(Attachment[] attachments, uint width, uint height, bool submitCreate)
     {
-        int numTextures = attachments.Length;
-        if (numTextures < 0 || numTextures > Graphics.MaxFramebufferColorAttachments)
-            throw new Exception("[FrameBuffer] Invalid number of textures! [0-" + Graphics.MaxFramebufferColorAttachments + "]");
+        // The device limit applies to color outputs. A depth attachment is
+        // independent, including when the host exposes a single color slot.
+        int colors = 0, depths = 0;
+        foreach (ref readonly var attachment in attachments.AsSpan())
+        {
+            if (attachment.IsDepth) depths++;
+            else colors++;
+        }
+        if (colors > Graphics.MaxFramebufferColorAttachments || depths > 1)
+            throw new ArgumentException($"[FrameBuffer] Got {colors} colors and {depths} depth attachments. " +
+                $"Device supports {Graphics.MaxFramebufferColorAttachments} colors and one depth.", nameof(attachments));
 
         _attachments = attachments;
         _ownerDevice = Graphics.Device;
         SampleCount = ResolveSampleCount(attachments);
-        NumOfAttachments = (uint)numTextures;
+        NumOfAttachments = (uint)attachments.Length;
         Width = width;
         Height = height;
         Handle = 0;
 
-        // SubmitAndWait so the completeness check throws at construction
-        // instead of on a later render-thread tick.
+        // Run the completeness check at construction. An inline WebGPU
+        // framebuffer only creates views and needs no GPU completion fence.
         if (submitCreate)
         {
             using var cmd = Graphics.GetCommandBuffer("GraphicsFrameBuffer.Create");
             cmd.EncodeCreateFramebuffer(this);
-            Graphics.SubmitAndWait(cmd);
+            Graphics.SubmitResourceCommand(cmd);
         }
     }
 

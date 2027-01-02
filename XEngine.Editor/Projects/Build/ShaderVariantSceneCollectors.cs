@@ -3,7 +3,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.Loader;
 
+using XEngine.Editor.Projects.Scripting;
 using XEngine.Runtime;
 using XEngine.Runtime.Resources;
 
@@ -40,6 +42,20 @@ public static class ShaderVariantSceneCollectors
             return;
         lock (Gate)
             Collectors.Remove(collector);
+    }
+
+    [OnAssemblyUnload]
+    internal static void ClearCollectibleForReload()
+    {
+        lock (Gate)
+        {
+            for (int i = Collectors.Count - 1; i >= 0; i--)
+            {
+                AssemblyLoadContext? alc = AssemblyLoadContext.GetLoadContext(Collectors[i].GetType().Assembly);
+                if (alc != null && alc.IsCollectible)
+                    Collectors.RemoveAt(i);
+            }
+        }
     }
 
     internal static void CollectAll(Scene scene, string scenePath, ShaderVariantSceneSink sink)

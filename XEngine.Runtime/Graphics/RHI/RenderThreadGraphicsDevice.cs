@@ -53,6 +53,7 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
         CreateSurface,
         DestroySurface,
         ResizeSurface,
+        CaptureMemorySnapshot,
         Shutdown,
     }
 
@@ -62,12 +63,14 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
         public ExceptionDispatchInfo? Error;
         public bool BoolResult;
         public ulong UlongResult;
+        public object? ObjectResult;
 
         public void Rearm()
         {
             Error = null;
             BoolResult = false;
             UlongResult = 0;
+            ObjectResult = null;
             Done.Reset();
         }
     }
@@ -215,12 +218,43 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
     public long DroppedGpuCommandTimings => _gpuCommandTimings.Dropped + _inner.DroppedGpuCommandTimings;
     public bool TryDequeueGpuCommandTiming(out GpuCommandTiming timing) => _gpuCommandTimings.TryRead(out timing);
 
+    public bool TryCaptureMemorySnapshot(out RhiMemorySnapshot snapshot)
+    {
+        snapshot = default;
+        if (_shutdown || _threadExited || !IsInitialized)
+            return false;
+        if (Thread.CurrentThread == _thread)
+            return _inner.TryCaptureMemorySnapshot(out snapshot);
+
+        JobCompletion completion = RentCompletion();
+        try
+        {
+            TryEnqueue(new Job(JobKind.CaptureMemorySnapshot, completion: completion));
+            completion.Done.Wait();
+            if (completion.Error != null)
+                return false;
+            if (completion.BoolResult && completion.ObjectResult is RhiMemorySnapshot snap)
+            {
+                snapshot = snap;
+                return true;
+            }
+            return false;
+        }
+        finally
+        {
+            ReturnCompletion(completion);
+        }
+    }
+
     // ─────────────────────── Frame lifecycle ───────────────────────
 
     // Both native Metal and MoltenVK attach a layer to the Cocoa view. AppKit needs this
     // on the window thread for both the main window and detached editor panels.
-    private bool CreateSurfaceOnWindowThread => OperatingSystem.IsMacOS()
-        && Backend is GraphicsBackend.Vulkan or GraphicsBackend.Metal;
+    // Resolve the native window and configure the initial WebGPU surface on
+    // its owner thread before starting any queued rendering to that window.
+    private bool CreateSurfaceOnWindowThread =>
+        (OperatingSystem.IsMacOS() && Backend is GraphicsBackend.Vulkan or GraphicsBackend.Metal) ||
+        (OperatingSystem.IsWindows() && Backend == GraphicsBackend.WebGPU);
 
     public void Initialize(IWindowSurface? surface)
     {
@@ -326,14 +360,20 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
         RunSync(new Job(JobKind.Resize, x: width, y: height));
     }
 
-    public void Execute(CommandBuffer commandBuffer, bool wait)
+    public void Execute(CommandBuffer commandBuffer, bool wait) =>
+        ExecuteCore(commandBuffer, waitForWorker: wait, waitForGpu: wait);
+
+    internal void ExecuteResourceCommand(CommandBuffer commandBuffer) =>
+        ExecuteCore(commandBuffer, waitForWorker: true, waitForGpu: false);
+
+    private void ExecuteCore(CommandBuffer commandBuffer, bool waitForWorker, bool waitForGpu)
     {
         ArgumentNullException.ThrowIfNull(commandBuffer);
         if (commandBuffer._inPool)
             throw new InvalidOperationException("CommandBuffer has already been submitted (it's in the pool).");
         if (IsOnRenderThread)
         {
-            _inner.Execute(commandBuffer, wait);
+            _inner.Execute(commandBuffer, waitForGpu);
             return;
         }
 
@@ -345,11 +385,11 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
 
         if (_shutdown || _threadExited)
         {
-            _inner.Execute(commandBuffer, wait);
+            _inner.Execute(commandBuffer, waitForGpu);
             return;
         }
 
-        if (!wait)
+        if (!waitForWorker)
         {
             if (!TryEnqueue(new Job(JobKind.Execute, cmd: commandBuffer)))
                 _inner.Execute(commandBuffer, wait: false);
@@ -359,9 +399,9 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
         JobCompletion completion = RentCompletion();
         try
         {
-            if (!TryEnqueue(new Job(JobKind.Execute, cmd: commandBuffer, completion: completion, x: 1)))
+            if (!TryEnqueue(new Job(JobKind.Execute, cmd: commandBuffer, completion: completion, x: waitForGpu ? 1 : 0)))
             {
-                _inner.Execute(commandBuffer, wait: true);
+                _inner.Execute(commandBuffer, waitForGpu);
                 return;
             }
             completion.Done.Wait();
@@ -371,6 +411,14 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
         {
             ReturnCompletion(completion);
         }
+    }
+
+    // CPU-only FIFO barrier. No queue idle or new frame fence is required
+    // before retiring managed objects referenced by previously encoded draws.
+    internal void DrainSubmittedCommands()
+    {
+        if (!IsOnRenderThread && !_threadExited && !_shutdown)
+            RunSync(new Job(JobKind.Barrier));
     }
 
     public void WaitIdle()
@@ -594,8 +642,13 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
         Interlocked.CompareExchange(ref _pendingError, ExceptionDispatchInfo.Capture(ex), null);
     }
 
+    private static readonly Profiling.ProfilerMarker s_rtBeginFrameMarker = new(Profiling.ProfilerCategory.Render, "RenderThread.BeginFrame");
+    private static readonly Profiling.ProfilerMarker s_rtExecuteMarker = new(Profiling.ProfilerCategory.Render, "RenderThread.Execute");
+    private static readonly Profiling.ProfilerMarker s_rtEndFrameMarker = new(Profiling.ProfilerCategory.Render, "RenderThread.EndFrame");
+
     private void RenderThreadLoop()
     {
+        Profiling.ProfilerFrames.RegisterThread("Render Thread");
         var batch = _inner as IQueuedCommandBatch;
         Job next = default;
         bool buffered = false;
@@ -674,28 +727,41 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
                 ((PipelineWarmup)job.Payload!).Execute(_inner);
                 break;
             case JobKind.Execute:
-                Interlocked.Increment(ref _executedCommandBuffers);
-                _inner.Execute(job.Cmd!, wait: job.X != 0);
+                using (s_rtExecuteMarker.Auto())
+                {
+                    Interlocked.Increment(ref _executedCommandBuffers);
+                    _inner.Execute(job.Cmd!, wait: job.X != 0);
+                }
                 break;
             case JobKind.BeginFrame:
-                _inner.BeginFrame();
+                using (s_rtBeginFrameMarker.Auto())
+                    _inner.BeginFrame();
                 break;
             case JobKind.EndFrame:
-                _inner.EndFrame();
-                PublishTimestampFrame();
+                using (s_rtEndFrameMarker.Auto())
+                {
+                    _inner.EndFrame();
+                    PublishTimestampFrame();
+                }
                 break;
             case JobKind.BeginFrameSurface:
-                if (completion != null)
-                    completion.BoolResult = _lifecycle!.BeginFrame(job.Surface);
-                else
-                    _lifecycle!.BeginFrame(job.Surface);
+                using (s_rtBeginFrameMarker.Auto())
+                {
+                    if (completion != null)
+                        completion.BoolResult = _lifecycle!.BeginFrame(job.Surface);
+                    else
+                        _lifecycle!.BeginFrame(job.Surface);
+                }
                 break;
             case JobKind.EndFrameSurface:
-                if (completion != null)
-                    completion.BoolResult = _lifecycle!.EndFrame(job.Surface);
-                else
-                    _lifecycle!.EndFrame(job.Surface);
-                PublishTimestampFrame();
+                using (s_rtEndFrameMarker.Auto())
+                {
+                    if (completion != null)
+                        completion.BoolResult = _lifecycle!.EndFrame(job.Surface);
+                    else
+                        _lifecycle!.EndFrame(job.Surface);
+                    PublishTimestampFrame();
+                }
                 break;
             case JobKind.Initialize:
                 _inner.Initialize(job.Payload as IWindowSurface);
@@ -728,6 +794,16 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
                     bool ok = _lifecycle!.ResizePresentationSurface(job.Surface, job.X, job.Y);
                     if (completion != null)
                         completion.BoolResult = ok;
+                    break;
+                }
+            case JobKind.CaptureMemorySnapshot:
+                {
+                    bool ok = _inner.TryCaptureMemorySnapshot(out RhiMemorySnapshot snap);
+                    if (completion != null)
+                    {
+                        completion.BoolResult = ok;
+                        completion.ObjectResult = ok ? snap : null;
+                    }
                     break;
                 }
             case JobKind.Shutdown:

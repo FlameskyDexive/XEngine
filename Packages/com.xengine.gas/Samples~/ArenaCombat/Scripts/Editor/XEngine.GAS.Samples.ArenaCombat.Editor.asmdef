@@ -1,0 +1,15 @@
+{
+  "name": "XEngine.GAS.Samples.ArenaCombat.Editor",
+  "rootNamespace": "XEngine.GAS.Samples.ArenaCombat.Editor",
+  "references": [
+    "XEngine.GAS.Runtime",
+    "XEngine.GAS.Editor",
+    "XEngine.GAS.Samples.ArenaCombat"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "autoReferenced": true
+}

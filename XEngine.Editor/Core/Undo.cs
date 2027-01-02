@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 using XEngine.Data.Provenance;
 using XEngine.Echo;
@@ -9,14 +10,16 @@ using XEngine.Editor.GUI.SceneView;
 using XEngine.PaperUI;
 using XEngine.Runtime;
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.SceneManagement;
 using XEngine.Vector;
 
 namespace XEngine.Editor.Core;
 
 /// <summary>
 /// Central undo/redo system for the editor.
-/// Supports property changes (via Echo serialization), structural changes (create/delete GO),
-/// and generic action-based undo via lambdas.
+/// Supports property changes (via Echo serialization & delta compaction), structural changes
+/// (create/delete GO/Component, reparenting), asset-GUID edits, integer transaction groups,
+/// save-point dirty tracking, and generic action-based undo.
 /// </summary>
 public static partial class Undo
 {
@@ -27,62 +30,204 @@ public static partial class Undo
     private abstract class UndoRecord
     {
         public virtual bool AffectsScene => true;
+        public virtual long EstimatedBytes => 128;
+        public virtual Scene? GetAffectedScene() => null;
+        public virtual bool TargetsObject(object identifier) => false;
+        public virtual bool TargetsSceneOnly(Scene scene) => false;
+        public virtual void Compact() { }
         public abstract void PerformUndo();
         public abstract void PerformRedo();
     }
 
     /// <summary>
-    /// Records a property change on a serializable object (typically MonoBehaviour).
-    /// Stores before/after EchoObject snapshots. Restores by copying fields onto the live object.
-    /// Tracks targets by Identifier (Guid) so records survive destroy/recreate cycles.
+    /// Records a property change on a serializable object (MonoBehaviour, GameObject, standalone
+    /// EngineObject asset, or plain object). Tracks targets by Identifier/AssetID so records survive
+    /// destroy/recreate and asset reload cycles. Compacts full snapshots into Echo deltas once the
+    /// step is no longer eligible for coalescing.
     /// </summary>
     private class PropertyRecord : UndoRecord
     {
         public Type TargetType;
-        public EchoObject BeforeState;
-        public EchoObject AfterState;
+        public EchoObject? BeforeState;
+        public EchoObject? AfterState;
+        public EchoObject? UndoDelta;
+        public EchoObject? RedoDelta;
+        public bool ForceCompleteSnapshot;
 
-        // Identifier-based tracking for MonoBehaviour targets
+        // Identifier-based tracking for MonoBehaviour / GameObject / standalone Asset targets
         public Guid ComponentIdentifier;
-        // Fallback for non-MonoBehaviour targets (plain objects)
+        public Guid GameObjectIdentifier;
+        public Guid AssetGuid;
+        // Fallback for plain objects or fast live cache for assets
         public WeakReference<object>? FallbackRef;
+        private readonly WeakReference<Scene>? _ownerScene;
+        private readonly bool _affectsScene;
+        private long _estimatedBytes;
 
-        public PropertyRecord(object target, EchoObject before, EchoObject after)
+        public override bool AffectsScene => _affectsScene;
+        public override long EstimatedBytes => _estimatedBytes;
+
+        public PropertyRecord(object target, EchoObject before, EchoObject after, bool forceCompleteSnapshot = false)
         {
             TargetType = target.GetType();
             BeforeState = before;
             AfterState = after;
+            ForceCompleteSnapshot = forceCompleteSnapshot;
 
             if (target is MonoBehaviour mb)
+            {
                 ComponentIdentifier = mb.Identifier;
+                _affectsScene = true;
+                if (mb.Scene != null) _ownerScene = new WeakReference<Scene>(mb.Scene);
+            }
+            else if (target is GameObject go)
+            {
+                GameObjectIdentifier = go.Identifier;
+                _affectsScene = true;
+                if (go.Scene != null) _ownerScene = new WeakReference<Scene>(go.Scene);
+            }
+            else if (target is Scene directScene)
+            {
+                _affectsScene = true;
+                _ownerScene = new WeakReference<Scene>(directScene);
+                FallbackRef = new WeakReference<object>(directScene);
+            }
+            else if (target is EngineObject eo && eo.AssetID != Guid.Empty)
+            {
+                AssetGuid = eo.AssetID;
+                _affectsScene = false;
+                FallbackRef = new WeakReference<object>(target);
+            }
             else
             {
-                ComponentIdentifier = Guid.Empty;
+                _affectsScene = false;
                 FallbackRef = new WeakReference<object>(target);
+            }
+
+            RecomputeBytes();
+        }
+
+        public void RecomputeBytes()
+        {
+            long bytes = 160;
+            if (BeforeState != null) bytes += EstimateEchoBytes(BeforeState);
+            if (AfterState != null) bytes += EstimateEchoBytes(AfterState);
+            if (UndoDelta != null) bytes += EstimateEchoBytes(UndoDelta);
+            if (RedoDelta != null) bytes += EstimateEchoBytes(RedoDelta);
+            _estimatedBytes = bytes;
+        }
+
+        public override void Compact()
+        {
+            if (ForceCompleteSnapshot || BeforeState == null || AfterState == null) return;
+            if (BeforeState.TagType != EchoType.Compound || AfterState.TagType != EchoType.Compound) return;
+            try
+            {
+                EchoObject undoDelta = EchoObject.CreateDelta(AfterState, BeforeState);
+                EchoObject redoDelta = EchoObject.CreateDelta(BeforeState, AfterState);
+                long deltaBytes = EstimateEchoBytes(undoDelta) + EstimateEchoBytes(redoDelta);
+                long fullBytes = EstimateEchoBytes(BeforeState) + EstimateEchoBytes(AfterState);
+                if (deltaBytes < fullBytes)
+                {
+                    UndoDelta = undoDelta;
+                    RedoDelta = redoDelta;
+                    BeforeState = null;
+                    AfterState = null;
+                    RecomputeBytes();
+                }
+            }
+            catch
+            {
+                // Keep full snapshots if delta computation fails for an exotic custom structure.
             }
         }
 
-        public override void PerformUndo() => RestoreState(BeforeState);
-        public override void PerformRedo() => RestoreState(AfterState);
+        public override Scene? GetAffectedScene()
+        {
+            if (!_affectsScene) return null;
+            if (ComponentIdentifier != Guid.Empty && FindComponentByIdentifier(ComponentIdentifier) is { Scene: { IsDisposed: false } s1 })
+                return s1;
+            if (GameObjectIdentifier != Guid.Empty && FindGO(GameObjectIdentifier) is { Scene: { IsDisposed: false } s2 })
+                return s2;
+            if (_ownerScene != null && _ownerScene.TryGetTarget(out var scene) && !scene.IsDisposed)
+                return scene;
+            return null;
+        }
+
+        public override bool TargetsObject(object identifier)
+        {
+            if (identifier is MonoBehaviour mb)
+                return ComponentIdentifier != Guid.Empty && ComponentIdentifier == mb.Identifier;
+            if (identifier is GameObject go)
+            {
+                if (GameObjectIdentifier != Guid.Empty && GameObjectIdentifier == go.Identifier) return true;
+                if (ComponentIdentifier != Guid.Empty && go.GetComponentByIdentifier(ComponentIdentifier) != null) return true;
+                return false;
+            }
+            if (identifier is EngineObject eo && eo.AssetID != Guid.Empty && AssetGuid == eo.AssetID)
+                return true;
+            if (FallbackRef != null && FallbackRef.TryGetTarget(out var obj) && ReferenceEquals(obj, identifier))
+                return true;
+            return false;
+        }
+
+        public override bool TargetsSceneOnly(Scene scene)
+        {
+            if (!_affectsScene) return false;
+            if (_ownerScene != null && _ownerScene.TryGetTarget(out var owned))
+                return ReferenceEquals(owned, scene);
+            return false;
+        }
+
+        public override void PerformUndo() => RestoreState(isRedo: false);
+        public override void PerformRedo() => RestoreState(isRedo: true);
 
         public object? ResolveTarget()
         {
             if (ComponentIdentifier != Guid.Empty)
                 return FindComponentByIdentifier(ComponentIdentifier);
+            if (GameObjectIdentifier != Guid.Empty)
+                return FindGO(GameObjectIdentifier);
             if (FallbackRef != null && FallbackRef.TryGetTarget(out var fallback))
             {
-                if (fallback is EngineObject eo && eo.IsDisposed) return null;
-                return fallback;
+                if (fallback is EngineObject eo)
+                {
+                    if (!eo.IsDisposed) return fallback;
+                }
+                else
+                {
+                    return fallback;
+                }
+            }
+            if (AssetGuid != Guid.Empty)
+            {
+                EngineObject? loaded = AssetDatabase.Get(AssetGuid);
+                if (loaded != null && !loaded.IsDisposed)
+                {
+                    FallbackRef = new WeakReference<object>(loaded);
+                    return loaded;
+                }
             }
             return null;
         }
 
-        private void RestoreState(EchoObject state)
+        private void RestoreState(bool isRedo)
         {
             var target = ResolveTarget();
             if (target == null) return;
 
+            EchoObject? state = isRedo ? AfterState : BeforeState;
+            if (state == null)
+            {
+                EchoObject? delta = isRedo ? RedoDelta : UndoDelta;
+                if (delta == null) return;
+                EchoObject current = SerializeForUndo(target);
+                state = EchoObject.ApplyDelta(current, delta);
+            }
+
             CopyFieldsFromEcho(target, TargetType, state);
+            if (AssetGuid != Guid.Empty && target is EngineObject assetObj)
+                NotifyAssetUndoRedo(AssetGuid, assetObj);
         }
     }
 
@@ -95,13 +240,51 @@ public static partial class Undo
         public Action UndoAction;
         public Action RedoAction;
         private readonly bool _affectsScene;
-        public override bool AffectsScene => _affectsScene;
+        private readonly WeakReference<Scene>? _ownerScene;
+        private readonly Guid _targetGuid;
+        private readonly WeakReference<object>? _targetObject;
+        private readonly long _estimatedBytes;
 
-        public ActionRecord(Action undo, Action redo, bool affectsScene = true)
+        public override bool AffectsScene => _affectsScene;
+        public override long EstimatedBytes => _estimatedBytes;
+
+        public ActionRecord(Action undo, Action redo, bool affectsScene = true, Scene? ownerScene = null,
+            Guid targetGuid = default, object? targetObject = null, long estimatedBytes = 256)
         {
             UndoAction = undo;
             RedoAction = redo;
             _affectsScene = affectsScene;
+            if (ownerScene != null) _ownerScene = new WeakReference<Scene>(ownerScene);
+            _targetGuid = targetGuid;
+            if (targetObject != null) _targetObject = new WeakReference<object>(targetObject);
+            _estimatedBytes = estimatedBytes > 0 ? estimatedBytes : 256;
+        }
+
+        public override Scene? GetAffectedScene()
+        {
+            if (!_affectsScene) return null;
+            if (_ownerScene != null && _ownerScene.TryGetTarget(out var scene) && !scene.IsDisposed)
+                return scene;
+            return null;
+        }
+
+        public override bool TargetsObject(object identifier)
+        {
+            if (_targetGuid != Guid.Empty)
+            {
+                if (identifier is GameObject go && go.Identifier == _targetGuid) return true;
+                if (identifier is MonoBehaviour mb && mb.Identifier == _targetGuid) return true;
+                if (identifier is EngineObject eo && eo.AssetID == _targetGuid) return true;
+            }
+            if (_targetObject != null && _targetObject.TryGetTarget(out var obj) && ReferenceEquals(obj, identifier))
+                return true;
+            return false;
+        }
+
+        public override bool TargetsSceneOnly(Scene scene)
+        {
+            if (!_affectsScene) return false;
+            return _ownerScene != null && _ownerScene.TryGetTarget(out var owned) && ReferenceEquals(owned, scene);
         }
 
         public override void PerformUndo() => UndoAction();
@@ -114,19 +297,68 @@ public static partial class Undo
     /// </summary>
     private class UndoStep
     {
+        public long StepId;
+        public int Group;
         public string Description;
         public List<UndoRecord> Records;
         /// <summary>True if this step contains ONLY PropertyRecords and can be coalesced with the next.</summary>
         public bool IsCoalescable;
         /// <summary>When this step was created/last coalesced (milliseconds).</summary>
         public long Timestamp;
+        public long EstimatedBytes;
+        public bool AffectsScene;
+        public List<WeakReference<Scene>>? AffectedScenes;
 
-        public UndoStep(string description, List<UndoRecord> records, bool isCoalescable = false)
+        public UndoStep(string description, List<UndoRecord> records, bool isCoalescable = false, int group = -1)
         {
+            StepId = ++s_nextStepId;
+            Group = group >= 0 ? group : s_currentGroup;
             Description = description;
             Records = records;
             IsCoalescable = isCoalescable;
             Timestamp = Environment.TickCount64;
+            RefreshMetadata();
+        }
+
+        public void RefreshMetadata()
+        {
+            long bytes = 128;
+            bool affectsScene = false;
+            List<WeakReference<Scene>>? scenes = null;
+            for (int i = 0; i < Records.Count; i++)
+            {
+                UndoRecord rec = Records[i];
+                bytes += rec.EstimatedBytes;
+                if (rec.AffectsScene)
+                {
+                    affectsScene = true;
+                    Scene? s = rec.GetAffectedScene();
+                    if (s != null && !s.IsDisposed)
+                    {
+                        scenes ??= new List<WeakReference<Scene>>(2);
+                        bool dup = false;
+                        for (int j = 0; j < scenes.Count; j++)
+                        {
+                            if (scenes[j].TryGetTarget(out var existing) && ReferenceEquals(existing, s))
+                            {
+                                dup = true;
+                                break;
+                            }
+                        }
+                        if (!dup) scenes.Add(new WeakReference<Scene>(s));
+                    }
+                }
+            }
+            EstimatedBytes = bytes;
+            AffectsScene = affectsScene;
+            AffectedScenes = scenes;
+        }
+
+        public void Compact()
+        {
+            for (int i = 0; i < Records.Count; i++)
+                Records[i].Compact();
+            RefreshMetadata();
         }
     }
 
@@ -164,6 +396,22 @@ public static partial class Undo
 
     public static int MaxSteps { get; set; } = 100;
 
+    /// <summary>Maximum approximate memory budget across the undo/redo stacks (default 64 MiB).</summary>
+    public static long MaxMemoryBytes { get; set; } = 64L * 1024 * 1024;
+
+    private static long s_nextStepId;
+    private static int s_currentGroup = 1;
+    private static string? s_currentGroupName;
+    private static bool s_groupCoalesceBroken;
+
+    private sealed class SavePointState
+    {
+        public long CleanStepId;
+        public bool Invalidated;
+    }
+
+    private static readonly ConditionalWeakTable<Scene, SavePointState> s_sceneSavePoints = new();
+
     // ================================================================
     //  Events
     // ================================================================
@@ -171,11 +419,76 @@ public static partial class Undo
     /// <summary>Fires after an undo or redo operation completes.</summary>
     public static event Action? OnUndoRedo;
 
+    private static readonly Dictionary<Type, FieldInfo[]> s_serializableFieldCache = new();
+    private static int s_interactiveGateDepth;
+    private static bool s_interactiveGateAllowed = true;
+
+    internal sealed class UndoStackSnapshot
+    {
+        private readonly List<UndoStep> _undoSteps;
+        private readonly List<UndoStep> _redoSteps;
+        internal UndoStackSnapshot()
+        {
+            _undoSteps = new List<UndoStep>(_undoStack);
+            _redoSteps = new List<UndoStep>(_redoStack);
+        }
+        internal void RestoreToCurrent()
+        {
+            _undoStack.AddRange(_undoSteps);
+            _redoStack.AddRange(_redoSteps);
+        }
+    }
+
+    internal static UndoStackSnapshot CaptureAndClearStack()
+    {
+        FlushPendingRecords();
+        var snap = new UndoStackSnapshot();
+        Clear();
+        return snap;
+    }
+
+    internal static void RestoreStack(UndoStackSnapshot? snapshot)
+    {
+        Clear();
+        snapshot?.RestoreToCurrent();
+    }
+
+    internal readonly struct InteractiveSnapshotGateScope : IDisposable
+    {
+        private readonly bool _prevAllowed;
+        internal InteractiveSnapshotGateScope(bool allowSnapshots)
+        {
+            _prevAllowed = s_interactiveGateAllowed;
+            s_interactiveGateDepth++;
+            s_interactiveGateAllowed = allowSnapshots;
+        }
+        public void Dispose()
+        {
+            s_interactiveGateDepth = Math.Max(0, s_interactiveGateDepth - 1);
+            s_interactiveGateAllowed = _prevAllowed;
+        }
+    }
+
+    /// <summary>
+    /// Scopes <see cref="SnapshotIfInteracting"/> while an Inspector/Properties panel draws, so input
+    /// in other panels sharing the same Paper surface (e.g. orbiting SceneView or dragging Hierarchy)
+    /// does not trigger redundant double Echo serializations on every inspected component.
+    /// </summary>
+    internal static InteractiveSnapshotGateScope PushInteractiveSnapshotGate(bool allowSnapshots)
+        => new(allowSnapshots);
+
     [OnAssemblyUnload]
     internal static void ClearUndoEventsForReload()
     {
         CompleteAssetEdits(cancel: true);
+        s_serializableFieldCache.Clear();
+        s_interactiveGateDepth = 0;
+        s_interactiveGateAllowed = true;
         OnUndoRedo = null;
+        UndoRedoEvent = null;
+        WillFlushUndoRecord = null;
+        PostprocessModifications = null;
+        OnAssetUndoRedo = null;
         _onPropertyChanged = null;
         _onPropertyChangedHasSubscribers = false;
     }
@@ -290,7 +603,7 @@ public static partial class Undo
 
         if (!_pendingSnapshots.ContainsKey(target))
         {
-            var before = Serializer.Serialize(target.GetType(), target);
+            var before = SerializeForUndo(target);
             _pendingSnapshots[target] = before;
         }
     }
@@ -357,6 +670,9 @@ public static partial class Undo
     /// </summary>
     public static void SnapshotIfInteracting(object target, Paper? paper)
     {
+        // When an Inspector/Properties panel explicitly scoped its input gate and is NOT receiving
+        // pointer or keyboard interaction, skip background snapshots triggered by other panels.
+        if (s_interactiveGateDepth > 0 && !s_interactiveGateAllowed) return;
         // Asset-modal gestures own their own field transaction. Serializing a background
         // renderer would capture its inline runtime Material and duplicate the color edit.
         if (paper != null && HasAssetModalInput(paper)) return;
@@ -414,10 +730,11 @@ public static partial class Undo
             return;
         }
         Guid id = go.Identifier;
+        Scene? ownerScene = go.Scene;
         Action undo = () => { var g = FindGO(id); if (g != null) apply(g, oldValue); };
         Action redo = () => { var g = FindGO(id); if (g != null) apply(g, newValue); };
-        if (coalesce) RegisterCoalescableAction(description, undo, redo);
-        else RegisterAction(description, undo, redo);
+        if (coalesce) RegisterCoalescableAction(description, undo, redo, affectsScene: true, ownerScene: ownerScene, targetGuid: id);
+        else _pendingActions.Add((description, new ActionRecord(undo, redo, affectsScene: true, ownerScene: ownerScene, targetGuid: id)));
     }
 
     /// <summary>
@@ -425,29 +742,35 @@ public static partial class Undo
     /// same description and is within the time window. Use for continuous text input (Name fields, etc.).
     /// The undo lambda is kept from the FIRST action; the redo lambda is updated to the LATEST.
     /// </summary>
-    public static void RegisterCoalescableAction(string description, Action undo, Action redo)
+    public static void RegisterCoalescableAction(string description, Action undo, Action redo, bool affectsScene = true)
+        => RegisterCoalescableAction(description, undo, redo, affectsScene, ownerScene: null, targetGuid: Guid.Empty);
+
+    private static void RegisterCoalescableAction(string description, Action undo, Action redo, bool affectsScene, Scene? ownerScene, Guid targetGuid)
     {
         if (Application.IsPlaying) return;
 
         // Check if we can coalesce with the top of the undo stack
-        if (_pendingActions.Count == 0 && _undoStack.Count > 0)
+        if (!s_groupCoalesceBroken && _pendingActions.Count == 0 && _undoStack.Count > 0 && s_transaction == null)
         {
             var prev = _undoStack[^1];
-            if (prev.Description == description
+            if (prev.Group == s_currentGroup
+                && prev.Description == description
                 && prev.Records.Count == 1
-                && prev.Records[0] is ActionRecord
+                && prev.Records[0] is ActionRecord prevAction
+                && prevAction.AffectsScene == affectsScene
                 && Environment.TickCount64 - prev.Timestamp <= CoalesceWindowMs)
             {
                 // Update redo to latest value, keep original undo
-                prev.Records[0] = new ActionRecord(((ActionRecord)prev.Records[0]).UndoAction, redo);
+                prev.Records[0] = new ActionRecord(prevAction.UndoAction, redo, affectsScene, ownerScene ?? prevAction.GetAffectedScene(), targetGuid);
                 prev.Timestamp = Environment.TickCount64;
+                prev.RefreshMetadata();
                 _redoStack.Clear();
                 return;
             }
         }
 
-        // Can't coalesce push as normal action but mark as coalescable
-        _pendingActions.Add((description, new ActionRecord(undo, redo)));
+        // Can't coalesce push as normal action
+        _pendingActions.Add((description, new ActionRecord(undo, redo, affectsScene, ownerScene, targetGuid)));
     }
 
     /// <summary>
@@ -543,14 +866,15 @@ public static partial class Undo
         var goId = go.Identifier;
         var parentId = go.Parent?.Identifier ?? Guid.Empty;
         var siblingIndex = go.Parent != null ? go.Parent.Children.IndexOf(go) : go.Scene?.GetRootIndex(go) ?? -1;
+        Scene? ownerScene = go.Scene;
 
         return new ActionRecord(
             undo: () =>
             {
-                var scene = Scene.Current;
-                if (scene == null) return;
-                var target = FindGameObjectByIdentifier(scene, goId);
+                var target = FindGO(goId);
                 if (target == null) return;
+                var scene = target.Scene ?? ResolveScene(ownerScene);
+                if (scene == null) return;
 
                 if (Selection.IsSelected(target))
                     Selection.Clear();
@@ -559,17 +883,22 @@ public static partial class Undo
                     scene.Remove(child);
                 scene.Remove(target);
                 target.Dispose();
+                EditorSceneManager.MarkSceneDirty(scene);
             },
             redo: () =>
             {
-                var scene = Scene.Current;
+                var scene = ResolveScene(ownerScene);
                 if (scene == null) return;
 
                 if (Recreate(scene, serialized, parentId, siblingIndex) is not { } restored) return;
 
                 Selection.Select(restored);
-                EditorSceneManager.MarkDirty();
-            });
+                EditorSceneManager.MarkSceneDirty(scene);
+            },
+            affectsScene: true,
+            ownerScene: ownerScene,
+            targetGuid: goId,
+            estimatedBytes: EstimateEchoBytes(serialized) + 256);
     }
 
     /// <summary>Recreate a serialized object under its parent, between its former siblings.</summary>
@@ -604,38 +933,48 @@ public static partial class Undo
         if (Application.IsPlaying) return;
         if (go == null) return;
 
+        var pair = CreateDestroyObjectActions(go);
+        if (pair.HasValue)
+            RegisterAction(description, pair.Value.undo, pair.Value.redo);
+    }
+
+    internal static (Action undo, Action redo)? CreateDestroyObjectActions(GameObject go)
+    {
+        if (go == null) return null;
+
         // Serialize the entire GO tree before destruction
         var serialized = Serializer.Serialize(typeof(object), go);
         var parentId = go.Parent?.Identifier ?? Guid.Empty;
         var siblingIndex = go.Parent != null ? go.Parent.Children.IndexOf(go) : go.Scene?.GetRootIndex(go) ?? -1;
         var goId = go.Identifier;
+        Scene? ownerScene = go.Scene;
 
-        RegisterAction(description,
+        return (
             undo: () =>
             {
-                var scene = Scene.Current;
+                var scene = ResolveScene(ownerScene);
                 if (scene == null) return;
 
                 if (Recreate(scene, serialized, parentId, siblingIndex) is not { } restored) return;
 
                 Selection.Select(restored);
-                EditorSceneManager.MarkDirty();
+                EditorSceneManager.MarkSceneDirty(scene);
             },
             redo: () =>
             {
-                var scene = Scene.Current;
-                if (scene == null) return;
-                var target = FindGameObjectByIdentifier(scene, goId);
+                var target = FindGO(goId);
                 if (target == null) return;
+                var scene = target.Scene ?? ResolveScene(ownerScene);
+                if (scene == null) return;
 
                 if (Selection.IsSelected(target))
-                    Selection.Clear();
+                    Selection.RemoveFromSelection(target);
 
                 foreach (var child in target.GetChildrenDeep().ToList())
                     scene.Remove(child);
                 scene.Remove(target);
                 target.Dispose();
-                EditorSceneManager.MarkDirty();
+                EditorSceneManager.MarkSceneDirty(scene);
             });
     }
 
@@ -790,8 +1129,8 @@ public static partial class Undo
         _redoStack.Add(step);
         TrimStack(_redoStack);
 
-        MarkStepSceneDirty(step);
-        OnUndoRedo?.Invoke();
+        UpdateDirtyStateForStep(step);
+        RaiseUndoRedoNotifications(step, isRedo: false);
     }
 
     public static void PerformRedo()
@@ -824,14 +1163,105 @@ public static partial class Undo
         _undoStack.Add(step);
         TrimStack(_undoStack);
 
-        MarkStepSceneDirty(step);
+        UpdateDirtyStateForStep(step);
+        RaiseUndoRedoNotifications(step, isRedo: true);
+    }
+
+    private static void RaiseUndoRedoNotifications(UndoStep step, bool isRedo)
+    {
+        var info = new UndoRedoInfo(step.Description, step.Group, isRedo);
+        try { UndoRedoEvent?.Invoke(in info); }
+        catch (Exception ex) { Runtime.Debug.LogWarning($"UndoRedoEvent subscriber threw: {ex.Message}"); }
         OnUndoRedo?.Invoke();
     }
 
-    private static void MarkStepSceneDirty(UndoStep step)
+    private static void UpdateDirtyStateForStep(UndoStep step)
     {
-        for (int i = 0; i < step.Records.Count; i++)
-            if (step.Records[i].AffectsScene) { EditorSceneManager.MarkDirty(); return; }
+        if (!step.AffectsScene) return;
+        bool updatedAny = false;
+        if (step.AffectedScenes != null)
+        {
+            for (int i = 0; i < step.AffectedScenes.Count; i++)
+            {
+                if (step.AffectedScenes[i].TryGetTarget(out var scene) && !scene.IsDisposed && SceneManager.IsSceneLoaded(scene))
+                {
+                    ApplySceneDirtyFromSavePoint(scene);
+                    updatedAny = true;
+                }
+            }
+        }
+        if (!updatedAny && Scene.Current is { IsDisposed: false } active)
+            ApplySceneDirtyFromSavePoint(active);
+    }
+
+    private static void ApplySceneDirtyFromSavePoint(Scene scene)
+    {
+        if (s_sceneSavePoints.TryGetValue(scene, out var savePoint) && !savePoint.Invalidated)
+        {
+            long currentTop = GetLatestStepIdAffectingScene(scene);
+            if (currentTop == savePoint.CleanStepId)
+            {
+                EditorSceneManager.SetSceneDirty(scene, false);
+                return;
+            }
+        }
+        EditorSceneManager.MarkSceneDirty(scene);
+    }
+
+    private static long GetLatestStepIdAffectingScene(Scene scene)
+    {
+        for (int i = _undoStack.Count - 1; i >= 0; i--)
+        {
+            UndoStep step = _undoStack[i];
+            if (!step.AffectsScene) continue;
+            if (step.AffectedScenes == null || step.AffectedScenes.Count == 0)
+            {
+                if (ReferenceEquals(scene, Scene.Current))
+                    return step.StepId;
+                continue;
+            }
+            for (int j = 0; j < step.AffectedScenes.Count; j++)
+            {
+                if (step.AffectedScenes[j].TryGetTarget(out var s) && ReferenceEquals(s, scene))
+                    return step.StepId;
+            }
+        }
+        return 0;
+    }
+
+    internal static void MarkSceneSaved(Scene? scene)
+    {
+        if (scene == null || scene.IsDisposed) return;
+        FlushPendingRecords();
+        long topId = GetLatestStepIdAffectingScene(scene);
+        SavePointState state = s_sceneSavePoints.GetOrCreateValue(scene);
+        state.CleanStepId = topId;
+        state.Invalidated = false;
+    }
+
+    internal static void PruneScene(Scene? scene)
+    {
+        if (scene == null) return;
+        PruneStackForScene(_undoStack, scene);
+        PruneStackForScene(_redoStack, scene);
+        s_sceneSavePoints.Remove(scene);
+    }
+
+    private static void PruneStackForScene(List<UndoStep> stack, Scene scene)
+    {
+        for (int i = stack.Count - 1; i >= 0; i--)
+        {
+            UndoStep step = stack[i];
+            for (int r = step.Records.Count - 1; r >= 0; r--)
+            {
+                if (step.Records[r].TargetsSceneOnly(scene))
+                    step.Records.RemoveAt(r);
+            }
+            if (step.Records.Count == 0)
+                stack.RemoveAt(i);
+            else
+                step.RefreshMetadata();
+        }
     }
 
     // ================================================================
@@ -860,12 +1290,16 @@ public static partial class Undo
         _undoStack.Clear();
         _redoStack.Clear();
         _pendingSnapshots.Clear();
+        _pendingExplicitRecords.Clear();
         _pendingActions.Clear();
         _pendingActionGroups.Clear();
         _pendingStructural.Clear();
         _pendingStructuralGroups.Clear();
         _isContinuous = false;
         _continuousStartState = null;
+        s_currentGroup = 1;
+        s_currentGroupName = null;
+        s_groupCoalesceBroken = false;
         s_ignoreInteractiveSnapshotAtVersion = long.MinValue;
         s_selectionMouseButtons = 0;
     }
@@ -876,6 +1310,15 @@ public static partial class Undo
 
     private static void FlushPendingRecords()
     {
+        if (WillFlushUndoRecord != null
+            && (_pendingSnapshots.Count > 0 || _pendingExplicitRecords.Count > 0
+                || _pendingActions.Count > 0 || _pendingActionGroups.Count > 0
+                || _pendingStructural.Count > 0 || _pendingStructuralGroups.Count > 0))
+        {
+            try { WillFlushUndoRecord.Invoke(); }
+            catch (Exception ex) { Runtime.Debug.LogWarning($"Undo: WillFlushUndoRecord threw: {ex.Message}"); }
+        }
+
         // Flush deferred structural operations first (serializes created GOs now that components are
         // added). Each record is guarded and the pending lists are always cleared: this runs at the
         // top of every BeginGui, so a component whose serialization throws must cost one log line,
@@ -943,7 +1386,12 @@ public static partial class Undo
             PushStep(new UndoStep(desc, [record], isCoalescable: false));
         _pendingActions.Clear();
 
-        // If explicit actions were registered this frame, discard property snapshots.
+        // Flush explicit RecordObject / RegisterCompleteObjectUndo / RegisterFullObjectHierarchyUndo
+        // entries. Unlike implicit Inspector auto-snapshots, explicit recordings are NEVER dropped by
+        // same-frame actions or structural operations.
+        FlushExplicitObjectRecords();
+
+        // If explicit actions were registered this frame, discard implicit property snapshots.
         // The actions already handle their changes the Snapshot diff would create duplicates
         // (e.g., Component Enabled toggle: RegisterAction changes _enabled, Snapshot also detects it).
         if (hasActions)
@@ -959,7 +1407,7 @@ public static partial class Undo
         // provenance-bearing delta is raised via OnPropertyChanged for the journal (A2) / MCP (B3).
         var propertyRecords = new List<PropertyRecord>();
         var changeEvents = _onPropertyChangedHasSubscribers ? new List<PropertyChangedEventArgs>() : null;
-        bool sceneChanged = false;
+        HashSet<Scene>? dirtyScenes = null;
 
         try
         {
@@ -971,14 +1419,19 @@ public static partial class Undo
 
                 try
                 {
-                    var after = Serializer.Serialize(target.GetType(), target);
+                    var after = SerializeForUndo(target);
 
                     if (!before.Equals(after))
                     {
+                        if (!AllowPropertyModification(target, "Modify Properties", before, after))
+                            continue;
                         propertyRecords.Add(new PropertyRecord(target, before, after));
                         var targetScene = target is MonoBehaviour component ? component.Scene
-                            : target is GameObject gameObject ? gameObject.Scene : null;
-                        if (targetScene != null && ReferenceEquals(targetScene, Scene.Current)) sceneChanged = true;
+                            : target is GameObject gameObject ? gameObject.Scene
+                            : target is Scene directScene ? directScene : null;
+                        if (targetScene != null && !targetScene.IsDisposed
+                            && (SceneManager.IsSceneLoaded(targetScene) || ReferenceEquals(targetScene, Scene.Current)))
+                            (dirtyScenes ??= new HashSet<Scene>()).Add(targetScene);
 
                         // Only build the structured delta + provenance when someone is listening, so the
                         // editor pays zero cost when the journal / MCP server aren't attached.
@@ -1007,9 +1460,10 @@ public static partial class Undo
             _pendingSnapshots.Clear();
         }
 
-        // PropertyGrid setters mutate components directly. Creating an Undo step alone does not
-        // dirty the scene; also notify on coalesced changes while it is already dirty.
-        if (sceneChanged) EditorSceneManager.MarkDirty();
+        // PropertyGrid setters mutate components directly. Mark each mutated scene dirty specifically.
+        if (dirtyScenes != null)
+            foreach (Scene dirtyScene in dirtyScenes)
+                EditorSceneManager.MarkSceneDirty(dirtyScene);
 
         // Raise change events (outside the snapshot loop so handlers can't observe mid-iteration state).
         if (changeEvents is not null)
@@ -1034,23 +1488,27 @@ public static partial class Undo
         }
         else if (propertyRecords.Count > 0)
         {
-            PushStep(new UndoStep("Modify Properties", propertyRecords.Cast<UndoRecord>().ToList(), isCoalescable: true));
+            var records = new List<UndoRecord>(propertyRecords.Count);
+            for (int i = 0; i < propertyRecords.Count; i++) records.Add(propertyRecords[i]);
+            PushStep(new UndoStep("Modify Properties", records, isCoalescable: true));
         }
     }
 
     /// <summary>
     /// Try to merge new property records into the previous undo step.
     /// Uses time-based coalescing: merges if same targets, continuous edit chain,
-    /// and the previous step was created/updated within 300ms.
+    /// same integer group, and the previous step was created/updated within 300ms.
     /// </summary>
     private const long CoalesceWindowMs = 300;
 
-    private static bool TryCoalesce(List<PropertyRecord> newRecords)
+    private static bool TryCoalesce(List<PropertyRecord> newRecords, string? expectedDescription = null)
     {
-        if (_undoStack.Count == 0 || s_transaction != null) return false;
+        if (s_groupCoalesceBroken || _undoStack.Count == 0 || s_transaction != null) return false;
 
         var prev = _undoStack[^1];
         if (!prev.IsCoalescable) return false;
+        if (prev.Group != s_currentGroup) return false;
+        if (expectedDescription != null && prev.Description != expectedDescription) return false;
         if (prev.Records.Count != newRecords.Count) return false;
 
         // Time-based: only coalesce within the time window
@@ -1061,11 +1519,20 @@ public static partial class Undo
         {
             if (prev.Records[i] is not PropertyRecord prevPR) return false;
             var newPR = newRecords[i];
+            if (prevPR.AfterState == null || newPR.BeforeState == null) return false;
 
-            // Same target? Compare by identifier for MonoBehaviour, by fallback ref for others
+            // Same target? Compare by identifier/AssetGuid or fallback reference
             if (prevPR.ComponentIdentifier != Guid.Empty || newPR.ComponentIdentifier != Guid.Empty)
             {
                 if (prevPR.ComponentIdentifier != newPR.ComponentIdentifier) return false;
+            }
+            else if (prevPR.GameObjectIdentifier != Guid.Empty || newPR.GameObjectIdentifier != Guid.Empty)
+            {
+                if (prevPR.GameObjectIdentifier != newPR.GameObjectIdentifier) return false;
+            }
+            else if (prevPR.AssetGuid != Guid.Empty || newPR.AssetGuid != Guid.Empty)
+            {
+                if (prevPR.AssetGuid != newPR.AssetGuid) return false;
             }
             else
             {
@@ -1080,17 +1547,23 @@ public static partial class Undo
 
         // Coalesce: update AfterState and refresh timestamp
         for (int i = 0; i < newRecords.Count; i++)
-            ((PropertyRecord)prev.Records[i]).AfterState = newRecords[i].AfterState;
+        {
+            var prevPR = (PropertyRecord)prev.Records[i];
+            prevPR.AfterState = newRecords[i].AfterState;
+            prevPR.RecomputeBytes();
+        }
         prev.Timestamp = now;
+        prev.RefreshMetadata();
         return true;
     }
 
     /// <summary>Merge a grouped action step into the previous step when it matches (continuous edits).</summary>
     private static bool TryCoalesceActionGroup(UndoStep step)
     {
-        if (_undoStack.Count == 0 || s_transaction != null) return false;
+        if (s_groupCoalesceBroken || _undoStack.Count == 0 || s_transaction != null) return false;
 
         var prev = _undoStack[^1];
+        if (prev.Group != s_currentGroup) return false;
         if (prev.Description != step.Description) return false;
         if (prev.Records.Count != step.Records.Count) return false;
         if (Environment.TickCount64 - prev.Timestamp > CoalesceWindowMs) return false;
@@ -1100,8 +1573,13 @@ public static partial class Undo
 
         // Keep each original undo, adopt the latest redo.
         for (int i = 0; i < prev.Records.Count; i++)
-            prev.Records[i] = new ActionRecord(((ActionRecord)prev.Records[i]).UndoAction, ((ActionRecord)step.Records[i]).RedoAction);
+        {
+            var prevRec = (ActionRecord)prev.Records[i];
+            var nextRec = (ActionRecord)step.Records[i];
+            prev.Records[i] = new ActionRecord(prevRec.UndoAction, nextRec.RedoAction, prevRec.AffectsScene, prevRec.GetAffectedScene());
+        }
         prev.Timestamp = Environment.TickCount64;
+        prev.RefreshMetadata();
         return true;
     }
 
@@ -1110,18 +1588,77 @@ public static partial class Undo
         if (s_transaction != null)
         {
             s_transaction.Records.AddRange(step.Records);
+            s_transaction.RefreshMetadata();
             return;
         }
 
+        // Compact the previous top step into lightweight Echo deltas now that a new step is being
+        // pushed above it (the old top can never coalesce again).
+        if (_undoStack.Count > 0)
+            _undoStack[^1].Compact();
+
+        if (!string.IsNullOrEmpty(s_currentGroupName) && step.Group == s_currentGroup && step.Description == "Modify Properties")
+            step.Description = s_currentGroupName;
+
+        InvalidateBranchedSavePoints(step);
+
         _undoStack.Add(step);
         _redoStack.Clear(); // New action invalidates redo stack
+        s_groupCoalesceBroken = false;
         TrimStack(_undoStack);
+    }
+
+    private static void InvalidateBranchedSavePoints(UndoStep incomingStep)
+    {
+        if (!incomingStep.AffectsScene) return;
+        bool checkedAny = false;
+        if (incomingStep.AffectedScenes != null)
+        {
+            for (int i = 0; i < incomingStep.AffectedScenes.Count; i++)
+            {
+                if (incomingStep.AffectedScenes[i].TryGetTarget(out var scene) && !scene.IsDisposed)
+                {
+                    checkedAny = true;
+                    if (s_sceneSavePoints.TryGetValue(scene, out var sp) && !sp.Invalidated)
+                    {
+                        long curTop = GetLatestStepIdAffectingScene(scene);
+                        if (curTop < sp.CleanStepId)
+                            sp.Invalidated = true;
+                    }
+                }
+            }
+        }
+        if (!checkedAny && Scene.Current is { IsDisposed: false } active
+            && s_sceneSavePoints.TryGetValue(active, out var activeSp) && !activeSp.Invalidated)
+        {
+            long curTop = GetLatestStepIdAffectingScene(active);
+            if (curTop < activeSp.CleanStepId)
+                activeSp.Invalidated = true;
+        }
     }
 
     private static void TrimStack(List<UndoStep> stack)
     {
         while (stack.Count > MaxSteps)
             stack.RemoveAt(0);
+
+        if (MaxMemoryBytes > 0)
+        {
+            long total = CalculateTotalMemoryBytes();
+            while (total > MaxMemoryBytes && stack.Count > 1)
+            {
+                total -= stack[0].EstimatedBytes;
+                stack.RemoveAt(0);
+            }
+        }
+    }
+
+    private static long CalculateTotalMemoryBytes()
+    {
+        long total = 0;
+        for (int i = 0; i < _undoStack.Count; i++) total += _undoStack[i].EstimatedBytes;
+        for (int i = 0; i < _redoStack.Count; i++) total += _redoStack[i].EstimatedBytes;
+        return total;
     }
 
     // Fields that must never be overwritten by undo they are identity/internal state
@@ -1140,36 +1677,46 @@ public static partial class Undo
     };
 
     /// <summary>
-    /// Copy serializable fields from an EchoObject onto a live object.
-    /// Deserializes into a temp then copies fields, preserving the live reference.
-    /// Skips identity and internal state fields.
+    /// Copy serializable state from an EchoObject onto a live object, preserving its identity and
+    /// live reference. Uses <see cref="Serializer.DeserializeInto(EchoObject?, object)"/> for custom
+    /// <see cref="ISerializable"/> types (e.g. <see cref="AudioSource"/>, <see cref="AnimationClip"/>,
+    /// <see cref="GameObject"/>) whose private backing fields do not carry <c>[SerializeField]</c>.
     /// </summary>
     private static void CopyFieldsFromEcho(object target, Type type, EchoObject echo, IReadOnlySet<string>? fields = null)
     {
         try
         {
+            if (target is ISerializable)
+            {
+                Guid savedCompId = target is MonoBehaviour mb ? mb.Identifier : Guid.Empty;
+                Guid savedGoId = target is GameObject go ? go.Identifier : Guid.Empty;
+                Guid savedAssetId = target is EngineObject eo ? eo.AssetID : Guid.Empty;
+                string savedAssetPath = target is EngineObject eo2 ? eo2.AssetPath : string.Empty;
+
+                Serializer.DeserializeInto(echo, target);
+
+                if (target is MonoBehaviour mbAfter && savedCompId != Guid.Empty && mbAfter.Identifier != savedCompId)
+                    mbAfter.Identifier = savedCompId;
+                if (target is GameObject goAfter && savedGoId != Guid.Empty && goAfter.Identifier != savedGoId)
+                    goAfter.SetIdentifier(savedGoId);
+                if (target is EngineObject eoAfter)
+                {
+                    if (savedAssetId != Guid.Empty) eoAfter.AssetID = savedAssetId;
+                    if (!string.IsNullOrEmpty(savedAssetPath)) eoAfter.AssetPath = savedAssetPath;
+                    eoAfter.OnValidate();
+                }
+                return;
+            }
+
             var temp = Serializer.Deserialize(echo, type);
             if (temp == null) return;
-
-            // Walk up the hierarchy to get all serializable fields (matching Echo's behavior)
-            var currentType = type;
-            while (currentType != null && currentType != typeof(object))
+            try
             {
-                foreach (var field in currentType.GetFields(
-                    BindingFlags.Public |
-                    BindingFlags.NonPublic |
-                    BindingFlags.Instance |
-                    BindingFlags.DeclaredOnly))
+                FieldInfo[] cachedFields = GetCachedUndoFields(type);
+                for (int i = 0; i < cachedFields.Length; i++)
                 {
-                    // Skip identity/internal fields
-                    if (_undoSkipFields.Contains(field.Name)) continue;
+                    FieldInfo field = cachedFields[i];
                     if (fields != null && !fields.Contains(field.Name)) continue;
-
-                    bool shouldSerialize = field.IsPublic || field.GetCustomAttribute<Echo.SerializeFieldAttribute>() != null;
-                    bool shouldIgnore = field.GetCustomAttribute<Echo.SerializeIgnoreAttribute>() != null
-                                     || field.GetCustomAttribute<NonSerializedAttribute>() != null;
-                    if (!shouldSerialize || shouldIgnore) continue;
-
                     try
                     {
                         var value = field.GetValue(temp);
@@ -1180,13 +1727,49 @@ public static partial class Undo
                         // Skip fields that fail
                     }
                 }
-                currentType = currentType.BaseType;
             }
+            finally
+            {
+                if (temp is EngineObject tempEo && !ReferenceEquals(tempEo, target) && !tempEo.IsDisposed)
+                    tempEo.Dispose();
+            }
+
+            (target as EngineObject)?.OnValidate();
         }
         catch (Exception ex)
         {
             Runtime.Debug.LogWarning($"Failed to restore object state: {ex.Message}");
         }
+    }
+
+    private static FieldInfo[] GetCachedUndoFields(Type type)
+    {
+        if (s_serializableFieldCache.TryGetValue(type, out FieldInfo[]? cached))
+            return cached;
+
+        var list = new List<FieldInfo>();
+        var currentType = type;
+        while (currentType != null && currentType != typeof(object))
+        {
+            foreach (var field in currentType.GetFields(
+                BindingFlags.Public |
+                BindingFlags.NonPublic |
+                BindingFlags.Instance |
+                BindingFlags.DeclaredOnly))
+            {
+                if (_undoSkipFields.Contains(field.Name)) continue;
+                bool shouldSerialize = field.IsPublic || field.GetCustomAttribute<Echo.SerializeFieldAttribute>() != null;
+                bool shouldIgnore = field.GetCustomAttribute<Echo.SerializeIgnoreAttribute>() != null
+                                 || field.GetCustomAttribute<NonSerializedAttribute>() != null;
+                if (!shouldSerialize || shouldIgnore) continue;
+                list.Add(field);
+            }
+            currentType = currentType.BaseType;
+        }
+
+        cached = list.ToArray();
+        s_serializableFieldCache[type] = cached;
+        return cached;
     }
 
     /// <summary>
@@ -1244,29 +1827,67 @@ public static partial class Undo
     //  Identifier-Based Resolution (for undo lambdas)
     // ================================================================
 
+    private static Scene? ResolveScene(Scene? preferred)
+        => preferred is { IsDisposed: false, IsLoaded: true } ? preferred : Scene.Current;
+
     /// <summary>
-    /// Find a GameObject by identifier in the current scene. Returns null if not found.
-    /// Use this in undo/redo lambdas instead of capturing GO references directly.
+    /// Find a GameObject by identifier across all currently loaded scenes (including DontDestroyOnLoad).
+    /// Returns null if not found. Use this in undo/redo lambdas instead of capturing GO references directly.
     /// </summary>
     public static GameObject? FindGO(Guid identifier)
     {
-        var scene = Scene.Current;
-        if (scene == null) return null;
-        foreach (var root in scene.RootObjects)
+        for (int i = 0; i < SceneManager.SceneCount; i++)
         {
-            var found = root.FindChildByIdentifier(identifier);
+            Scene s = SceneManager.GetSceneAt(i);
+            if (s.IsDisposed || !s.IsLoaded) continue;
+            GameObject? found = FindGOInScene(s, identifier);
             if (found != null) return found;
         }
+
+        if (SceneManager.GetDontDestroyOnLoadScene() is { IsDisposed: false } ddol)
+        {
+            GameObject? found = FindGOInScene(ddol, identifier);
+            if (found != null) return found;
+        }
+
+        if (Scene.Current is { IsDisposed: false } current && !SceneManager.IsSceneLoaded(current))
+            return FindGOInScene(current, identifier);
+
         return null;
     }
 
+    private static GameObject? FindGOInScene(Scene scene, Guid identifier)
+    {
+        return scene.FindGameObjectByIdentifierFast(identifier);
+    }
+
     /// <summary>
-    /// Find a MonoBehaviour component by identifier across all GOs in the current scene.
+    /// Find a MonoBehaviour component by identifier across all GOs in all currently loaded scenes.
     /// </summary>
     public static MonoBehaviour? FindComponent(Guid identifier)
     {
-        var scene = Scene.Current;
-        if (scene == null) return null;
+        for (int i = 0; i < SceneManager.SceneCount; i++)
+        {
+            Scene s = SceneManager.GetSceneAt(i);
+            if (s.IsDisposed || !s.IsLoaded) continue;
+            MonoBehaviour? comp = FindComponentInScene(s, identifier);
+            if (comp != null) return comp;
+        }
+
+        if (SceneManager.GetDontDestroyOnLoadScene() is { IsDisposed: false } ddol)
+        {
+            MonoBehaviour? comp = FindComponentInScene(ddol, identifier);
+            if (comp != null) return comp;
+        }
+
+        if (Scene.Current is { IsDisposed: false } current && !SceneManager.IsSceneLoaded(current))
+            return FindComponentInScene(current, identifier);
+
+        return null;
+    }
+
+    private static MonoBehaviour? FindComponentInScene(Scene scene, Guid identifier)
+    {
         foreach (var go in scene.AllObjects)
         {
             var comp = go.GetComponentByIdentifier(identifier);
@@ -1278,5 +1899,5 @@ public static partial class Undo
     // Private alias used by PropertyRecord
     private static MonoBehaviour? FindComponentByIdentifier(Guid identifier) => FindComponent(identifier);
 
-    private static GameObject? FindGameObjectByIdentifier(Scene scene, Guid identifier) => FindGO(identifier);
+    private static GameObject? FindGameObjectByIdentifier(Scene scene, Guid identifier) => FindGOInScene(scene, identifier) ?? FindGO(identifier);
 }

@@ -11,7 +11,7 @@ namespace XEngine.Editor.Build.Android;
 /// <summary>Generates the NativeAOT-managed implementation of the stable Android player C ABI.</summary>
 internal static class AndroidNativeAotManagedPlayerSource
 {
-    internal const uint AbiVersion = 2u;
+    internal const uint AbiVersion = 3u;
     internal const string SourceFileName = "AndroidPlayerExports.cs";
 
     internal static string Create(AndroidPlayerProjectOptions options)
@@ -38,6 +38,7 @@ internal static class AndroidNativeAotManagedPlayerSource
             using System.Text.Json;
             using System.Threading;
             using System.Threading.Tasks;
+            using Microsoft.Win32.SafeHandles;
 
             using XEngine.Runtime;
             using XEngine.Runtime.AssetBundles;
@@ -65,6 +66,8 @@ internal static class AndroidNativeAotManagedPlayerSource
                 public delegate* unmanaged[Cdecl]<int, void*, int> SetPreferredOrientation;
                 public delegate* unmanaged[Cdecl]<int, int, void*, int> SetSoftKeyboard;
                 public delegate* unmanaged[Cdecl]<int, void*, int> SetTargetFrameRate;
+                public delegate* unmanaged[Cdecl]<byte*, int*, long*, long*, void*, int> OpenAssetFd;
+                public delegate* unmanaged[Cdecl]<int*, long*, long*, void*, int> OpenShaderPackageFd;
             }
 
             internal static unsafe class AndroidPlayerExports
@@ -583,6 +586,8 @@ internal static class AndroidNativeAotManagedPlayerSource
                     private readonly delegate* unmanaged[Cdecl]<int, void*, int> _setPreferredOrientation;
                     private readonly delegate* unmanaged[Cdecl]<int, int, void*, int> _setSoftKeyboard;
                     private readonly delegate* unmanaged[Cdecl]<int, void*, int> _setTargetFrameRate;
+                    private readonly delegate* unmanaged[Cdecl]<byte*, int*, long*, long*, void*, int> _openAssetFd;
+                    private readonly delegate* unmanaged[Cdecl]<int*, long*, long*, void*, int> _openShaderPackageFd;
 
                     private AssetVirtualFileSystem? _assetVfs;
                     private MaterializingAssetStreamProvider? _assetProvider;
@@ -608,12 +613,15 @@ internal static class AndroidNativeAotManagedPlayerSource
                         _setPreferredOrientation = args->SetPreferredOrientation;
                         _setSoftKeyboard = args->SetSoftKeyboard;
                         _setTargetFrameRate = args->SetTargetFrameRate;
+                        _openAssetFd = args->OpenAssetFd;
+                        _openShaderPackageFd = args->OpenShaderPackageFd;
 
                         try
                         {
             #if !XENGINE_ANDROID
                             XEngine.Runtime.Debug.OnLog += ForwardLog;
             #endif
+                            {{options.GraphicsStartup}}
                             Application.IsPlayerBuild = true;
                             Application.ConfigureRuntimePlatform(ApplicationRuntimePlatform.Android);
                             Application.ConfigurePlatformPaths(
@@ -625,6 +633,8 @@ internal static class AndroidNativeAotManagedPlayerSource
 
                             if ({{(includesShaderPackage ? "true" : "false")}})
                                 ConfigureShaderArtifacts();
+
+                            XEngine.Runtime.Resources.FontAsset.PrepareSystemCjkFallback();
 
                             if ({{(includesAssetPayload ? "true" : "false")}})
                                 ConfigureAssetHost(filesDir, cacheDir, noBackupDir);
@@ -688,6 +698,24 @@ internal static class AndroidNativeAotManagedPlayerSource
 
                     private void ConfigureShaderArtifacts()
                     {
+                        if (_openShaderPackageFd != null)
+                        {
+                            int fd = -1;
+                            long offset = 0;
+                            long fdLength = 0;
+                            if (_openShaderPackageFd(&fd, &offset, &fdLength, _context) == 0 && fd >= 0 && fdLength > 0)
+                            {
+                                var handle = new SafeFileHandle((nint)fd, ownsHandle: true);
+                                var sliceStream = new BoundedFileHandleStream(handle, offset, fdLength);
+                                IAssetStreamProvider fdProvider = ShaderPackArchive.OpenProvider(
+                                    sliceStream,
+                                    "Android res/raw/android_vulkan.xshaderpack");
+                                ShaderArtifactRuntimeLibrary.SkipPayloadChecksumVerification = true;
+                                ShaderArtifactRuntimeLibrary.Configure(fdProvider);
+                                return;
+                            }
+                        }
+
                         if (_readShaderPackage == null)
                             return;
                         byte* buffer = null;
@@ -712,7 +740,7 @@ internal static class AndroidNativeAotManagedPlayerSource
 
                     private void ConfigureAssetHost(string filesDir, string cacheDir, string noBackupDir)
                     {
-                        if (_readAsset == null)
+                        if (_readAsset == null && _openAssetFd == null)
                             return;
 
                         var source = new CallbackAssetStreamProvider(
@@ -772,7 +800,9 @@ internal static class AndroidNativeAotManagedPlayerSource
                                 _assetProvider,
                                 bundlePackageRoots,
                                 new Guid("{{defaultSceneGuid}}"),
-                                AssetBundlePlatform.Android)
+                                AssetBundlePlatform.Android,
+                                AssetPlayMode.Offline,
+                                verifyBundleIntegrity: false)
                                 ?? throw new InvalidDataException("Android AssetBundle payload has no packages.");
                         }
                         else
@@ -783,10 +813,27 @@ internal static class AndroidNativeAotManagedPlayerSource
 
                     private Stream? OpenNativeAsset(string path)
                     {
-                        if (_readAsset == null)
-                            return null;
                         string packagePath = path.Length == 0 ? "xengine" : "xengine/" + path;
                         byte[] utf8 = Encoding.UTF8.GetBytes(packagePath + "\0");
+                        if (_openAssetFd != null)
+                        {
+                            int fd = -1;
+                            long offset = 0;
+                            long fdLength = 0;
+                            int fdRc;
+                            fixed (byte* pathPtr = utf8)
+                            {
+                                fdRc = _openAssetFd(pathPtr, &fd, &offset, &fdLength, _context);
+                            }
+                            if (fdRc == 0 && fd >= 0 && fdLength >= 0)
+                            {
+                                var handle = new SafeFileHandle((nint)fd, ownsHandle: true);
+                                return new BoundedFileHandleStream(handle, offset, fdLength);
+                            }
+                        }
+
+                        if (_readAsset == null)
+                            return null;
                         byte* buffer = null;
                         long length = 0;
                         int rc;

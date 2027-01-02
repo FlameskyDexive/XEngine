@@ -10,9 +10,11 @@ using System.Threading.Tasks;
 
 using XEngine.Echo;
 using XEngine.Editor.Build.Profiles;
+using XEngine.Editor.Build.PlatformCache;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Scripting;
 using XEngine.Editor.Projects.Settings;
+using XEngine.Runtime.AssetStreaming;
 
 namespace XEngine.Editor.Build;
 
@@ -22,6 +24,23 @@ namespace XEngine.Editor.Build;
 /// </summary>
 public abstract class BuildPipeline
 {
+    private static readonly AsyncLocal<BuildReport?> s_activeBuildReport = new();
+
+    /// <summary>Active <see cref="BuildReport"/> for the in-progress build on the current async context, if any.</summary>
+    public static BuildReport? ActiveBuildReport => s_activeBuildReport.Value;
+
+    internal static IDisposable BeginBuildReportScope(BuildReport report)
+    {
+        BuildReport? prev = s_activeBuildReport.Value;
+        s_activeBuildReport.Value = report;
+        return new BuildReportScope(prev);
+    }
+
+    private sealed class BuildReportScope(BuildReport? previous) : IDisposable
+    {
+        public void Dispose() => s_activeBuildReport.Value = previous;
+    }
+
     // AssetBundle preflight and the later payload writer must observe the exact same collector
     // closure. Keep the assignment on this pipeline instance so an importer completing between
     // phases cannot change the bundle membership or the payload validation set.
@@ -227,12 +246,21 @@ public abstract class BuildPipeline
         string outputAssetsDir,
         BuildProgress? progress,
         IReadOnlyDictionary<Guid, byte[]>? payloadOverrides = null,
-        bool? compressMeshesOverride = null)
+        bool? compressMeshesOverride = null,
+        bool separateWorldPages = true,
+        bool? handheld = null,
+        Action<WorldPageInfo>? pageWritten = null)
     {
         var project = Project.Current!;
         Directory.CreateDirectory(outputAssetsDir);
         int count = 0;
 
+        Dictionary<Guid, byte[]>? mergedOverrides = PrepareBuildSceneOverrides(assets, payloadOverrides, progress?.CancellationToken ?? default);
+        var db = EditorAssetBackend.Instance;
+        BuildReport? activeReport = ActiveBuildReport;
+
+        var maps = BuildWorldPages.CollectTextureMaps(assets);
+        var artifacts = WorldPageArtifacts.Store(project);
         bool compressMeshes = compressMeshesOverride ?? BuildMeshVertexCompression.Enabled;
         foreach (var guid in assets)
         {
@@ -241,12 +269,27 @@ public abstract class BuildPipeline
             if (File.Exists(cachePath))
             {
                 string destPath = Path.Combine(outputAssetsDir, $"{guid}.asset");
-                byte[] payload = payloadOverrides != null && payloadOverrides.TryGetValue(guid, out var overridden)
+                byte[] payload = mergedOverrides != null && mergedOverrides.TryGetValue(guid, out var overridden)
                     ? overridden : File.ReadAllBytes(cachePath);
                 if (compressMeshes)
                     payload = BuildMeshVertexCompression.Transform(payload);
+                if (separateWorldPages)
+                    payload = BuildWorldPages.Transform(payload, outputAssetsDir,
+                        handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline), maps.Contains(guid), guid, artifacts, pageWritten);
                 payload = BuildTexturePayloadCompressor.Transform(payload);
                 File.WriteAllBytes(destPath, payload);
+                if (activeReport != null)
+                {
+                    string src = db?.GuidToPath(guid) ?? guid.ToString("D");
+                    activeReport.PackedAssets.Add(new PackedAssetInfo
+                    {
+                        AssetGuid = guid,
+                        SourceAssetPath = src,
+                        AssetType = Path.GetExtension(src).TrimStart('.'),
+                        PackedSizeBytes = payload.LongLength,
+                        Container = "Loose",
+                    });
+                }
                 count++;
             }
 
@@ -264,7 +307,9 @@ public abstract class BuildPipeline
         int maxSizeMB,
         BuildProgress? progress,
         IReadOnlyDictionary<Guid, byte[]>? payloadOverrides = null,
-        bool? compressMeshesOverride = null)
+        bool? compressMeshesOverride = null,
+        bool? handheld = null,
+        Action<WorldPageInfo>? pageWritten = null)
     {
         var project = Project.Current!;
         Directory.CreateDirectory(outputAssetsDir);
@@ -279,6 +324,11 @@ public abstract class BuildPipeline
         int count = 0;
 
         ZipArchive? currentPak = null;
+        Dictionary<Guid, byte[]>? mergedOverrides = PrepareBuildSceneOverrides(assets, payloadOverrides, progress?.CancellationToken ?? default);
+        var db = EditorAssetBackend.Instance;
+        BuildReport? activeReport = ActiveBuildReport;
+        var maps = BuildWorldPages.CollectTextureMaps(assets);
+        var artifacts = WorldPageArtifacts.Store(project);
         bool compressMeshes = compressMeshesOverride ?? BuildMeshVertexCompression.Enabled;
 
         try
@@ -289,13 +339,15 @@ public abstract class BuildPipeline
                 string cachePath = Path.Combine(project.CachePath, $"{guid}.asset");
                 if (!File.Exists(cachePath)) continue;
 
-                byte[]? replacement = payloadOverrides != null && payloadOverrides.TryGetValue(guid, out byte[]? overridePayload)
+                byte[]? replacement = mergedOverrides != null && mergedOverrides.TryGetValue(guid, out byte[]? overridePayload)
                     ? overridePayload
                     : null;
                 byte[] rawPayload = replacement ?? File.ReadAllBytes(cachePath);
                 if (compressMeshes)
                     rawPayload = BuildMeshVertexCompression.Transform(rawPayload);
-                byte[] transformedPayload = BuildTexturePayloadCompressor.Transform(rawPayload);
+                byte[] transformedPayload = BuildTexturePayloadCompressor.Transform(
+                    BuildWorldPages.Transform(rawPayload, outputAssetsDir,
+                        handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline), maps.Contains(guid), guid, artifacts, pageWritten));
                 if (!ReferenceEquals(transformedPayload, rawPayload) || replacement != null || compressMeshes)
                     replacement = transformedPayload;
                 long payloadLength = replacement?.LongLength ?? new FileInfo(cachePath).Length;
@@ -321,6 +373,18 @@ public abstract class BuildPipeline
                     using Stream destination = entry.Open();
                     destination.Write(replacement, 0, replacement.Length);
                 }
+                if (activeReport != null)
+                {
+                    string src = db?.GuidToPath(guid) ?? guid.ToString("D");
+                    activeReport.PackedAssets.Add(new PackedAssetInfo
+                    {
+                        AssetGuid = guid,
+                        SourceAssetPath = src,
+                        AssetType = Path.GetExtension(src).TrimStart('.'),
+                        PackedSizeBytes = payloadLength,
+                        Container = $"data_{Math.Max(0, pakIndex - 1)}.xenginepak",
+                    });
+                }
                 currentSize += payloadLength;
                 count++;
 
@@ -334,6 +398,22 @@ public abstract class BuildPipeline
         }
 
         return count;
+    }
+
+    private static Dictionary<Guid, byte[]>? PrepareBuildSceneOverrides(
+        HashSet<Guid> assets,
+        IReadOnlyDictionary<Guid, byte[]>? existingOverrides,
+        CancellationToken cancellation)
+    {
+        BuildReport? report = ActiveBuildReport;
+        if (report == null)
+            return existingOverrides != null ? new Dictionary<Guid, byte[]>(existingOverrides) : null;
+
+        var merged = existingOverrides != null
+            ? new Dictionary<Guid, byte[]>(existingOverrides)
+            : new Dictionary<Guid, byte[]>();
+        BuildSceneProcessor.ProcessScenesForBuild(assets, report, merged, cancellation);
+        return merged.Count > 0 ? merged : null;
     }
 
     /// <summary>
@@ -350,7 +430,9 @@ public abstract class BuildPipeline
         BuildProgress? progress,
         IReadOnlyDictionary<Guid, byte[]>? payloadOverrides = null,
         ISet<Guid>? packedAssetGuids = null,
-        bool? compressMeshesOverride = null)
+        bool? compressMeshesOverride = null,
+        bool? handheld = null,
+        Action<WorldPageInfo>? pageWritten = null)
     {
         var collector = EditorRegistries.GetSettings<XEngine.Editor.AssetBundles.Collector.AssetBundleCollectorSetting>();
         if (_precollectedAssetBundles == null)
@@ -363,6 +445,9 @@ public abstract class BuildPipeline
 
         var abPlatform = XEngine.Editor.AssetBundles.PlatformVariants.PlatformVariantMapping.ToAssetBundlePlatform(target);
         bool compressMeshes = compressMeshesOverride ?? BuildMeshVertexCompression.Enabled;
+        var transform = BuildWorldPages.BundleTransform(outputAssetsDir, WorldPageArtifacts.Store(Project.Current!),
+            _precollectedAssetBundles?.Values, handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline),
+            compressMeshes, payloadOverrides, pageWritten: pageWritten);
         int total = 0;
         foreach (var package in collector.Packages)
         {
@@ -379,12 +464,7 @@ public abstract class BuildPipeline
                 Platform = abPlatform,
                 Compression = XEngine.Runtime.AssetBundles.BundleCompressionMode.Lz4Block,
                 OutputRoot = outputAssetsDir,
-                PayloadTransform = (guid, payload) =>
-                {
-                    if (payloadOverrides != null && payloadOverrides.TryGetValue(guid, out byte[]? replacement)) payload = replacement;
-                    if (compressMeshes) payload = BuildMeshVertexCompression.Transform(payload);
-                    return BuildTexturePayloadCompressor.Transform(payload);
-                },
+                PayloadTransform = transform,
                 PrecollectedCollection = precollected,
             });
             total += result.AssetCount;
@@ -444,6 +524,15 @@ public abstract class BuildPipeline
     /// <summary>Generate the asset manifest as Echo binary.</summary>
     protected void GenerateManifest(string outputPath, HashSet<Guid> assets,
         Dictionary<string, Guid> resourcesMap, Guid defaultSceneGuid)
+        => GenerateManifest(outputPath, assets, resourcesMap, defaultSceneGuid, buildScenes: null);
+
+    /// <summary>
+    /// Generate the asset manifest as Echo binary, optionally including the ordered enabled
+    /// <see cref="SceneBuildEntry"/> registry for runtime <c>SceneManager.LoadScene</c> by name or build index.
+    /// </summary>
+    protected void GenerateManifest(string outputPath, HashSet<Guid> assets,
+        Dictionary<string, Guid> resourcesMap, Guid defaultSceneGuid,
+        IReadOnlyList<SceneBuildEntry>? buildScenes)
     {
         var root = EchoObject.NewCompound();
         root["defaultScene"] = new EchoObject(defaultSceneGuid.ToString());
@@ -457,6 +546,23 @@ public abstract class BuildPipeline
         foreach (var (path, guid) in resourcesMap)
             resTag[path] = new EchoObject(guid.ToString());
         root["resources"] = resTag;
+
+        if (buildScenes != null && buildScenes.Count > 0)
+        {
+            var scenesList = EchoObject.NewList();
+            for (int i = 0; i < buildScenes.Count; i++)
+            {
+                SceneBuildEntry s = buildScenes[i];
+                if (!s.Enabled || s.SceneGuid == Guid.Empty) continue;
+                var item = EchoObject.NewCompound();
+                item["path"] = new EchoObject(s.Path ?? string.Empty);
+                item["name"] = new EchoObject(Path.GetFileNameWithoutExtension(s.Path ?? string.Empty));
+                item["guid"] = new EchoObject(s.SceneGuid.ToString());
+                scenesList.ListAdd(item);
+            }
+            if (scenesList.Count > 0)
+                root["buildScenes"] = scenesList;
+        }
 
         root.WriteToBinary(new FileInfo(outputPath));
     }

@@ -122,7 +122,13 @@ public partial class EditorAssetBackend
             RenewDuplicateWrite(destination + ".meta", metaWrite);
             SaveMetadataIndex();
             if (IsResourcesPath(destinationRelative)) RefreshResourcesMap();
-            if (imported) OnAssetsImported?.Invoke(new[] { destinationRelative });
+            if (imported)
+            {
+                OnAssetsImported?.Invoke(new[] { destinationRelative });
+                var batch = new AssetChangeBatch();
+                batch.AddImported(destinationRelative);
+                batch.FlushToPostprocessors();
+            }
             return new(imported ? AssetDuplicateStatus.Imported
                 : sourceOnly ? AssetDuplicateStatus.SourceOnly : AssetDuplicateStatus.ImportFailed,
                 destinationRelative, newGuid, error);

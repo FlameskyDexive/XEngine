@@ -116,15 +116,15 @@ public class AndroidBuildPipeline : BuildPipeline
                 : AndroidAbiMapper.ToRuntimeIdentifier(targetAbis[0]);
             string runtimePayloadDirectory = Path.Combine(
                 project.BuildTempPath,
-                "AndroidRuntime",
+                profile.PreferWebGpu ? "AndroidRuntime-WGPU" : "AndroidRuntime",
                 runtimeIdentifier);
-            progress?.Log("[Android] Building Vulkan-only managed Runtime payload...", 0.12f);
+            progress?.Log(profile.PreferWebGpu ? "[Android] Building WebGPU + Vulkan Runtime..." : "[Android] Building Vulkan Runtime...", 0.12f);
             await AndroidRuntimePayloadBuilder.BuildAsync(
                 project.RootPath,
                 runtimePayloadDirectory,
                 runtimeIdentifier,
                 toolchain,
-                cancellation).ConfigureAwait(false);
+                cancellation, enableWebGpu: profile.PreferWebGpu).ConfigureAwait(false);
             AndroidManagedDependencyCollection managedDependencies =
                 AndroidManagedDependencyCollector.Collect(runtimePayloadDirectory, project);
 
@@ -148,9 +148,18 @@ public class AndroidBuildPipeline : BuildPipeline
             }
             AndroidShaderVariantCollection shaderVariants = AndroidShaderVariantCollector.CollectForBuild(
                 assets.AllAssets,
-                approvedShaderTrace);
+                approvedShaderTrace,
+                usePrimitiveFallbacks: profile.PreferWebGpu);
             IReadOnlyList<ShaderArtifactBuildSelection> shaderSelections =
                 AndroidShaderVariantCollector.CreateArtifactSelections(shaderVariants);
+            if (profile.PreferWebGpu)
+            {
+                var all = new List<ShaderArtifactBuildSelection>(shaderSelections);
+                foreach (var variant in shaderSelections)
+                    all.Add(variant with { Backend = GraphicsBackend.WebGPU });
+                shaderSelections = all;
+            }
+            progress?.Log($"[Android] Preparing {shaderSelections.Count} shader variants...", 0.15f);
             if (!ShaderImporter.CompileArtifactSelections(project, shaderSelections, cancellation: cancellation))
                 return Failure("Failed to compile collected Android shader variants.", stopwatch.Elapsed);
             string shaderPackageDirectory = Path.Combine(
@@ -160,7 +169,7 @@ public class AndroidBuildPipeline : BuildPipeline
                 project,
                 assets.AllAssets,
                 shaderPackageDirectory,
-                targetBackend: GraphicsBackend.Vulkan,
+                targetBackend: profile.PreferWebGpu ? null : GraphicsBackend.Vulkan,
                 selections: shaderSelections);
             AndroidManagedTypeRootCollection managedTypeRoots = AndroidManagedTypeRootCollector.Collect(
                 assets,
@@ -184,6 +193,10 @@ public class AndroidBuildPipeline : BuildPipeline
                 progress);
 
             GeneralSettings? general = EditorRegistries.GetSettings<GeneralSettings>();
+            PlayerSettings? playerSettings = EditorRegistries.GetSettings<PlayerSettings>();
+            AndroidScreenOrientation effectiveOrientation = ResolveEffectiveOrientation(
+                profile.ScreenOrientation,
+                playerSettings);
             string productName = string.IsNullOrWhiteSpace(general?.ProductName) ? "XEngine" : general.ProductName;
             string versionName = general?.Version ?? "1.0";
             string parent = Path.GetDirectoryName(resolvedOutputPath)!;
@@ -202,8 +215,10 @@ public class AndroidBuildPipeline : BuildPipeline
                 VersionName = versionName,
                 MinSdkVersion = profile.MinSdkVersion,
                 TargetSdkVersion = profile.TargetSdkVersion,
-                ScreenOrientation = profile.ScreenOrientation,
+                ScreenOrientation = effectiveOrientation,
                 ResizableActivity = profile.ResizableActivity,
+                ImmersiveMode = profile.ImmersiveMode,
+                RenderOutsideSafeArea = profile.RenderOutsideSafeArea,
                 AdditionalPermissions = profile.AdditionalPermissions,
                 OutputMode = outputMode,
                 ManagedStripping = profile.ManagedStripping,
@@ -224,6 +239,9 @@ public class AndroidBuildPipeline : BuildPipeline
                 ManagedDependencies = managedDependencies,
                 ManagedTypeRoots = managedTypeRoots,
                 NativeLibraryRoot = AndroidRuntimePayloadBuilder.ResolveNativeLibraryRoot(project.RootPath),
+                WebGpuLibraryRoot = profile.PreferWebGpu
+                    ? Path.GetFullPath(Path.Combine(Path.GetDirectoryName(AndroidRuntimePayloadBuilder.FindRuntimeProject(project.RootPath))!, "..", "Build", "wgpu"))
+                    : null,
                 PackageSizeBudget = AndroidPackageSizeBudget.FromMebibytes(
                     profile.MaxPackageSizeMiB,
                     profile.MaxManagedSizeMiB,
@@ -239,6 +257,8 @@ public class AndroidBuildPipeline : BuildPipeline
                     stagingDirectory,
                     projectOptions,
                     cancellation).ConfigureAwait(false);
+                if (ActiveBuildReport is { } aotReport)
+                    BuildCallbackDispatcher.RunPostGenerateAndroidProject(nativeAotLayout.RootDirectory, aotReport, cancellation);
 
                 AndroidPackageBuildResult? nativeAotPackage = null;
                 if (packagePath != null)
@@ -268,7 +288,7 @@ public class AndroidBuildPipeline : BuildPipeline
                     RelativeExecutablePath = packagePath,
                     Log = (nativeAotPackage?.BuildOutput ?? "Generated standalone Android NativeAOT project.") +
                         Environment.NewLine +
-                        $"Android Vulkan shader package: {shaderPackage.ArtifactCount} artifacts, " +
+                        $"Android shader package: {shaderPackage.ArtifactCount} artifacts, " +
                         $"{shaderPackage.ArtifactBytes} bytes.",
                     Duration = stopwatch.Elapsed,
                     AssetCount = assetPayload.AssetCount,
@@ -280,6 +300,8 @@ public class AndroidBuildPipeline : BuildPipeline
                 stagingDirectory,
                 projectOptions,
                 cancellation).ConfigureAwait(false);
+            if (ActiveBuildReport is { } androidReport)
+                BuildCallbackDispatcher.RunPostGenerateAndroidProject(layout.RootDirectory, androidReport, cancellation);
 
             AndroidPackageBuildResult? package = null;
             if (packagePath != null)
@@ -309,7 +331,7 @@ public class AndroidBuildPipeline : BuildPipeline
                 RelativeExecutablePath = packagePath,
                 Log = (package?.BuildOutput ?? "Generated standalone .NET Android project.") +
                     Environment.NewLine +
-                    $"Android Vulkan shader package: {shaderPackage.ArtifactCount} artifacts, " +
+                    $"Android shader package: {shaderPackage.ArtifactCount} artifacts, " +
                     $"{shaderPackage.ArtifactBytes} bytes.",
                 Duration = stopwatch.Elapsed,
                 AssetCount = assetPayload.AssetCount,
@@ -497,6 +519,34 @@ public class AndroidBuildPipeline : BuildPipeline
         Duration = duration,
     };
 
+    internal static AndroidScreenOrientation ResolveEffectiveOrientation(
+        AndroidScreenOrientation profileOrientation,
+        PlayerSettings? playerSettings)
+    {
+        if (profileOrientation != AndroidScreenOrientation.Unspecified || playerSettings == null)
+            return profileOrientation;
+
+        return playerSettings.DefaultOrientation switch
+        {
+            Runtime.ScreenOrientation.Portrait => AndroidScreenOrientation.Portrait,
+            Runtime.ScreenOrientation.PortraitUpsideDown => AndroidScreenOrientation.SensorPortrait,
+            Runtime.ScreenOrientation.LandscapeLeft => AndroidScreenOrientation.Landscape,
+            Runtime.ScreenOrientation.LandscapeRight => AndroidScreenOrientation.SensorLandscape,
+            Runtime.ScreenOrientation.AutoRotation => ResolveAutoRotation(playerSettings),
+            _ => AndroidScreenOrientation.Unspecified,
+        };
+    }
+
+    private static AndroidScreenOrientation ResolveAutoRotation(PlayerSettings settings)
+    {
+        bool anyPortrait = settings.AutoRotateToPortrait || settings.AutoRotateToPortraitUpsideDown;
+        bool anyLandscape = settings.AutoRotateToLandscapeLeft || settings.AutoRotateToLandscapeRight;
+        if (anyPortrait && anyLandscape) return AndroidScreenOrientation.FullSensor;
+        if (anyLandscape) return AndroidScreenOrientation.SensorLandscape;
+        if (anyPortrait) return AndroidScreenOrientation.SensorPortrait;
+        return AndroidScreenOrientation.Unspecified;
+    }
+
     private AndroidAssetPayload PrepareAssetPayload(
         BuildInvocationContext context,
         AndroidBuildProfile profile,
@@ -542,24 +592,26 @@ public class AndroidBuildPipeline : BuildPipeline
         // were only resized by the downgrader (RGBA32 fallback) still carried the source hash.
         texturePlan.ReconcileResizedFallbackEntries();
 
+        BuildBinaryAssetVariants.Merge(project, context.Profile, assets.AllAssets, texturePlan.PayloadOverrides, progress);
         bool compressMeshes = context.CompressMeshVertexData;
+        var pages = new WorldPageClosure();
         int assetCount = options.PackagingMode switch
         {
-            XEngine.Runtime.AssetPackagingMode.LooseFiles => CopyLooseAssets(assets.AllAssets, content, progress, texturePlan.PayloadOverrides, compressMeshes),
+            XEngine.Runtime.AssetPackagingMode.LooseFiles => CopyLooseAssets(assets.AllAssets, content, progress, texturePlan.PayloadOverrides, compressMeshes, pageWritten: pages.Record),
             XEngine.Runtime.AssetPackagingMode.XEnginePak => PackAssets(
                 assets.AllAssets,
                 content,
                 options.MaxPakSizeMB,
                 progress,
                 texturePlan.PayloadOverrides,
-                compressMeshes),
+                compressMeshes, pageWritten: pages.Record),
             XEngine.Runtime.AssetPackagingMode.AssetBundle => PackAssetBundles(
                 BuildTarget.Android,
                 content,
                 progress,
                 texturePlan.PayloadOverrides,
                 packedAssetGuids: null,
-                compressMeshes),
+                compressMeshes, pageWritten: pages.Record),
             _ => throw new InvalidOperationException(
                 $"Unsupported Android asset packaging mode: {options.PackagingMode}"),
         };
@@ -571,13 +623,18 @@ public class AndroidBuildPipeline : BuildPipeline
             defaultSceneGuid);
         ExportSettings(context, settingsDirectory, progress);
 
+        var textureGuids = new HashSet<Guid>();
+        foreach (var texture in texturePlan.Entries) textureGuids.Add(texture.Guid);
+        AndroidPhysicalAssetPayload physicalPayload = AndroidAssetPayloadInspector.Inspect(
+            root, options.PackagingMode, assets.AllAssets, pages, textureGuids);
         int textureCount = AndroidTextureVariantManifest.Write(
             Path.Combine(settingsDirectory, AndroidTextureVariantManifest.FileName),
             project,
             assets.AllAssets,
             textureSettings,
             AndroidTextureCapabilities.Baseline,
-            texturePlan);
+            texturePlan,
+            physicalPayload);
         string encoderStatus = "encoder unavailable";
         if (texturePlan.AstcEncoder != null && texturePlan.Etc2Encoder != null)
             encoderStatus = $"{texturePlan.AstcEncoder.Id} {texturePlan.AstcEncoder.Version}, {texturePlan.Etc2Encoder.Id} {texturePlan.Etc2Encoder.Version}";
@@ -588,10 +645,6 @@ public class AndroidBuildPipeline : BuildPipeline
         progress?.Log($"Prepared Android texture variant contract ({textureCount} texture(s), {encoderStatus}).", 0.18f);
         WarnWhenTexturesFallBackUncompressed(texturePlan, progress);
 
-        AndroidPhysicalAssetPayload physicalPayload = AndroidAssetPayloadInspector.Inspect(
-            root,
-            options.PackagingMode,
-            assets.AllAssets);
         string reportsDirectory = Path.Combine(root, "Reports");
         AndroidAssetStrippingReport.Write(
             Path.Combine(reportsDirectory, AndroidAssetStrippingReport.FileName),

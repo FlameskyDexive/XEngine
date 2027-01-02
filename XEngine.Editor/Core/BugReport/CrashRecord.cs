@@ -27,7 +27,7 @@ public enum CrashReportStatus
 /// <summary>
 /// Structured sidecar metadata for a crash record (<c>crash-&lt;id&gt;.json</c>).
 /// Stored alongside the human-readable <c>crash-&lt;id&gt;.txt</c> so tooling, UI history,
-/// deduplication, and online transports can consume rich fields without parsing plain text.
+/// deduplication, and GitHub Issue drafts can use these fields without parsing plain text.
 /// </summary>
 public sealed class CrashRecord
 {

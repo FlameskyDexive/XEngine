@@ -63,6 +63,7 @@ public partial class EditorAssetBackend
         public long LastModifiedTicks;
         public int ImporterVersion;
         public string MetaFingerprint = "";
+        public string PostprocessorHash = "";
     }
 
     private readonly BlockingCollection<ImportJob> _importJobs = new(boundedCapacity: 4096);
@@ -74,6 +75,8 @@ public partial class EditorAssetBackend
     private readonly HashSet<Guid> _applyingImportResults = new();
     private Thread? _importWorker;
     private long _applyLastReclaimAllocated = GC.GetTotalAllocatedBytes(precise: false);
+    private AssetChangeBatch? _activeBulkBatch;
+    private bool _suppressSliceNotifications;
 
     public bool HasPendingBackgroundImports =>
         _importJobs.Count > 0 || _importsInFlight.Count > 0 || !_completedImports.IsEmpty;
@@ -105,14 +108,18 @@ public partial class EditorAssetBackend
         }
 
         // Classification must instantiate the importer — Activator on the main thread keeps the
-        // registry dictionaries comfortably single-threaded.
+        // registry dictionaries comfortably single-threaded. When any user AssetPostprocessor hooks
+        // this importer type, force main-thread execution so user scripts never run on the worker thread.
         var resolved = EditorRegistries.CreateImporterByName(entry.ImporterType) ?? new DefaultImporter();
-        if (resolved.RequiresMainThread || !_importsInFlight.Add(entry.Guid))
+        bool requiresMainThread = resolved.RequiresMainThread
+            || AssetPostprocessorPipeline.HasAssetHooksForImporter(resolved.GetType());
+        if (requiresMainThread || !_importsInFlight.Add(entry.Guid))
         {
             // Inline import must carry the same dependent re-import the queued path gets in
             // ApplyCompletedImports (e.g. an .hlsl change must recompile dependent shaders) —
             // the init machine enqueues through here too, and its old inline loop did this.
-            RunImport(entry);
+            if (RunImport(entry))
+                RecordBulkImported(entry.Path);
             ReenqueueDirectDependents(entry.Guid);
             return;
         }
@@ -127,8 +134,14 @@ public partial class EditorAssetBackend
         {
             // Collection marked complete during shutdown — run inline as a fallback.
             _importsInFlight.Remove(entry.Guid);
-            RunImport(entry);
+            if (RunImport(entry))
+                RecordBulkImported(entry.Path);
         }
+    }
+
+    private void RecordBulkImported(string relativePath)
+    {
+        _activeBulkBatch?.AddImported(relativePath);
     }
 
     private void EnsureImportWorker()
@@ -182,6 +195,7 @@ public partial class EditorAssetBackend
             if (ok)
             {
                 succeeded.Add(result.Entry.Path);
+                _activeBulkBatch?.AddImported(result.Entry.Path);
                 appliedCount++;
                 // Mirror the historical batch loop: imports look "just used" to the idle tracker
                 // (SetLoaded touches), so reset + sweep per entry to bound batch peak memory.
@@ -213,9 +227,15 @@ public partial class EditorAssetBackend
                 break;
         }
 
-        if (succeeded.Count > 0)
+        if (succeeded.Count > 0 && !_suppressSliceNotifications)
         {
             OnAssetsImported?.Invoke(succeeded.ToArray());
+            if (_activeBulkBatch == null)
+            {
+                var sliceBatch = new AssetChangeBatch();
+                sliceBatch.AddImportedRange(succeeded);
+                sliceBatch.FlushToPostprocessors();
+            }
             // Do not force two full blocking collections after each time slice. On a fast
             // importer this can be one asset per slice: 128 small files induced 257 Gen2
             // collections, stopping the import worker between writes. The allocation-budget
@@ -304,9 +324,11 @@ public partial class EditorAssetBackend
             }
 
             var importer = resolved ?? new DefaultImporter();
+            result.PostprocessorHash = AssetPostprocessorPipeline.ComputePostprocessorHash(importer.GetType());
             Runtime.Debug.Log($"[AssetDatabase] Importing '{entry.Path}' via {importer.GetType().Name}");
 
             EchoObject? settings = null;
+            string userData = "";
             string metaPath = MetaFile.GetMetaPath(absolutePath);
             if (File.Exists(metaPath))
             {
@@ -317,6 +339,7 @@ public partial class EditorAssetBackend
                         || (readMeta.Settings != null && readMeta.Settings.TagType != EchoType.Compound)))
                         throw new InvalidDataException("Model meta has a mismatched GUID or invalid settings.");
                     settings = readMeta.Settings;
+                    userData = readMeta.UserData;
                     result.MetaFingerprint = ComputeMetaFingerprint(readMeta);
                 }
                 catch (Exception ex)
@@ -343,17 +366,29 @@ public partial class EditorAssetBackend
                 }
             }
 
+            importer.BindImportState(entry.Guid, entry.Path, settings, userData);
             var ctx = context = new ImportContext(entry.Guid, absolutePath, settings);
+            AssetPostprocessorPipeline.RunPreprocess(importer, ctx);
+            // Capture the source stamp before notifying the compiler. If the
+            // source changes during import the next scan must still see it.
+            long sourceTicks = TracksOnlySource(importer) ? File.GetLastWriteTimeUtc(absolutePath).Ticks : 0;
             bool success = importer.Import(ctx);
 
             if (!success || ctx.Error != null || ctx.MainAsset == null)
             {
                 result.Success = false;
                 result.SourceOnly = success && ctx.Error == null && ctx.MainAsset == null;
-                if (!result.SourceOnly)
+                if (result.SourceOnly)
+                {
+                    result.ImporterVersion = importer.Version;
+                    result.LastModifiedTicks = sourceTicks;
+                }
+                else
                     result.Error = ctx.Error ?? $"{importer.GetType().Name} reported an import failure.";
                 return result;
             }
+
+            AssetPostprocessorPipeline.RunPostprocess(importer, ctx);
 
             ctx.MainAsset.AssetPath = entry.Path;
             if (string.IsNullOrEmpty(ctx.MainAsset.Name))
@@ -474,9 +509,20 @@ public partial class EditorAssetBackend
 
         if (!result.Success || result.MainAsset == null)
         {
-            RefreshSourceMetadata(entry, result.MetaFingerprint);
-            // Source-only inputs have no new runtime output to replace the previous family.
-            entry.NeedsReimport = false;
+            bool current = RefreshSourceMetadata(entry, result.MetaFingerprint);
+            // A successful source-only scan has no output file to make it
+            // current. Persist its stamps only after checking .meta ownership.
+            // Never replace an existing imported asset family here.
+            bool tracked = result.SourceOnly && result.LastModifiedTicks != 0 &&
+                string.IsNullOrEmpty(entry.MainAssetTypeName) && (entry.SubAssets?.Length ?? 0) == 0;
+            if (tracked && current)
+            {
+                entry.LastModifiedTicks = result.LastModifiedTicks;
+                entry.ImporterVersion = result.ImporterVersion;
+                entry.MetaFingerprint = result.MetaFingerprint;
+                entry.PostprocessorHash = result.PostprocessorHash;
+            }
+            entry.NeedsReimport = tracked && !current;
             return false;
         }
 
@@ -529,6 +575,7 @@ public partial class EditorAssetBackend
         entry.LastModifiedTicks = result.LastModifiedTicks;
         entry.ImporterVersion = result.ImporterVersion;
         entry.MetaFingerprint = result.MetaFingerprint;
+        entry.PostprocessorHash = result.PostprocessorHash;
 
         // The worker may spend seconds decoding a model/texture while an editor or package
         // process changes its .meta. Do not label the old cache clean with the newer settings;

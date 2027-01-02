@@ -91,7 +91,11 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
     private static readonly string? _captureDir = Environment.GetEnvironmentVariable("XENGINE_PLAY_CAPTURE_DIR");
     private static readonly System.Diagnostics.Stopwatch? _playCapture = _captureDir != null ? System.Diagnostics.Stopwatch.StartNew() : null;
     private static long _lastCaptureMs;
-    internal static bool CaptureRequested => _captureDir != null;
+    internal const int CaptureWidth = 1280;
+    internal const int CaptureHeight = 720;
+    internal static int CapturePanelHeight => CaptureHeight + (int)MathF.Ceiling(ToolbarHeight);
+    private static bool IsPanelCapture => Program.PanelScreenshotType == typeof(GameViewPanel).FullName;
+    internal static bool CaptureRequested => _captureDir != null || IsPanelCapture;
 
     /// <summary>Frozen final image of the Frame Debugger's capture frame — restored into
     /// <see cref="_rt"/> every replay frame so this view keeps the finished picture while
@@ -135,8 +139,70 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
     private bool _showGizmos;
     private int _deviceIndex;           // index into GameViewDevices.All
     private bool _landscape;
+    private ScreenOrientation _simOrientation = ScreenOrientation.Portrait;
     private bool _showSafeArea = true;
+    private bool _ownsSimulatedDisplay;
     private float _effectiveScale = 1f; // absolute Game View scale shown beside the slider
+
+    internal ScreenOrientation ResolvedSimulatorOrientation =>
+        _simOrientation != ScreenOrientation.Unknown
+            ? _simOrientation
+            : (_landscape ? ScreenOrientation.LandscapeLeft : ScreenOrientation.Portrait);
+
+    internal void SetSimulatorOrientation(ScreenOrientation orientation)
+    {
+        if (orientation == ScreenOrientation.Unknown || orientation == ScreenOrientation.AutoRotation)
+            orientation = ScreenOrientation.Portrait;
+        _simOrientation = orientation;
+        _landscape = GameViewDevice.IsLandscape(orientation);
+        InvalidateRT();
+    }
+
+    internal void CycleSimulatorOrientation()
+    {
+        ScreenOrientation next = ResolvedSimulatorOrientation switch
+        {
+            ScreenOrientation.Portrait => ScreenOrientation.LandscapeLeft,
+            ScreenOrientation.LandscapeLeft => ScreenOrientation.LandscapeRight,
+            _ => ScreenOrientation.Portrait,
+        };
+        SetSimulatorOrientation(next);
+    }
+
+    /// <summary>Configures Simulator mode, device preset, orientation, and safe-area guide (used by tests and captures).</summary>
+    internal void ConfigureSimulator(int deviceIndex, ScreenOrientation orientation, bool showSafeArea = true)
+    {
+        _viewMode = GameViewMode.Simulator;
+        _deviceIndex = Math.Clamp(deviceIndex, 0, GameViewDevices.All.Length - 1);
+        _showSafeArea = showSafeArea;
+        SetSimulatorOrientation(orientation);
+    }
+
+    private void SyncSimulatedDisplay(int rtW, int rtH, out GameViewDevice? device, out SimulatedDisplayMetrics metrics)
+    {
+        if (_viewMode == GameViewMode.Simulator)
+        {
+            device = GameViewDevices.All[Math.Clamp(_deviceIndex, 0, GameViewDevices.All.Length - 1)];
+            ScreenOrientation orientation = ResolvedSimulatorOrientation;
+            metrics = device.ComputeSafeAreaMetrics(orientation, rtW, rtH);
+            Screen.SetSimulatedDisplay(
+                new Float2(rtW, rtH),
+                metrics.Insets,
+                metrics.CutoutsBottomUp,
+                orientation,
+                metrics.Dpi);
+            _ownsSimulatedDisplay = true;
+            return;
+        }
+
+        device = null;
+        metrics = default;
+        if (_ownsSimulatedDisplay)
+        {
+            _ownsSimulatedDisplay = false;
+            Screen.ClearSimulatedDisplay();
+        }
+    }
 
     private readonly GameViewRenderSchedule _renderSchedule = new();
     private readonly GameViewCaptureRequestQueue<(byte[] rgba, int width, int height)?> _captureRequests = new();
@@ -235,8 +301,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                 DrawGameView(paper, font, width, viewHeight);
             }
             catch (InvalidOperationException exception) when (
-                exception.Message.Contains("ErrorDeviceLost", StringComparison.OrdinalIgnoreCase) ||
-                exception.Message.Contains("device loss", StringComparison.OrdinalIgnoreCase))
+                Runtime.RHI.GraphicsDeviceLossState.IsDeviceLoss(exception))
             {
                 _gpuFaulted = true;
                 _gpuFaultMessage = "Game View GPU device lost. Restart the editor to recover.";
@@ -294,7 +359,12 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
             var scene = Scene.Current;
             if (scene == null)
             {
-                _captureRequests.Complete(null);
+                if (_ownsSimulatedDisplay)
+        {
+            _ownsSimulatedDisplay = false;
+            Screen.ClearSimulatedDisplay();
+        }
+        _captureRequests.Complete(null);
                 paper.Box("gv_no_scene")
                     .Size(width, height)
                     .BackgroundColor(Color.Black);
@@ -313,7 +383,12 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
             // (DivideByZero in vkCreateImage) and takes the editor down. Skip a frame instead.
             if (rtW < 1 || rtH < 1)
             {
-                _captureRequests.Complete(null);
+                if (_ownsSimulatedDisplay)
+        {
+            _ownsSimulatedDisplay = false;
+            Screen.ClearSimulatedDisplay();
+        }
+        _captureRequests.Complete(null);
                 return;
             }
 
@@ -327,6 +402,10 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
             rtW = _rt!.Width;
             rtH = _rt.Height;
 
+            // Publish simulated mobile display metrics (Screen.SafeArea / Screen.Cutouts / orientation)
+            // BEFORE cameras and XGUI canvases rebuild so SafeAreaFitter reacts live in Simulator mode.
+            SyncSimulatedDisplay(rtW, rtH, out GameViewDevice? activeSimDevice, out SimulatedDisplayMetrics activeSimMetrics);
+
             bool playing = Application.IsPlaying;
 
             // Collected every frame (not just render frames) so the "No cameras rendering" notice
@@ -339,10 +418,15 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                 _renderSchedule.Invalidate();
             }
             if (!hasCameras)
-                _captureRequests.Complete(null);
+                if (_ownsSimulatedDisplay)
+        {
+            _ownsSimulatedDisplay = false;
+            Screen.ClearSimulatedDisplay();
+        }
+        _captureRequests.Complete(null);
 
             // Frame Debugger armed: render every frame so the capture sees the cameras and the
-            // truncated replay refreshes the target at the selected event (Unity behavior).
+            // truncated replay refreshes the target at the selected event.
             // Disabling on-demand rendering also renders every presented frame.
             bool scheduled = _renderSchedule.ShouldRender(
                 playing || FrameDebugger.IsEnabled || !EditorSettings.Instance.OnDemandRendering,
@@ -361,6 +445,9 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
             if (!playing && _clearEveryFrameInEditMode && (dueForRender || (!hasCameras && _targetContainsFrame)))
                 ClearGameTarget();
 
+            if (FrameDebugger.IsEnabled)
+                FrameDebugger.RegisterScopeFallbackTarget(FrameDebuggerScopeKind.GameView, _rt);
+
             if (dueForRender)
             {
                 using var profilerScope = EditorProfiler.BeginCpuScope("GameView");
@@ -377,6 +464,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                 _gamePaperRenderer!.UpdateProjection(rtW, rtH);
                 _gamePaperRenderer.SetRenderTarget(_rt.frameBuffer);
 
+                FrameDebugger.RegisterScopeFallbackTarget(FrameDebuggerScopeKind.GameView, _rt);
                 FrameDebugger.BeginTargetScope(FrameDebuggerScopeKind.GameView);
                 FrameDebugger.BeginGroup("UI Overlays (Game)");
                 bool paperFrameStarted = false;
@@ -418,11 +506,11 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                 }
             }
 
-            // Frame Debugger display model (Unity parity): the panel preview shows the state at
-            // the selected event (live truncated RTs); THIS view always shows the frame's FINAL
-            // image. The capture frame executes every op, so its end-of-frame content IS the
-            // final image — snapshot it; replay frames (whose FinalBlit may be truncated away)
-            // restore it. Submissions are scope-None, so never captured or truncated.
+            // Frame Debugger display model: the panel preview shows the event-boundary snapshot
+            // captured at the selected event; THIS view always shows the frame's FINAL image.
+            // The capture frame executes every op, so its end-of-frame content IS the final image —
+            // snapshot it; replay frames (whose FinalBlit may be truncated away) restore it.
+            // Submissions are scope-None, so never captured or truncated.
             if (_rt != null && hasCameras && FrameDebugger.IsEnabled
                 && FrameDebugger.CaptureScope == FrameDebuggerCaptureScope.GameRendering)
             {
@@ -486,9 +574,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                     }
                 }
 
-                GameViewDevice? device = _viewMode == GameViewMode.Simulator
-                    ? GameViewDevices.All[_deviceIndex]
-                    : null;
+                GameViewDevice? device = activeSimDevice;
 
                 // Everything is laid out in "content" units: RT pixels in Game mode, device pixels
                 // (screen plus bezel) in simulator mode. `fit` is the scale that just fills the panel
@@ -562,8 +648,9 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                         });
                     });
 
-                if (device != null && _showSafeArea)
-                    DrawDeviceSafeArea(paper, device, offsetX, offsetY, displayW, displayH, scale);
+                if (device != null)
+                    DrawDeviceCutoutAndSafeArea(paper, device, activeSimMetrics, rtW, rtH,
+                        offsetX, offsetY, displayW, displayH, _showSafeArea);
 
                 // Route game input into the new UI system. The cursor is rescaled from the letterboxed
                 // display rect into the RT's pixel space so clicks map to the same coords the canvas was
@@ -683,6 +770,11 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
     internal (int width, int height) ResolveGameRenderSize(float panelWidth, float panelHeight, float backingScale = 1f)
     {
         var (_, targetW, targetH) = CurrentResolution;
+        // The CLI captures at a fixed offscreen size. Warm its camera at the
+        // same pixel density, independent of the restored dock and monitor DPI.
+        // Keep explicit fixed resolutions and simulator sizes intact.
+        if (IsPanelCapture && GameViewViewportNavigation.IsAspectBasedResolution(targetW, targetH))
+            return ResolveGameRenderSize(CaptureWidth, CaptureHeight, targetW, targetH, 1f, false);
         backingScale = float.IsFinite(backingScale) ? MathF.Max(0.01f, backingScale) : 1f;
         bool lowResolutionAspectRatios = _viewMode == GameViewMode.Game
             && GameViewViewportNavigation.UsesLowResolutionAspectRatios(
@@ -845,12 +937,22 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
 
     public void OnScriptReloadCleanup()
     {
+        if (_ownsSimulatedDisplay)
+        {
+            _ownsSimulatedDisplay = false;
+            Screen.ClearSimulatedDisplay();
+        }
         _captureRequests.Complete(null);
         DisposePaintRegions();
     }
 
     public override void OnClosed()
     {
+        if (_ownsSimulatedDisplay)
+        {
+            _ownsSimulatedDisplay = false;
+            Screen.ClearSimulatedDisplay();
+        }
         _captureRequests.Complete(null);
         InvalidateRT();
         UnregisterOpenGameView();
@@ -909,7 +1011,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
         key = key * 397 ^ (uint)_displayIndex;
         key = key * 397 ^ (uint)_resolutionIndex;
         key = key * 397 ^ (uint)_deviceIndex;
-        key = key * 397 ^ (_landscape ? 1u : 0u);
+        key = key * 397 ^ (uint)(int)ResolvedSimulatorOrientation;
         key = key * 397 ^ (_showSafeArea ? 1u : 0u);
         key = key * 397 ^ (uint)BitConverter.SingleToInt32Bits(_zoom);
         key = key * 397 ^ (uint)Math.Clamp((int)MathF.Round(_effectiveScale * 100f), 0, 100000);

@@ -8,16 +8,21 @@ using System.IO;
 using System.Threading.Tasks;
 using XEngine.Async;
 using XEngine.Echo;
+using XEngine.Runtime.SceneManagement;
 
 namespace XEngine.Runtime.Resources;
 
 /// <summary>A game-thread scene transition. Await it for the activated scene or poll its status.</summary>
 public sealed class SceneLoadOperation : AsyncOperation
 {
-    private static SceneLoadOperation? s_pending;
+    private static readonly List<SceneLoadOperation> s_activeOperations = new(4);
+    private static readonly List<SceneLoadOperation> s_tickScratch = new(4);
+    private static readonly List<SceneLoadOperation> s_cancelScratch = new(4);
     private static readonly Profiling.ProfilerMarker s_activate = new("Scene activation");
     private readonly XTaskCompletionSource<Scene> _completion = new();
     private readonly Guid _guid;
+    private readonly LoadSceneParameters _parameters;
+    private readonly BuildSceneEntry? _buildEntry;
     private AssetBackendBase? _backend;
     private Task<EchoObject?>? _read;
     private SceneReadContext? _context;
@@ -28,40 +33,94 @@ public sealed class SceneLoadOperation : AsyncOperation
     internal bool IsInitialPlayerScene;
     internal IEnumerator<bool>? StartupSteps;
 
-    /// <summary>Invoked on the game thread once after construction, before replacing the
-    /// active scene. Throwing here aborts the transition and preserves the old scene.</summary>
+    /// <summary>Load parameters configured when this operation started.</summary>
+    public LoadSceneParameters Parameters => _parameters;
+
+    /// <summary>Invoked on the game thread once after construction, before activating the scene.
+    /// Throwing here aborts the transition and preserves existing scenes.</summary>
     public event Action<Scene>? BeforeActivation;
 
     /// <summary>Resume on the game thread after the new scene has been enabled.</summary>
     public XTaskAwaiter<Scene> GetAwaiter() => _completion.Task.GetAwaiter();
 
-    private SceneLoadOperation(Guid guid)
+    private SceneLoadOperation(Guid guid, LoadSceneParameters parameters, BuildSceneEntry? buildEntry)
     {
         _guid = guid;
+        _parameters = parameters;
+        _buildEntry = buildEntry;
         _backend = AssetDatabase.Current;
     }
 
     // Play mode can supply its in-memory snapshot so unsaved objects and even
     // scenes without an asset GUID go through the same budgeted construction.
     internal static SceneLoadOperation Start(Guid guid, EchoObject? snapshot = null)
+        => Start(guid, new LoadSceneParameters(LoadSceneMode.Single), snapshot, buildEntry: null);
+
+    internal static SceneLoadOperation Start(
+        Guid guid,
+        LoadSceneParameters parameters,
+        EchoObject? snapshot = null,
+        BuildSceneEntry? buildEntry = null)
     {
         if (snapshot == null && guid == Guid.Empty) throw new ArgumentException("Missing scene GUID.", nameof(guid));
         if (XTaskLoopHelper.IsInitialized && Environment.CurrentManagedThreadId != XTaskLoopHelper.MainThreadId)
             throw new InvalidOperationException("LoadSceneAsync must start on the game thread.");
-        var previous = s_pending;
-        var next = s_pending = new SceneLoadOperation(guid);
+
+        if (parameters.LoadSceneMode == LoadSceneMode.Single)
+            CancelPendingSingle();
+
+        var next = new SceneLoadOperation(guid, parameters, buildEntry);
         if (snapshot != null) next._read = Task.FromResult<EchoObject?>(snapshot);
-        previous?.Cancel();
+        s_activeOperations.Add(next);
         return next;
     }
 
-    internal static void CancelPending() => s_pending?.Cancel();
-    internal static void Tick(long simulationStart = 0) => s_pending?.Advance(simulationStart);
+    internal static void CancelPending()
+    {
+        if (s_activeOperations.Count == 0) return;
+        s_cancelScratch.Clear();
+        for (int i = 0; i < s_activeOperations.Count; i++)
+            s_cancelScratch.Add(s_activeOperations[i]);
+        for (int i = 0; i < s_cancelScratch.Count; i++)
+            s_cancelScratch[i].Cancel();
+        s_cancelScratch.Clear();
+    }
+
+    internal static void CancelPendingSingle()
+    {
+        if (s_activeOperations.Count == 0) return;
+        s_cancelScratch.Clear();
+        for (int i = 0; i < s_activeOperations.Count; i++)
+        {
+            SceneLoadOperation op = s_activeOperations[i];
+            if (op._parameters.LoadSceneMode == LoadSceneMode.Single)
+                s_cancelScratch.Add(op);
+        }
+        for (int i = 0; i < s_cancelScratch.Count; i++)
+            s_cancelScratch[i].Cancel();
+        s_cancelScratch.Clear();
+    }
+
+    internal static void Tick(long simulationStart = 0)
+    {
+        if (s_activeOperations.Count == 0) return;
+        s_tickScratch.Clear();
+        for (int i = 0; i < s_activeOperations.Count; i++)
+            s_tickScratch.Add(s_activeOperations[i]);
+
+        for (int i = 0; i < s_tickScratch.Count; i++)
+        {
+            SceneLoadOperation op = s_tickScratch[i];
+            if (!op.IsDone && !op.IsCanceled)
+                op.Advance(simulationStart);
+        }
+        s_tickScratch.Clear();
+    }
 
     // Package handles own their activation policy. Build with the same frame budget
     // without replacing or cancelling an unrelated game-level transition.
     internal static SceneLoadOperation ForBundle(Guid guid, Task<EchoObject?> read)
-        => new(guid) { _read = read };
+        => new(guid, new LoadSceneParameters(LoadSceneMode.Single), buildEntry: null) { _read = read };
 
     internal void AdvanceConstruction() => Advance(0, constructOnly: true);
 
@@ -79,7 +138,7 @@ public sealed class SceneLoadOperation : AsyncOperation
     {
         if (IsDone || IsCanceled || _activating) return;
         IsCanceled = true;
-        if (s_pending == this) s_pending = null;
+        s_activeOperations.Remove(this);
         // OnAddedToScene may itself start a transition. Do not dispose a running iterator.
         if (!_advancing) Finish();
     }
@@ -92,8 +151,11 @@ public sealed class SceneLoadOperation : AsyncOperation
         {
             if (_backend != AssetDatabase.Current) { Cancel(); return; }
             long start = Stopwatch.GetTimestamp();
+            bool coldInitialScene = IsInitialPlayerScene && SceneManager.GetActiveScene() == null;
             double budget = ConstructionBudget(simulationStart == 0 ? 0 :
                 Stopwatch.GetElapsedTime(simulationStart, start).TotalMilliseconds, Application.TargetFrameRate);
+            if (coldInitialScene)
+                budget = Math.Max(budget, 50.0);
             if (_scene == null)
             {
                 _read ??= (_backend ?? throw new InvalidOperationException("No asset backend.")).ReadSceneAsync(_guid);
@@ -109,11 +171,17 @@ public sealed class SceneLoadOperation : AsyncOperation
                 _context = new SceneReadContext(data);
                 _scene = Serializer.Deserialize<Scene>(data, _context) ?? throw new InvalidDataException("Invalid scene.");
                 if (_guid != Guid.Empty) _scene.AssetID = _guid;
+                if (_buildEntry.HasValue)
+                    SceneManager.ApplyBuildMetadata(_scene, _buildEntry.Value);
+                else if (_guid != Guid.Empty && _backend != null && _backend.TryResolveSceneByGuid(_guid, out BuildSceneEntry resolved))
+                    SceneManager.ApplyBuildMetadata(_scene, resolved);
                 _steps = _context.Build(_scene).GetEnumerator();
                 Progress = 0.1f;
             }
 
-            int remaining = Math.Max(1, AssetLoadingConfig.SceneLoadStepsPerFrame);
+            int remaining = coldInitialScene
+                ? Math.Max(256, AssetLoadingConfig.SceneLoadStepsPerFrame)
+                : Math.Max(1, AssetLoadingConfig.SceneLoadStepsPerFrame);
             while (_steps != null && !IsCanceled)
             {
                 if (!_steps.MoveNext())
@@ -139,11 +207,11 @@ public sealed class SceneLoadOperation : AsyncOperation
             BeforeActivation = null;
             prepare?.Invoke(_scene);
             if (IsCanceled || !AllowSceneActivation) return;
-            s_pending = null;
+            s_activeOperations.Remove(this);
             _activating = true;
-            bool initial = IsInitialPlayerScene && Scene.Current == null && !Graphics.IsHeadless;
-            using (s_activate.Auto()) Scene.Load(_scene);
-            if (initial && ReferenceEquals(Scene.Current, _scene)) _scene.PrepareInitialRender();
+            bool initial = IsInitialPlayerScene && SceneManager.GetActiveScene() == null && !Graphics.IsHeadless;
+            using (s_activate.Auto()) SceneManager.LoadScene(_scene, _parameters);
+            if (initial && ReferenceEquals(SceneManager.GetActiveScene(), _scene)) _scene.PrepareInitialRender();
             Progress = 1;
             Finish();
         }
@@ -161,7 +229,7 @@ public sealed class SceneLoadOperation : AsyncOperation
 
     private void Finish()
     {
-        if (s_pending == this) s_pending = null;
+        s_activeOperations.Remove(this);
         IsDone = true;
         BeforeActivation = null;
         StartupSteps?.Dispose();
@@ -174,7 +242,8 @@ public sealed class SceneLoadOperation : AsyncOperation
         if (_read != null)
             _ = _read.ContinueWith(static t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
         _read = null;
-        if ((IsCanceled || Error != null) && !ReferenceEquals(scene, Scene.Current)) scene?.Dispose();
+        if ((IsCanceled || Error != null) && scene != null && !SceneManager.IsSceneLoaded(scene) && !ReferenceEquals(scene, Scene.Current))
+            scene.Dispose();
         if (IsCanceled || Error != null) _context?.DisposeObjects();
         _context = null;
         if (IsCanceled) _completion.TrySetCanceled();

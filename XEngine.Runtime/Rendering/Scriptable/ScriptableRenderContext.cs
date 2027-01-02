@@ -20,6 +20,10 @@ public sealed class ScriptableRenderContext
     public RenderTexture? Target;
     public RenderTexture? ColorRT;
     public RenderTexture? Prepass;
+    internal RenderTexture? CameraMotion;
+    /// <summary>Object and camera velocity on MRT, camera reprojection otherwise.</summary>
+    public Texture2D? MotionVectors => Prepass != null && Prepass.InternalTextures.Length > 1
+        ? Prepass.InternalTextures[1] : CameraMotion?.MainTexture;
     public RenderTexture? OpaqueColor;
     public List<IRenderable> Renderables = null!;
     public List<IRenderableLight> Lights = null!;
@@ -28,6 +32,7 @@ public sealed class ScriptableRenderContext
     public bool[] CulledRenderableIndices = Array.Empty<bool>();
     public SceneLightSystem? LightSystem;
     public bool IsHdr;
+    internal bool UseSrgbLdrTarget;
     public RenderFeatureRequirements RequiredFeatures;
     internal bool OpaqueCopyConditionalOnShader;
     internal bool AnyVisibleRequiresOpaqueTexture;
@@ -37,6 +42,7 @@ public sealed class ScriptableRenderContext
         Target = null;
         ColorRT = null;
         Prepass = null;
+        CameraMotion = null;
         OpaqueColor = null;
         LightSystem = null;
         Camera = null!;

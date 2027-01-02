@@ -17,7 +17,7 @@ namespace XEngine.Editor.Prefabs;
 /// <summary>
 /// Editor-side prefab operations: create, instantiate, break, apply, revert.
 /// </summary>
-public static class PrefabUtility
+public static partial class PrefabUtility
 {
     // ================================================================
     //  Creation
@@ -110,26 +110,35 @@ public static class PrefabUtility
     /// </summary>
     public static void BreakPrefabInstance(GameObject go)
     {
-        // Capture prefab state for undo
+        // Capture prefab state for undo by Identifier (survives undo/redo swaps)
         var prefabId = go.PrefabAssetId;
         var overrides = go.PrefabOverrides.ToList();
         var compCount = go.PrefabComponentCount;
         var childCount = go.PrefabChildCount;
-        var goRef = go;
+        var goId = go.Identifier;
+        var ownerScene = go.Scene;
 
         Undo.RegisterAction("Break Prefab Instance",
             undo: () =>
             {
-                // Re-stamp as prefab instance
-                StampAsPrefabInstance(goRef, prefabId);
-                goRef.PrefabOverrides = overrides;
-                goRef.PrefabComponentCount = compCount;
-                goRef.PrefabChildCount = childCount;
+                var live = Undo.FindGO(goId);
+                if (live == null) return;
+                StampAsPrefabInstance(live, prefabId);
+                live.PrefabOverrides = overrides.Select(o => new PropertyOverride { Path = o.Path, Value = o.Value.Clone() }).ToList();
+                live.PrefabComponentCount = compCount;
+                live.PrefabChildCount = childCount;
+                EditorSceneManager.MarkSceneDirty(live.Scene);
             },
-            redo: () => goRef.ClearPrefabDataRecursive());
+            redo: () =>
+            {
+                var live = Undo.FindGO(goId);
+                if (live == null) return;
+                live.ClearPrefabDataRecursive();
+                EditorSceneManager.MarkSceneDirty(live.Scene);
+            });
 
         go.ClearPrefabDataRecursive();
-        EditorSceneManager.MarkDirty();
+        EditorSceneManager.MarkSceneDirty(ownerScene);
     }
 
     /// <summary>
@@ -142,33 +151,41 @@ public static class PrefabUtility
         Guid rootPrefabId = go.PrefabAssetId;
         if (rootPrefabId == Guid.Empty) return;
 
+        var ownerScene = go.Scene;
         var affected = new List<GameObject>();
         CollectSamePrefabSubtree(go, rootPrefabId, affected);
 
-        var snapshots = new List<(GameObject go, Guid prefabId, List<PropertyOverride> overrides, int compCount, int childCount)>();
+        var snapshots = new List<(Guid goId, Guid prefabId, List<PropertyOverride> overrides, int compCount, int childCount)>();
         foreach (var g in affected)
-            snapshots.Add((g, g.PrefabAssetId, g.PrefabOverrides.ToList(), g.PrefabComponentCount, g.PrefabChildCount));
+            snapshots.Add((g.Identifier, g.PrefabAssetId, g.PrefabOverrides.Select(o => new PropertyOverride { Path = o.Path, Value = o.Value.Clone() }).ToList(), g.PrefabComponentCount, g.PrefabChildCount));
 
         Undo.RegisterAction("Unpack Prefab",
             undo: () =>
             {
                 foreach (var s in snapshots)
                 {
-                    s.go.PrefabAssetId = s.prefabId;
-                    s.go.PrefabOverrides = s.overrides;
-                    s.go.PrefabComponentCount = s.compCount;
-                    s.go.PrefabChildCount = s.childCount;
+                    var live = Undo.FindGO(s.goId);
+                    if (live == null) continue;
+                    live.PrefabAssetId = s.prefabId;
+                    live.PrefabOverrides = s.overrides.Select(o => new PropertyOverride { Path = o.Path, Value = o.Value.Clone() }).ToList();
+                    live.PrefabComponentCount = s.compCount;
+                    live.PrefabChildCount = s.childCount;
                 }
+                EditorSceneManager.MarkSceneDirty(ownerScene);
             },
             redo: () =>
             {
                 foreach (var s in snapshots)
-                    s.go.ClearPrefabData();
+                {
+                    var live = Undo.FindGO(s.goId);
+                    live?.ClearPrefabData();
+                }
+                EditorSceneManager.MarkSceneDirty(ownerScene);
             });
 
         foreach (var g in affected)
             g.ClearPrefabData();
-        EditorSceneManager.MarkDirty();
+        EditorSceneManager.MarkSceneDirty(ownerScene);
     }
 
     private static void CollectSamePrefabSubtree(GameObject go, Guid prefabId, List<GameObject> result)
@@ -192,61 +209,7 @@ public static class PrefabUtility
     /// Only operates within the nesting boundary of this GO's PrefabAssetId.
     /// </summary>
     public static void ApplyOverrides(GameObject instanceRoot)
-    {
-        if (!instanceRoot.IsPrefabInstance) return;
-        if (!EnsureNotPlaying(nameof(ApplyOverrides))) return;
-
-        var db = EditorAssetBackend.Instance;
-        if (db == null || Project.Current == null) return;
-
-        var entry = db.GetEntry(instanceRoot.PrefabAssetId);
-        if (entry == null)
-        {
-            Runtime.Debug.LogWarning("[Prefab] Cannot apply prefab asset not found.");
-            return;
-        }
-
-        // Capture old prefab file for undo
-        if (!Project.Current.TryGetEditableAssetPath(entry.Path, out string absolutePath)) return;
-        string? oldFileContent = File.Exists(absolutePath) ? File.ReadAllText(absolutePath) : null;
-        var oldOverrides = instanceRoot.PrefabOverrides.ToList();
-        var prefabGuid = instanceRoot.PrefabAssetId;
-        var goRef = instanceRoot;
-
-        // Serialize the instance tree with prefab data stripped
-        var cleanCopy = CloneWithoutPrefabData(instanceRoot);
-        if (cleanCopy == null) return;
-
-        var echo = Serializer.Serialize(typeof(object), cleanCopy);
-        if (echo == null) return;
-
-        // Write to the .prefab file
-        File.WriteAllText(absolutePath, echo.WriteToString());
-
-        // Clear overrides on this instance
-        ClearOverridesWithinBoundary(instanceRoot, instanceRoot.PrefabAssetId);
-
-        // Reimport and refresh invalidate source cache first
-        _sourceCache.Remove(instanceRoot.PrefabAssetId);
-        db.Reimport(entry.Guid);
-        RefreshAllInstances(instanceRoot.PrefabAssetId);
-
-        Undo.RegisterAction("Apply Prefab Overrides",
-            undo: () =>
-            {
-                // Restore old prefab file
-                if (oldFileContent != null) File.WriteAllText(absolutePath, oldFileContent);
-                _sourceCache.Remove(prefabGuid);
-                db.Reimport(entry.Guid);
-                // Restore overrides on instance
-                goRef.PrefabOverrides = oldOverrides;
-                RefreshAllInstances(prefabGuid);
-            },
-            redo: () => ApplyOverrides(goRef));
-
-        EditorSceneManager.MarkDirty();
-        Runtime.Debug.Log($"[Prefab] Applied overrides to {entry.Path}");
-    }
+        => ApplyPrefabInstance(instanceRoot, targetPrefabAssetId: null);
 
     /// <summary>
     /// Revert all overrides on this instance, restoring it to match the prefab source.
@@ -300,55 +263,83 @@ public static class PrefabUtility
             }
         }
 
-        // Register undo that swaps fresh back to old
+        // Register undo that swaps fresh back to old, preserving GUIDs, hierarchy order, and scene refs
         var freshId = fresh.Identifier;
+        var oldId = oldSerialized.Get("Identifier")?.StringValue != null
+            && Guid.TryParse(oldSerialized.Get("Identifier")?.StringValue, out var parsedOldId)
+            ? parsedOldId
+            : freshId;
+        var capturedScene = scene;
+        var capturedParentId = parent?.Identifier ?? Guid.Empty;
+        var capturedSiblingIdx = siblingIdx;
+        var capturedRootIdx = rootIdx;
+
         Undo.RegisterAction("Revert Prefab Overrides",
             undo: () =>
             {
-                var s = Scene.Current;
-                if (s == null) return;
-                var current = FindByIdentifier(s, freshId);
-                if (current == null) return;
+                var current = Undo.FindGO(freshId);
+                var s = current?.Scene ?? capturedScene ?? Scene.Current;
+                if (s == null || current == null) return;
 
                 var restored = Serializer.Deserialize<GameObject>(oldSerialized);
                 if (restored == null) return;
                 Undo.RestoreIdentifiers(restored, oldSerialized);
 
-                var p = current.Parent;
+                var p = capturedParentId != Guid.Empty ? Undo.FindGO(capturedParentId) : current.Parent;
                 s.Remove(current);
                 current.Dispose();
                 s.Add(restored);
-                if (p != null) restored.SetParent(p);
+                if (p != null)
+                {
+                    restored.SetParent(p);
+                    if (capturedSiblingIdx >= 0 && capturedSiblingIdx < p.Children.Count)
+                        restored.SetSiblingIndex(capturedSiblingIdx);
+                }
+                else if (capturedRootIdx >= 0)
+                {
+                    s.SetRootIndex(restored, capturedRootIdx);
+                }
+                Undo.RelinkSceneReferences(s);
                 Selection.Select(restored);
+                EditorSceneManager.MarkSceneDirty(s);
             },
             redo: () =>
             {
-                var s = Scene.Current;
-                if (s == null) return;
-                // Re-revert: find by old identifier, replace with fresh prefab
+                var oldGo = Undo.FindGO(oldId);
+                var s = oldGo?.Scene ?? capturedScene ?? Scene.Current;
+                if (s == null || oldGo == null) return;
                 var pf = AssetDatabase.Get(prefabGuid) as PrefabAsset;
                 if (pf == null) return;
-                // Find the old-state GO by its identifier
-                var oldGo = FindByIdentifier(s, oldSerialized.Get("Identifier")?.StringValue != null
-                    && Guid.TryParse(oldSerialized.Get("Identifier")?.StringValue, out var oid) ? oid : Guid.Empty);
-                if (oldGo == null) return;
 
                 var f2 = pf.Instantiate();
                 if (f2 == null) return;
+                CopyIdentifiers(oldGo, f2);
+                f2.SetIdentifier(freshId);
                 f2.Transform.Position = oldGo.Transform.Position;
                 f2.Transform.Rotation = oldGo.Transform.Rotation;
                 f2.Transform.LocalScale = oldGo.Transform.LocalScale;
                 f2.Name = oldGo.Name;
-                var p2 = oldGo.Parent;
+                var p2 = capturedParentId != Guid.Empty ? Undo.FindGO(capturedParentId) : oldGo.Parent;
                 s.Remove(oldGo);
                 oldGo.Dispose();
                 s.Add(f2);
-                if (p2 != null) f2.SetParent(p2);
+                if (p2 != null)
+                {
+                    f2.SetParent(p2);
+                    if (capturedSiblingIdx >= 0 && capturedSiblingIdx < p2.Children.Count)
+                        f2.SetSiblingIndex(capturedSiblingIdx);
+                }
+                else if (capturedRootIdx >= 0)
+                {
+                    s.SetRootIndex(f2, capturedRootIdx);
+                }
+                Undo.RelinkSceneReferences(s);
                 Selection.Select(f2);
+                EditorSceneManager.MarkSceneDirty(s);
             });
 
         Selection.Select(fresh);
-        EditorSceneManager.MarkDirty();
+        EditorSceneManager.MarkSceneDirty(scene);
     }
 
     private static GameObject? FindByIdentifier(Scene scene, Guid id)
@@ -369,78 +360,15 @@ public static class PrefabUtility
     /// Apply a single override from an instance to the prefab source.
     /// </summary>
     public static void ApplySingleOverride(GameObject instanceGO, PropertyOverride ov)
-    {
-        if (!instanceGO.IsPrefabInstance) return;
-        if (!EnsureNotPlaying(nameof(ApplySingleOverride))) return;
-
-        var db = EditorAssetBackend.Instance;
-        if (db == null || Project.Current == null) return;
-
-        var entry = db.GetEntry(instanceGO.PrefabAssetId);
-        if (entry == null) return;
-
-        // Load the prefab source, apply the single field, save back
-        var prefab = Runtime.AssetDatabase.Get(instanceGO.PrefabAssetId) as PrefabAsset;
-        if (prefab?.GameObjectData == null) return;
-
-        // Capture old prefab file content for undo
-        if (!Project.Current.TryGetEditableAssetPath(entry.Path, out string absolutePath)) return;
-        string? oldFileContent = System.IO.File.Exists(absolutePath) ? System.IO.File.ReadAllText(absolutePath) : null;
-        var ovPath = ov.Path;
-        var ovValue = ov.Value;
-        var prefabGuid = instanceGO.PrefabAssetId;
-        // Overrides live on the prefab instance root.
-        var goRef = GetPrefabInstanceRoot(instanceGO) ?? instanceGO;
-
-        // Keep the file's identifiers intact across this load-modify-save (fresh ids here would
-        // rewrite every source identity on each single-override apply).
-        var source = GameObject.DeserializePreservingIdentifiers(prefab.GameObjectData);
-        if (source == null) return;
-
-        // Apply the override value to the source (path ids belong to the instance tree).
-        ParseOverridePath(source, ov.Path, out var target, out string fieldPath, goRef);
-        if (target != null && !string.IsNullOrEmpty(fieldPath))
-            ApplyFieldValue(target, fieldPath, ov.Value);
-
-        // Save back to the .prefab file
-        var echo = Serializer.Serialize(typeof(object), source);
-        if (echo != null)
-        {
-            System.IO.File.WriteAllText(absolutePath, echo.WriteToString());
-            _sourceCache.Remove(instanceGO.PrefabAssetId);
-            db.Reimport(entry.Guid);
-        }
-
-        // Remove this override from the instance (stored on the root)
-        goRef.PrefabOverrides.Remove(ov);
-
-        Undo.RegisterAction("Apply Single Override",
-            undo: () =>
-            {
-                // Restore old prefab file
-                if (oldFileContent != null) System.IO.File.WriteAllText(absolutePath, oldFileContent);
-                _sourceCache.Remove(prefabGuid);
-                db.Reimport(entry.Guid);
-                // Re-add the override to the instance
-                goRef.PrefabOverrides.Add(new PropertyOverride { Path = ovPath, Value = ovValue });
-                RefreshAllInstances(prefabGuid);
-            },
-            redo: () =>
-            {
-                // Re-apply
-                ApplySingleOverride(goRef, new PropertyOverride { Path = ovPath, Value = ovValue });
-            });
-
-        // Refresh other instances to pick up the change
-        RefreshAllInstances(instanceGO.PrefabAssetId);
-
-        EditorSceneManager.MarkDirty();
-    }
+        => ApplyPropertyOverride(instanceGO, ov, targetPrefabAssetId: null);
 
     /// <summary>
     /// Revert a single override load the source value and write it back to the instance field.
     /// </summary>
     public static void RevertSingleOverride(GameObject instanceGO, string overridePath)
+        => RevertSingleOverrideCore(instanceGO, overridePath, recordUndo: true);
+
+    private static void RevertSingleOverrideCore(GameObject instanceGO, string overridePath, bool recordUndo)
     {
         if (!instanceGO.IsPrefabInstance) return;
 
@@ -455,9 +383,9 @@ public static class PrefabUtility
         ParseOverridePath(source, overridePath, out var sourceTarget, out string sourceFieldPath, root);
         if (sourceTarget == null || string.IsNullOrEmpty(sourceFieldPath)) return;
 
-        // Read the source value
-        var sourceField = GetFieldByPath(sourceTarget, sourceFieldPath);
-        if (sourceField == null) return;
+        // Read the source value (supports both fields and properties such as Enabled, IsStatic, Name, Transform.LocalPosition)
+        Type? sourceMemberType = GetMemberTypeByPath(sourceTarget, sourceFieldPath);
+        if (sourceMemberType == null) return;
 
         // Find the instance target
         ParseOverridePath(root, overridePath, out var instanceTarget, out string instanceFieldPath);
@@ -465,9 +393,12 @@ public static class PrefabUtility
 
         // Capture old instance value for undo
         var oldInstanceValue = GetFieldValue(instanceTarget, instanceFieldPath);
-        var oldInstanceEcho = Serializer.Serialize(sourceField.FieldType, oldInstanceValue);
-        var removedOverrides = root.PrefabOverrides.Where(o => o.Path == overridePath).ToList();
-        var goRef = root;
+        var oldInstanceEcho = Serializer.Serialize(sourceMemberType, oldInstanceValue);
+        var removedOverrides = root.PrefabOverrides
+            .Where(o => o.Path == overridePath)
+            .Select(o => new PropertyOverride { Path = o.Path, Value = o.Value.Clone() })
+            .ToList();
+        var rootId = root.Identifier;
         var path = overridePath;
 
         // Copy source value to instance
@@ -477,34 +408,53 @@ public static class PrefabUtility
         // Remove the override entry
         root.PrefabOverrides.RemoveAll(o => o.Path == overridePath);
 
-        Undo.RegisterAction("Revert Single Override",
-            undo: () =>
-            {
-                // Restore old instance value
-                ParseOverridePath(goRef, path, out var undoTarget, out string undoFieldPath);
-                if (undoTarget != null && oldInstanceEcho != null)
-                    ApplyFieldValue(undoTarget, undoFieldPath, oldInstanceEcho);
-                // Re-add removed overrides
-                goRef.PrefabOverrides.AddRange(removedOverrides);
-            },
-            redo: () =>
-            {
-                RevertSingleOverride(goRef, path);
-            });
+        if (recordUndo)
+        {
+            Undo.RegisterAction("Revert Single Override",
+                undo: () =>
+                {
+                    var liveRoot = Undo.FindGO(rootId);
+                    if (liveRoot == null) return;
+                    ParseOverridePath(liveRoot, path, out var undoTarget, out string undoFieldPath);
+                    if (undoTarget != null && oldInstanceEcho != null)
+                        ApplyFieldValue(undoTarget, undoFieldPath, oldInstanceEcho);
+                    liveRoot.PrefabOverrides.RemoveAll(o => o.Path == path);
+                    for (int i = 0; i < removedOverrides.Count; i++)
+                        liveRoot.PrefabOverrides.Add(new PropertyOverride { Path = removedOverrides[i].Path, Value = removedOverrides[i].Value.Clone() });
+                    EditorSceneManager.MarkSceneDirty(liveRoot.Scene);
+                },
+                redo: () =>
+                {
+                    var liveRoot = Undo.FindGO(rootId);
+                    if (liveRoot != null)
+                        RevertSingleOverrideCore(liveRoot, path, recordUndo: false);
+                });
+        }
 
-        EditorSceneManager.MarkDirty();
+        EditorSceneManager.MarkSceneDirty(root.Scene);
     }
 
-    private const BindingFlags InstanceFields = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+    private const BindingFlags InstanceMembers = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
 
     private static bool TraverseToParent(object target, string[] parts, out object parent)
     {
         parent = target;
         for (int i = 0; i < parts.Length - 1; i++)
         {
-            var field = parent.GetType().GetField(parts[i], InstanceFields);
-            if (field == null) return false;
-            var next = field.GetValue(parent);
+            Type t = parent.GetType();
+            object? next;
+            var field = t.GetField(parts[i], InstanceMembers);
+            if (field != null)
+            {
+                next = field.GetValue(parent);
+            }
+            else
+            {
+                var prop = t.GetProperty(parts[i], InstanceMembers);
+                if (prop == null || !prop.CanRead || prop.GetIndexParameters().Length != 0)
+                    return false;
+                next = prop.GetValue(parent);
+            }
             if (next == null) return false;
             parent = next;
         }
@@ -515,22 +465,88 @@ public static class PrefabUtility
     {
         string[] parts = fieldPath.Split('.');
         if (!TraverseToParent(target, parts, out var parent)) return null;
-        return parent.GetType().GetField(parts[^1], InstanceFields);
+        return parent.GetType().GetField(parts[^1], InstanceMembers);
+    }
+
+    private static Type? GetMemberTypeByPath(object target, string memberPath)
+    {
+        string[] parts = memberPath.Split('.');
+        if (!TraverseToParent(target, parts, out var parent)) return null;
+        Type t = parent.GetType();
+        var field = t.GetField(parts[^1], InstanceMembers);
+        if (field != null) return field.FieldType;
+        var prop = t.GetProperty(parts[^1], InstanceMembers);
+        if (prop != null && prop.CanRead && prop.CanWrite && prop.GetIndexParameters().Length == 0)
+            return prop.PropertyType;
+        return null;
     }
 
     private static object? GetFieldValue(object target, string fieldPath)
     {
         string[] parts = fieldPath.Split('.');
         if (!TraverseToParent(target, parts, out var parent)) return null;
-        var field = parent.GetType().GetField(parts[^1], InstanceFields);
-        return field?.GetValue(parent);
+        Type t = parent.GetType();
+        var field = t.GetField(parts[^1], InstanceMembers);
+        if (field != null) return field.GetValue(parent);
+        var prop = t.GetProperty(parts[^1], InstanceMembers);
+        if (prop != null && prop.CanRead && prop.GetIndexParameters().Length == 0)
+            return prop.GetValue(parent);
+        return null;
     }
 
     private static void SetFieldValue(object target, string fieldPath, object? value)
     {
         string[] parts = fieldPath.Split('.');
         if (!TraverseToParent(target, parts, out var parent)) return;
-        parent.GetType().GetField(parts[^1], InstanceFields)?.SetValue(parent, value);
+        Type t = parent.GetType();
+        var field = t.GetField(parts[^1], InstanceMembers);
+        if (field != null) { field.SetValue(parent, value); return; }
+        var prop = t.GetProperty(parts[^1], InstanceMembers);
+        if (prop != null && prop.CanWrite && prop.GetIndexParameters().Length == 0)
+            prop.SetValue(parent, value);
+    }
+
+    /// <summary>Build the M4.2 identifier-addressed override prefix for a component on <paramref name="go"/>.</summary>
+    public static string BuildComponentOverridePrefix(GameObject go, MonoBehaviour comp)
+    {
+        string goPath = BuildGOPath(go);
+        return string.IsNullOrEmpty(goPath)
+            ? $"{comp.Identifier:N}."
+            : $"{goPath}.{comp.Identifier:N}.";
+    }
+
+    /// <summary>Build the legacy index-addressed override prefix (<c>c{idx}.</c>) for pre-M4.2 overrides.</summary>
+    public static string BuildLegacyComponentOverridePrefix(GameObject go, int compIdx)
+    {
+        string goPath = BuildGOPath(go);
+        return string.IsNullOrEmpty(goPath)
+            ? $"c{compIdx}."
+            : $"{goPath}.c{compIdx}.";
+    }
+
+    /// <summary>Locate a recorded <see cref="PropertyOverride"/> for a component field (M4.2 identifier path first, legacy index path fallback).</summary>
+    public static PropertyOverride? FindComponentPropertyOverride(GameObject go, MonoBehaviour comp, string fieldName)
+    {
+        if (!go.IsPrefabInstance || string.IsNullOrEmpty(fieldName)) return null;
+        var overrideHost = GetPrefabInstanceRoot(go) ?? go;
+        string idPath = BuildComponentOverridePrefix(go, comp) + fieldName;
+        for (int i = 0; i < overrideHost.PrefabOverrides.Count; i++)
+        {
+            if (overrideHost.PrefabOverrides[i].Path == idPath)
+                return overrideHost.PrefabOverrides[i];
+        }
+
+        int compIdx = go._components.IndexOf(comp);
+        if (compIdx >= 0)
+        {
+            string legacyPath = BuildLegacyComponentOverridePrefix(go, compIdx) + fieldName;
+            for (int i = 0; i < overrideHost.PrefabOverrides.Count; i++)
+            {
+                if (overrideHost.PrefabOverrides[i].Path == legacyPath)
+                    return overrideHost.PrefabOverrides[i];
+            }
+        }
+        return null;
     }
 
     /// <summary>Check if a specific property path is overridden on a GameObject.</summary>
@@ -541,11 +557,14 @@ public static class PrefabUtility
         return (GetPrefabInstanceRoot(go) ?? go).PrefabOverrides.Any(o => o.Path == path);
     }
 
-    /// <summary>Check if a prefab instance has any overrides at all.</summary>
+    /// <summary>Check if a prefab instance has any property or structural overrides at all.</summary>
     public static bool HasAnyOverrides(GameObject go)
     {
         if (!go.IsPrefabInstance) return false;
-        return (GetPrefabInstanceRoot(go) ?? go).PrefabOverrides.Count > 0;
+        GameObject root = GetPrefabInstanceRoot(go) ?? go;
+        if (root.HasPrefabOverrides || root.HasPrefabRemovedComponents || root.HasPrefabRemovedGameObjects)
+            return true;
+        return GetAddedComponents(root).Count > 0 || GetAddedGameObjects(root).Count > 0;
     }
 
     // ================================================================
@@ -553,64 +572,96 @@ public static class PrefabUtility
     // ================================================================
 
     /// <summary>
-    /// Refresh all instances of a prefab in the current scene after the prefab asset changes.
-    /// Re-instantiates from the updated source and re-applies each instance's overrides.
+    /// Refresh all instances of <paramref name="prefabGuid"/> (and any Prefab Variants derived
+    /// transitively from it) in the current scene after the prefab asset changes.
+    /// Re-instantiates from the updated source and preserves both property overrides and structural
+    /// overrides (Added/Removed Components &amp; GameObjects).
     /// </summary>
     public static void RefreshAllInstances(Guid prefabGuid)
     {
-        var scene = Scene.Current;
-        if (scene == null) return;
+        HashSet<Guid> affectedGuids = CollectAffectedPrefabGuids(prefabGuid);
+        foreach (Guid guid in affectedGuids)
+            _sourceCache.Remove(guid);
 
-        // Find all instance roots for this prefab
-        var roots = scene.AllObjects
-            .Where(go => go.PrefabAssetId == prefabGuid && IsInstanceRoot(go))
-            .ToList();
-
-        var prefab = AssetDatabase.Get(prefabGuid) as PrefabAsset;
-        if (prefab == null) return;
+        var scenesToRefresh = new List<Scene>();
+        for (int s = 0; s < Runtime.SceneManagement.SceneManager.SceneCount; s++)
+        {
+            Scene loaded = Runtime.SceneManagement.SceneManager.GetSceneAt(s);
+            if (!loaded.IsDisposed && loaded.IsLoaded)
+                scenesToRefresh.Add(loaded);
+        }
+        if (Scene.Current is { IsDisposed: false } current && !scenesToRefresh.Contains(current))
+            scenesToRefresh.Add(current);
+        if (scenesToRefresh.Count == 0) return;
 
         var selectedGO = Selection.GetSelected<GameObject>().FirstOrDefault();
         GameObject? newSelection = null;
 
-        foreach (var root in roots)
+        for (int s = 0; s < scenesToRefresh.Count; s++)
         {
-            var savedOverrides = root.PrefabOverrides.ToList();
-            var savedName = root.Name;
-            var pos = root.Transform.Position;
-            var rot = root.Transform.Rotation;
-            var scale = root.Transform.LocalScale;
-            var parent = root.Parent;
-            var siblingIdx = root.GetSiblingIndex() ?? -1;
-            var rootIdx = parent == null ? scene.GetRootIndex(root) : -1;
-
-            var fresh = prefab.Instantiate();
-            if (fresh == null) continue;
-
-            // Preserve identifiers from the old instance so undo records stay valid
-            CopyIdentifiers(root, fresh);
-
-            fresh.PrefabOverrides = savedOverrides;
-            fresh.Name = savedName;
-            ApplyPropertyOverridesToInstance(fresh, savedOverrides);
-            fresh.Transform.Position = pos;
-            fresh.Transform.Rotation = rot;
-            fresh.Transform.LocalScale = scale;
-
-            scene.Remove(root);
-            root.Dispose();
-            scene.Add(fresh);
-            if (parent != null)
+            Scene scene = scenesToRefresh[s];
+            var roots = new List<GameObject>();
+            foreach (GameObject go in scene.AllObjects)
             {
-                fresh.SetParent(parent);
-                if (siblingIdx >= 0) fresh.SetSiblingIndex(siblingIdx);
+                if (affectedGuids.Contains(go.PrefabAssetId) && IsInstanceRoot(go))
+                    roots.Add(go);
             }
-            else if (rootIdx >= 0)
-            {
-                scene.SetRootIndex(fresh, rootIdx);
-            }
+            if (roots.Count == 0) continue;
 
-            if (selectedGO == root)
-                newSelection = fresh;
+            for (int i = 0; i < roots.Count; i++)
+            {
+                GameObject root = roots[i];
+                if (AssetDatabase.Get(root.PrefabAssetId) is not PrefabAsset prefab)
+                    continue;
+
+                var savedOverrides = root.PrefabOverrides.ToList();
+                var savedRemovedComps = root.HasPrefabRemovedComponents ? root.PrefabRemovedComponents.ToList() : new List<RemovedComponentOverride>();
+                var savedRemovedGos = root.HasPrefabRemovedGameObjects ? root.PrefabRemovedGameObjects.ToList() : new List<Guid>();
+                List<AddedComponentOverride> savedAddedComps = CaptureAddedComponentOverrides(root);
+                List<AddedGameObjectOverride> savedAddedGos = CaptureAddedGameObjectOverrides(root);
+
+                var savedName = root.Name;
+                var pos = root.Transform.Position;
+                var rot = root.Transform.Rotation;
+                var scale = root.Transform.LocalScale;
+                var parent = root.Parent;
+                var siblingIdx = root.GetSiblingIndex() ?? -1;
+                var rootIdx = parent == null ? scene.GetRootIndex(root) : -1;
+
+                var fresh = prefab.Instantiate();
+                if (fresh == null) continue;
+
+                // Preserve identifiers from the old instance so undo records & overrides stay valid.
+                CopyIdentifiers(root, fresh);
+
+                // Re-apply structural overrides onto the freshly instantiated tree before property overrides.
+                ApplyStructuralOverridesToInstance(fresh, savedRemovedGos, savedRemovedComps, savedAddedGos, savedAddedComps);
+
+                fresh.PrefabOverrides = savedOverrides;
+                if (savedRemovedComps.Count > 0) fresh.PrefabRemovedComponents = savedRemovedComps;
+                if (savedRemovedGos.Count > 0) fresh.PrefabRemovedGameObjects = savedRemovedGos;
+                fresh.Name = savedName;
+                ApplyPropertyOverridesToInstance(fresh, savedOverrides);
+                fresh.Transform.Position = pos;
+                fresh.Transform.Rotation = rot;
+                fresh.Transform.LocalScale = scale;
+
+                scene.Remove(root);
+                root.Dispose();
+                scene.Add(fresh);
+                if (parent != null)
+                {
+                    fresh.SetParent(parent);
+                    if (siblingIdx >= 0) fresh.SetSiblingIndex(siblingIdx);
+                }
+                else if (rootIdx >= 0)
+                {
+                    scene.SetRootIndex(fresh, rootIdx);
+                }
+
+                if (selectedGO == root)
+                    newSelection = fresh;
+            }
         }
 
         if (newSelection != null)
@@ -662,37 +713,35 @@ public static class PrefabUtility
     /// Re-applies stored property overrides to a freshly instantiated GO tree.
     /// Parses index-based paths to find target GO/component/field.
     /// </summary>
+    internal static void ApplyPropertyOverrideToTree(GameObject root, PropertyOverride ov, GameObject? identityRoot = null)
+    {
+        try
+        {
+            ParseOverridePath(root, ov.Path, out var targetObj, out string fieldPath, identityRoot);
+            if (targetObj == null || string.IsNullOrEmpty(fieldPath))
+            {
+                Runtime.Debug.LogWarning($"[Prefab] Override path '{ov.Path}' no longer resolves on the instance; skipping.");
+                return;
+            }
+
+            if (GetMemberTypeByPath(targetObj, fieldPath) == null)
+            {
+                Runtime.Debug.LogWarning($"[Prefab] Override '{ov.Path}' has no matching field/property on the current instance; skipping.");
+                return;
+            }
+
+            ApplyFieldValue(targetObj, fieldPath, ov.Value);
+        }
+        catch (Exception ex)
+        {
+            Runtime.Debug.LogWarning($"[Prefab] Failed to apply override '{ov.Path}': {ex.Message}");
+        }
+    }
+
     private static void ApplyPropertyOverridesToInstance(GameObject root, List<PropertyOverride> overrides)
     {
-        foreach (var ov in overrides)
-        {
-            try
-            {
-                // Parse the path to find the target
-                ParseOverridePath(root, ov.Path, out var targetObj, out string fieldPath);
-                if (targetObj == null || string.IsNullOrEmpty(fieldPath))
-                {
-                    // The structure shifted (component/child added, removed or reordered) so this
-                    // index-based path no longer resolves. Skip rather than mis-applying the value.
-                    Runtime.Debug.LogWarning($"[Prefab] Override path '{ov.Path}' no longer resolves on the instance; skipping.");
-                    continue;
-                }
-
-                // Validate the field still exists on the resolved target before writing, so a path
-                // that now points at a different component type doesn't silently land on the wrong field.
-                if (GetFieldByPath(targetObj, fieldPath) == null)
-                {
-                    Runtime.Debug.LogWarning($"[Prefab] Override '{ov.Path}' has no matching field on the current instance; skipping.");
-                    continue;
-                }
-
-                ApplyFieldValue(targetObj, fieldPath, ov.Value);
-            }
-            catch (Exception ex)
-            {
-                Runtime.Debug.LogWarning($"[Prefab] Failed to apply override '{ov.Path}': {ex.Message}");
-            }
-        }
+        for (int i = 0; i < overrides.Count; i++)
+            ApplyPropertyOverrideToTree(root, overrides[i]);
     }
 
     /// <summary>
@@ -792,16 +841,25 @@ public static class PrefabUtility
         string[] parts = fieldPath.Split('.');
         if (!TraverseToParent(target, parts, out var parent)) return;
 
-        var finalFieldInfo = parent.GetType().GetField(parts[^1], InstanceFields);
-        if (finalFieldInfo == null) return;
+        Type parentType = parent.GetType();
+        var finalFieldInfo = parentType.GetField(parts[^1], InstanceMembers);
+        if (finalFieldInfo != null)
+        {
+            var deserialized = Serializer.Deserialize(value, finalFieldInfo.FieldType);
+            bool fieldAllowsNull = !finalFieldInfo.FieldType.IsValueType || Nullable.GetUnderlyingType(finalFieldInfo.FieldType) != null;
+            if (deserialized != null || fieldAllowsNull)
+                finalFieldInfo.SetValue(parent, deserialized);
+            return;
+        }
 
-        var deserialized = Serializer.Deserialize(value, finalFieldInfo.FieldType);
-
-        // Null is a valid override for reference fields (e.g. clearing an object reference).
-        // Only skip for non-nullable value types where null means deserialization failed.
-        bool fieldAllowsNull = !finalFieldInfo.FieldType.IsValueType || Nullable.GetUnderlyingType(finalFieldInfo.FieldType) != null;
-        if (deserialized != null || fieldAllowsNull)
-            finalFieldInfo.SetValue(parent, deserialized);
+        var finalPropInfo = parentType.GetProperty(parts[^1], InstanceMembers);
+        if (finalPropInfo != null && finalPropInfo.CanWrite && finalPropInfo.GetIndexParameters().Length == 0)
+        {
+            var deserialized = Serializer.Deserialize(value, finalPropInfo.PropertyType);
+            bool propAllowsNull = !finalPropInfo.PropertyType.IsValueType || Nullable.GetUnderlyingType(finalPropInfo.PropertyType) != null;
+            if (deserialized != null || propAllowsNull)
+                finalPropInfo.SetValue(parent, deserialized);
+        }
     }
 
     // ================================================================
@@ -873,7 +931,8 @@ public static class PrefabUtility
     }
 
     /// <summary>
-    /// Detect GO-level overrides (Name, Tag, Layer, Enabled, Transform).
+    /// Detect GO-level overrides (Tag, Layer, Enabled, IsStatic — plus Name and Transform on non-root children).
+    /// Root Name and Transform remain per-instance placement values.
     /// </summary>
     public static void DetectGOOverrides(GameObject instanceGO)
     {
@@ -883,20 +942,38 @@ public static class PrefabUtility
         if (source == null) return;
 
         string goPath = BuildGOPath(instanceGO);
-        var sourceGO = ResolveGOPath(source, goPath, GetPrefabInstanceRoot(instanceGO) ?? instanceGO);
+        var root = GetPrefabInstanceRoot(instanceGO) ?? instanceGO;
+        var sourceGO = ResolveGOPath(source, goPath, root);
         if (sourceGO == null) return;
 
         string pathPrefix = string.IsNullOrEmpty(goPath) ? "$" : $"{goPath}.$";
-        // Stored on the instance root (root-relative paths) so refresh/apply can find child overrides.
-        var overrides = (GetPrefabInstanceRoot(instanceGO) ?? instanceGO).PrefabOverrides;
+        bool includeNameAndTransform = !IsInstanceRoot(instanceGO);
+        CompareGoPropertiesToOverrides(instanceGO, sourceGO, pathPrefix, includeNameAndTransform, root.PrefabOverrides);
+    }
 
-        // Compare GO-level fields (excluding Name and Transform those are per-instance)
+    internal static void CompareGoPropertiesToOverrides(
+        GameObject instanceGO,
+        GameObject sourceGO,
+        string pathPrefix,
+        bool includeNameAndTransform,
+        List<PropertyOverride> overrides)
+    {
         CompareField(pathPrefix, "TagIndex", instanceGO.TagIndex, sourceGO.TagIndex, overrides);
         CompareField(pathPrefix, "LayerIndex", instanceGO.LayerIndex, sourceGO.LayerIndex, overrides);
         CompareField(pathPrefix, "Enabled", instanceGO.Enabled, sourceGO.Enabled, overrides);
-        // Name and Transform (Position/Rotation/Scale) are intentionally NOT tracked -
-        // they are per-instance values that don't constitute overrides.
+        CompareField(pathPrefix, "IsStatic", instanceGO.IsStatic, sourceGO.IsStatic, overrides);
+
+        if (includeNameAndTransform)
+        {
+            CompareField(pathPrefix, "Name", instanceGO.Name, sourceGO.Name, overrides);
+            CompareField(pathPrefix, "Transform.LocalPosition", instanceGO.Transform.LocalPosition, sourceGO.Transform.LocalPosition, overrides);
+            CompareField(pathPrefix, "Transform.LocalRotation", instanceGO.Transform.LocalRotation, sourceGO.Transform.LocalRotation, overrides);
+            CompareField(pathPrefix, "Transform.LocalScale", instanceGO.Transform.LocalScale, sourceGO.Transform.LocalScale, overrides);
+        }
     }
+
+    internal static void CompareComponentFieldsToOverrides(object instance, object source, string pathPrefix, List<PropertyOverride> overrides)
+        => CompareFields(instance, source, pathPrefix, overrides);
 
     private static readonly List<MonoBehaviour> s_instanceComps = new();
     private static readonly List<MonoBehaviour> s_sourceComps = new();
@@ -1017,32 +1094,42 @@ public static class PrefabUtility
         return current;
     }
 
-    // Cache the deserialized prefab source for comparison (per prefab GUID)
-    // Cache key includes the asset file's mtime (prowl-sync M4.2): a re-import or any file rewrite
-    // must invalidate the cached source even when the frame counter is not advancing (headless
-    // tests, tools) — a stale source silently mis-applies overrides against old structure/values.
-    private static readonly Dictionary<Guid, (GameObject go, long frame, long mtime)> _sourceCache = new();
+    // Cache the deserialized prefab source per prefab GUID, keyed by (mtime, ImportRevision).
+    // Caching null results too prevents Inspector repaints from re-entering LoadFresh/RunImport
+    // on every frame when a prefab asset fails to import.
+    private static readonly Dictionary<Guid, (GameObject? go, long mtime, long revision)> _sourceCache = new();
+
+    [OnAssemblyUnload]
+    internal static void ClearSourceCacheForReload() => _sourceCache.Clear();
 
     private static GameObject? GetCachedPrefabSource(Guid prefabGuid)
     {
-        long frame = Runtime.Time.FrameCount;
+        if (prefabGuid == Guid.Empty) return null;
 
         long mtime = 0;
+        long revision = 0;
         var entry = EditorAssetBackend.Instance?.GetEntry(prefabGuid);
-        if (entry != null) mtime = entry.LastModifiedTicks;
+        if (entry != null)
+        {
+            mtime = entry.LastModifiedTicks;
+            revision = entry.ImportRevision;
+        }
 
-        if (_sourceCache.TryGetValue(prefabGuid, out var cached) && cached.frame == frame && cached.mtime == mtime)
+        if (_sourceCache.TryGetValue(prefabGuid, out var cached) && cached.mtime == mtime && cached.revision == revision)
             return cached.go;
 
         var prefab = Runtime.AssetDatabase.Get(prefabGuid) as PrefabAsset;
-        if (prefab?.GameObjectData == null) return null;
+        // Re-read entry stamps after AssetDatabase.Get in case LoadFresh ran an on-demand import.
+        if (entry != null)
+        {
+            mtime = entry.LastModifiedTicks;
+            revision = entry.ImportRevision;
+        }
 
-        // The comparison source must carry the asset file's ids — that is the pairing key
-        // instance matching (CopyIdentifiers) works against.
-        var source = GameObject.DeserializePreservingIdentifiers(prefab.GameObjectData);
-        if (source != null)
-            _sourceCache[prefabGuid] = (source, frame, mtime);
-
+        GameObject? source = prefab?.GameObjectData != null
+            ? GameObject.DeserializePreservingIdentifiers(prefab.GameObjectData)
+            : null;
+        _sourceCache[prefabGuid] = (source, mtime, revision);
         return source;
     }
 

@@ -11,11 +11,14 @@ internal sealed class WebGPUBufferResource
     public ulong Size;
     public BufferType Type;
     public bool Dynamic;
+    internal WebGPUBindGroupCache? Bindings;
 
     public void Release()
     {
         if (Buffer == 0)
             return;
+        Bindings?.Invalidate(Buffer);
+        Bindings = null;
         WebGPUNative.wgpuBufferRelease(Buffer);
         Buffer = 0;
     }
@@ -23,7 +26,27 @@ internal sealed class WebGPUBufferResource
 
 internal sealed class WebGPUTextureResource
 {
-    public nint Texture;
+    internal WebGPUBindGroupCache? Bindings;
+    private nint _texture;
+    public nint Texture
+    {
+        get => _texture;
+        set
+        {
+            if (_texture == value) return;
+            // Upload or mip-generation may replace the native storage without
+            // changing the engine handle. A view cannot follow the new storage.
+            if (SampledView != 0)
+            {
+                Bindings?.Invalidate(SampledView);
+                WebGPUNative.wgpuTextureViewRelease(SampledView);
+                SampledView = 0;
+            }
+            _texture = value;
+        }
+    }
+    public nint SampledView;
+    public WGPUTextureViewDimension SampledDimension;
     public WGPUTextureFormat Format;
     public TextureImageFormat EngineFormat;
     public TextureType Type;
@@ -39,6 +62,14 @@ internal sealed class WebGPUTextureResource
     public bool CompareEnabled;
     public nint Sampler;
     public bool SamplerDirty = true;
+    public int AnisoLevel;
+    public Rendering.QualitySettings.AnisotropicFilteringMode SamplerAnisoMode;
+
+    // WebGPU requires all three sampler filters to be linear for an anisotropic sampler.
+    public ushort EffectiveAnisotropy(Rendering.QualitySettings.AnisotropicFilteringMode mode)
+        => MinFilter == TextureMin.LinearMipmapLinear && MagFilter == TextureMag.Linear
+            ? (ushort)Rendering.QualitySettings.ResolveEffectiveAnisotropy(mode, AnisoLevel, MinFilter, MagFilter, 1, 16)
+            : (ushort)1;
 
     public void ReleaseTexture()
     {
@@ -52,6 +83,7 @@ internal sealed class WebGPUTextureResource
     {
         if (Sampler == 0)
             return;
+        Bindings?.Invalidate(Sampler);
         WebGPUNative.wgpuSamplerRelease(Sampler);
         Sampler = 0;
         SamplerDirty = true;
@@ -61,6 +93,7 @@ internal sealed class WebGPUTextureResource
     {
         ReleaseSampler();
         ReleaseTexture();
+        Bindings = null;
     }
 }
 

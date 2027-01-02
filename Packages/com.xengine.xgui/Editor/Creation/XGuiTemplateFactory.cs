@@ -190,6 +190,9 @@ internal static class XGuiTemplateFactory
         foreach ((string propertyName, JsonElement value) in properties)
         {
             PropertyInfo? property = component.GetType().GetProperty(propertyName, PublicInstance);
+            object owner = component;
+            if (property == null && IsPath(propertyName))
+                (owner, property) = ResolvePropertyPath(component, propertyName, $"node '{nodeId}'");
             if (property == null)
             {
                 throw new InvalidDataException("XGUI template node '" + nodeId + "' component '" + componentName
@@ -198,11 +201,11 @@ internal static class XGuiTemplateFactory
 
             if (property.CanWrite)
             {
-                property.SetValue(component, ConvertValue(value, property.PropertyType, propertyName));
+                property.SetValue(owner, ConvertValue(value, property.PropertyType, propertyName));
                 continue;
             }
 
-            if (value.ValueKind == JsonValueKind.Array && property.GetValue(component) is IList list)
+            if (value.ValueKind == JsonValueKind.Array && property.GetValue(owner) is IList list)
             {
                 list.Clear();
                 foreach (JsonElement item in value.EnumerateArray())
@@ -224,13 +227,66 @@ internal static class XGuiTemplateFactory
             MonoBehaviour source = ResolveComponent(nodes, binding.Node, binding.Component, templateName);
             MonoBehaviour target = ResolveComponent(nodes, binding.TargetNode, binding.TargetComponent, templateName);
             PropertyInfo? property = source.GetType().GetProperty(binding.Property, PublicInstance);
+            object owner = source;
+            if (property == null && IsPath(binding.Property))
+                (owner, property) = ResolvePropertyPath(source, binding.Property, "template '" + templateName + "'");
             if (property == null || !property.CanWrite || !property.PropertyType.IsAssignableFrom(target.GetType()))
             {
                 throw new InvalidDataException("XGUI template '" + templateName + "' cannot bind "
                     + binding.Node + "." + binding.Component + "." + binding.Property + ".");
             }
-            property.SetValue(source, target);
+            property.SetValue(owner, target);
         }
+    }
+
+    /// <summary>A dotted path with list indices, such as <c>ItemTemplates[0].Template</c>.</summary>
+    private static bool IsPath(string property) => property.IndexOf('.') >= 0 || property.IndexOf('[') >= 0;
+
+    /// <summary>
+    /// Walks a dotted property path from <paramref name="root"/> to its last property. A segment with
+    /// an index (<c>Name[2]</c>) steps into that element of an <see cref="IList"/>, appending default
+    /// elements while the index is past the end so a template can address an entry it implies.
+    /// </summary>
+    private static (object Owner, PropertyInfo Property) ResolvePropertyPath(object root, string path, string context)
+    {
+        string[] segments = path.Split('.');
+        object owner = root;
+        for (int i = 0; i < segments.Length; i++)
+        {
+            string segment = segments[i];
+            int bracket = segment.IndexOf('[');
+            string name = bracket < 0 ? segment : segment[..bracket];
+            PropertyInfo? property = owner.GetType().GetProperty(name, PublicInstance);
+            if (property == null)
+            {
+                throw new InvalidDataException("XGUI template " + context + " has no property '" + path
+                    + "' ('" + name + "' is missing on " + owner.GetType().Name + ").");
+            }
+
+            if (bracket < 0)
+            {
+                if (i == segments.Length - 1) return (owner, property);
+                owner = property.GetValue(owner)
+                    ?? throw new InvalidDataException("XGUI template " + context + " cannot walk into null '" + name + "' of '" + path + "'.");
+                continue;
+            }
+
+            if (property.GetValue(owner) is not IList list)
+            {
+                throw new InvalidDataException("XGUI template " + context + " indexes '" + name + "' of '" + path + "', which is not a list.");
+            }
+            int index = int.Parse(segment[(bracket + 1)..].TrimEnd(']'), CultureInfo.InvariantCulture);
+            Type? elementType = list.GetType().GetGenericArguments() is { Length: 1 } args ? args[0] : null;
+            while (list.Count <= index)
+            {
+                list.Add(elementType != null && elementType != typeof(string)
+                    ? Activator.CreateInstance(elementType)
+                    : throw new InvalidDataException("XGUI template " + context + " cannot append to '" + name + "' of '" + path + "'."));
+            }
+            owner = list[index]!;
+        }
+
+        throw new InvalidDataException("XGUI template " + context + " path '" + path + "' ends on a list; name the property to set.");
     }
 
     private static MonoBehaviour ResolveComponent(Dictionary<string, CreatedNode> nodes, string nodeId,
@@ -273,7 +329,8 @@ internal static class XGuiTemplateFactory
             "RectMask2D" => typeof(RectMask2D),
             "Mask" => typeof(Mask),
             "HorizontalLayoutGroup" or "VerticalLayoutGroup" or "GridLayoutGroup" or "LayoutElement"
-                or "ContentSizeFitter" or "AspectRatioFitter" or "SafeAreaFitter" => ResolveXguiRuntimeType(componentName),
+                or "ContentSizeFitter" or "AspectRatioFitter" or "SafeAreaFitter" or "ListView"
+                or "GridView" or "StaggeredGridView" => ResolveXguiRuntimeType(componentName),
             _ => throw new InvalidDataException("XGUI template requests unsupported component type '" + componentName + "'."),
         };
     }

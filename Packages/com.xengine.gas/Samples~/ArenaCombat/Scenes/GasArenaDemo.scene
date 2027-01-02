@@ -1,0 +1,416 @@
+{
+  "$id": 1,
+  "$type": "XEngine.Runtime.Resources.Scene, XEngine.Runtime",
+  "serializeObj": {
+    "$id": 2,
+    "array": [
+      {
+        "$id": 3,
+        "Name": "Main Camera",
+        "AssetPath": "",
+        "Identifier": "a1b2c3d4-0001-4000-8000-000000000001",
+        "Static": 0B,
+        "Enabled": 1B,
+        "EnabledInHierarchy": 1B,
+        "TagIndex": 1,
+        "LayerIndex": 0,
+        "HideFlags": 0,
+        "Transform": {
+          "$id": 4,
+          "$type": "XEngine.Vector.Transform, XEngine.Runtime",
+          "_localPosition": {
+            "X": 0F,
+            "Y": 11.5F,
+            "Z": -12.5F
+          },
+          "_localScale": {
+            "X": 1F,
+            "Y": 1F,
+            "Z": 1F
+          },
+          "_localRotation": {
+            "X": 0.344F,
+            "Y": 0F,
+            "Z": 0F,
+            "W": 0.939F
+          }
+        },
+        "Components": [
+          {
+            "$id": 5,
+            "$type": "XEngine.Runtime.Camera, XEngine.Runtime",
+            "Effects": {
+              "$id": 6,
+              "$values": [
+
+              ]
+            },
+            "ClearFlags": 3L,
+            "ClearColor": {
+              "R": 0.08F,
+              "G": 0.11F,
+              "B": 0.17F,
+              "A": 1F
+            },
+            "CullingMask": {
+              "mask": 4294967295U
+            },
+            "ProjectionMode": 0L,
+            "FieldOfView": 50F,
+            "OrthographicSize": 0.5F,
+            "NearClipPlane": 0.1F,
+            "FarClipPlane": 150F,
+            "Viewrect": {
+              "Min": {
+                "X": 0F,
+                "Y": 0F
+              },
+              "Max": {
+                "X": 1F,
+                "Y": 1F
+              }
+            },
+            "Depth": -1,
+            "TargetDisplay": 0,
+            "RenderType": 0L,
+            "CameraStack": {
+              "$id": 7,
+              "$values": [
+
+              ]
+            },
+            "Pipeline": NULL,
+            "Target": NULL,
+            "HDR": true,
+            "RenderScale": 1F,
+            "_identifier": "a1b2c3d4-0001-4000-8000-000000000101",
+            "_enabled": true,
+            "_enabledInHierarchy": true,
+            "HideFlags": 0L,
+            "AssetPath": "",
+            "AssetID": "00000000-0000-0000-0000-000000000000",
+            "Name": "NewCamera"
+          },
+          {
+            "$id": 8,
+            "$type": "XEngine.Runtime.UniversalAdditionalCameraData, XEngine.Runtime",
+            "RenderShadows": true,
+            "RenderPostProcessing": true,
+            "Antialiasing": 0L,
+            "RequiresDepthTexture": false,
+            "_identifier": "a1b2c3d4-0001-4000-8000-000000000102",
+            "_enabled": true,
+            "_enabledInHierarchy": true,
+            "HideFlags": 0L,
+            "AssetPath": "",
+            "AssetID": "00000000-0000-0000-0000-000000000000",
+            "Name": "NewUniversalAdditionalCameraData"
+          },
+          {
+            "$id": 9,
+            "$type": "XEngine.Runtime.AudioListener, XEngine.Runtime",
+            "_identifier": "a1b2c3d4-0001-4000-8000-000000000103",
+            "_enabled": true,
+            "_enabledInHierarchy": true,
+            "HideFlags": 0L,
+            "AssetPath": "",
+            "AssetID": "00000000-0000-0000-0000-000000000000",
+            "Name": "NewAudioListener"
+          }
+        ],
+        "Children": [
+
+        ]
+      },
+      {
+        "$id": 10,
+        "Name": "Directional Light",
+        "AssetPath": "",
+        "Identifier": "a1b2c3d4-0002-4000-8000-000000000002",
+        "Static": 0B,
+        "Enabled": 1B,
+        "EnabledInHierarchy": 1B,
+        "TagIndex": 0,
+        "LayerIndex": 0,
+        "HideFlags": 0,
+        "Transform": {
+          "$id": 11,
+          "$type": "XEngine.Vector.Transform, XEngine.Runtime",
+          "_localPosition": {
+            "X": 0F,
+            "Y": 8F,
+            "Z": 0F
+          },
+          "_localScale": {
+            "X": 1F,
+            "Y": 1F,
+            "Z": 1F
+          },
+          "_localRotation": {
+            "X": 0.3535534F,
+            "Y": -0.3535534F,
+            "Z": 0.14644663F,
+            "W": 0.85355335F
+          }
+        },
+        "Components": [
+          {
+            "$id": 12,
+            "$type": "XEngine.Runtime.DirectionalLight, XEngine.Runtime",
+            "ShadowResolution": 2048L,
+            "Cascades": 2L,
+            "ShadowDistance": 70F,
+            "Color": {
+              "R": 1F,
+              "G": 0.98F,
+              "B": 0.94F,
+              "A": 1F
+            },
+            "Intensity": 1.25F,
+            "ShadowStrength": 0.85F,
+            "ShadowBias": 0.001F,
+            "ShadowNormalBias": 0F,
+            "CastShadows": true,
+            "ShadowQuality": 1L,
+            "BakeMode": 0L,
+            "Cookie": {
+              "AssetID": "00000000-0000-0000-0000-000000000000"
+            },
+            "CookieSize": 10F,
+            "CookieIntensity": 1F,
+            "RenderingLayers": {
+              "mask": 255U
+            },
+            "_identifier": "a1b2c3d4-0002-4000-8000-000000000201",
+            "_enabled": true,
+            "_enabledInHierarchy": true,
+            "HideFlags": 0L,
+            "AssetPath": "",
+            "AssetID": "00000000-0000-0000-0000-000000000000",
+            "Name": "NewDirectionalLight"
+          },
+          {
+            "$id": 13,
+            "$type": "XEngine.Runtime.UniversalAdditionalLightData, XEngine.Runtime",
+            "UsePipelineSettings": true,
+            "AdditionalLightsShadowResolutionTier": 1L,
+            "SoftShadowQuality": 1L,
+            "_identifier": "a1b2c3d4-0002-4000-8000-000000000202",
+            "_enabled": true,
+            "_enabledInHierarchy": true,
+            "HideFlags": 0L,
+            "AssetPath": "",
+            "AssetID": "00000000-0000-0000-0000-000000000000",
+            "Name": "NewUniversalAdditionalLightData"
+          }
+        ],
+        "Children": [
+
+        ]
+      },
+      {
+        "$id": 14,
+        "Name": "ArenaDemoHost",
+        "AssetPath": "",
+        "Identifier": "a1b2c3d4-0003-4000-8000-000000000003",
+        "Static": 0B,
+        "Enabled": 1B,
+        "EnabledInHierarchy": 1B,
+        "TagIndex": 0,
+        "LayerIndex": 0,
+        "HideFlags": 0,
+        "Transform": {
+          "$id": 15,
+          "$type": "XEngine.Vector.Transform, XEngine.Runtime",
+          "_localPosition": {
+            "X": 0F,
+            "Y": 0F,
+            "Z": 0F
+          },
+          "_localScale": {
+            "X": 1F,
+            "Y": 1F,
+            "Z": 1F
+          },
+          "_localRotation": {
+            "X": 0F,
+            "Y": 0F,
+            "Z": 0F,
+            "W": 1F
+          }
+        },
+        "Components": [
+          {
+            "$id": 16,
+            "$type": "XEngine.GAS.Samples.ArenaCombat.GasArenaDemoController, XEngine.GAS.Samples.ArenaCombat",
+            "AutoDemoMode": true,
+            "_identifier": "a1b2c3d4-0003-4000-8000-000000000301",
+            "_enabled": true,
+            "_enabledInHierarchy": true,
+            "HideFlags": 0L,
+            "AssetPath": "",
+            "AssetID": "00000000-0000-0000-0000-000000000000",
+            "Name": "GasArenaDemoController"
+          }
+        ],
+        "Children": [
+
+        ]
+      }
+    ]
+  },
+  "_goIdentifiers": {
+    "$id": 17,
+    "array": [
+      "a1b2c3d4-0001-4000-8000-000000000001",
+      "a1b2c3d4-0002-4000-8000-000000000002",
+      "a1b2c3d4-0003-4000-8000-000000000003"
+    ]
+  },
+  "_compIdentifiers": {
+    "$id": 18,
+    "array": [
+      "a1b2c3d4-0001-4000-8000-000000000101",
+      "a1b2c3d4-0001-4000-8000-000000000102",
+      "a1b2c3d4-0001-4000-8000-000000000103",
+      "a1b2c3d4-0002-4000-8000-000000000201",
+      "a1b2c3d4-0002-4000-8000-000000000202",
+      "a1b2c3d4-0003-4000-8000-000000000301"
+    ]
+  },
+  "_compIdOffsets": {
+    "$id": 19,
+    "array": [
+      0,
+      3,
+      5,
+      6
+    ]
+  },
+  "Fog": {
+    "Mode": 3L,
+    "Color": {
+      "R": 0.1F,
+      "G": 0.14F,
+      "B": 0.2F,
+      "A": 1F
+    },
+    "Start": 30F,
+    "End": 120F,
+    "Density": 0.005F
+  },
+  "Ambient": {
+    "Mode": 0L,
+    "Strength": 1.1F,
+    "Color": {
+      "X": 0.45F,
+      "Y": 0.55F,
+      "Z": 0.68F,
+      "W": 1F
+    },
+    "SkyColor": {
+      "X": 0.35F,
+      "Y": 0.42F,
+      "Z": 0.55F,
+      "W": 1F
+    },
+    "GroundColor": {
+      "X": 0.18F,
+      "Y": 0.2F,
+      "Z": 0.25F,
+      "W": 1F
+    }
+  },
+  "Gi": {
+    "Enable": false,
+    "Intensity": 1F,
+    "Radius": 2.5F,
+    "Resolution": 1,
+    "UseTemporal": true,
+    "TemporalResponse": 0.9F,
+    "BlurRadius": 1F,
+    "ProbeSpacing": 2F,
+    "ProbesPerFrame": 16,
+    "DebugView": 0
+  },
+  "Provenance": {
+    "Author": NULL,
+    "Intent": NULL,
+    "Source": NULL,
+    "LastEditAtUtcTicks": 0L,
+    "ParentDeltaId": NULL
+  },
+  "Skybox": {
+    "Mode": 0L,
+    "SolidColor": {
+      "R": 0.08F,
+      "G": 0.11F,
+      "B": 0.17F,
+      "A": 1F
+    },
+    "GradientTop": {
+      "R": 0.15F,
+      "G": 0.22F,
+      "B": 0.35F,
+      "A": 1F
+    },
+    "GradientBottom": {
+      "R": 0.07F,
+      "G": 0.09F,
+      "B": 0.13F,
+      "A": 1F
+    },
+    "GradientExponent": 1F,
+    "CustomMaterial": {
+      "AssetID": "00000000-0000-0000-0000-000000000000"
+    }
+  },
+  "BakedLighting": {
+    "$id": 20,
+    "Lightmaps": {
+      "$id": 21,
+      "$values": [
+
+      ]
+    },
+    "ProbePositions": {
+      "$id": 22,
+      "array": [
+
+      ]
+    },
+    "ProbeSH": {
+      "$id": 23,
+      "array": [
+
+      ]
+    },
+    "ProbeTetrahedra": {
+      "$id": 24,
+      "array": [
+
+      ]
+    },
+    "ProbeTetNeighbours": {
+      "$id": 24
+    }
+  },
+  "LightmapBake": {
+    "$id": 25,
+    "AtlasSize": 1024,
+    "TexelsPerUnit": 20F,
+    "DilatePixels": 2,
+    "Bounces": 2,
+    "Samples": 64,
+    "ProbeSamples": 256,
+    "DoBackfaceCull": false,
+    "RussianRoulette": 0F,
+    "Denoise": false,
+    "DenoiseRadius": 5,
+    "BakeSkyLighting": false,
+    "IgnoreAlbedo": false
+  },
+  "AssetPath": "Scenes/GasArenaDemo.scene",
+  "AssetID": "00000000-0000-0000-0000-000000000000",
+  "Name": "GasArenaDemo"
+}

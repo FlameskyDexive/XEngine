@@ -1,0 +1,19 @@
+{
+  "name": "com.xengine.ecs.graphics",
+  "version": "0.1.0",
+  "displayName": "XEngine ECS Graphics",
+  "description": "Optional ECS transforms, SIMD frustum culling, shared-component batching, and RHI instanced rendering package.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "dependencies": {
+    "com.xengine.collections": "0.1.0",
+    "com.xengine.jobs": "0.1.0",
+    "com.xengine.ecs": "0.1.0",
+    "com.xengine.mathematics": "0.1.0"
+  },
+  "documentationUrl": "Documentation~/index.md",
+  "license": "MIT",
+  "keywords": ["xengine", "dots", "ecs", "graphics", "transforms", "instances", "lod"]
+}

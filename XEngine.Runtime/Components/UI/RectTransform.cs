@@ -309,8 +309,14 @@ public sealed class RectTransform : MonoBehaviour
 
     public void MarkLayoutDirty()
     {
-        foreach (UIBehaviour ui in GameObject.GetComponents<UIBehaviour>())
-            ui.MarkDirty(UIDirtyFlags.Layout | UIDirtyFlags.Vertices);
+        // Walk the component list directly: every RectTransform property write ends here, and the
+        // generic GetComponents iterator pair allocated on each of them (ScrollRect moves its
+        // content every scrolled frame).
+        List<MonoBehaviour> components = GameObject._components;
+        for (int i = 0; i < components.Count; i++)
+        {
+            if (components[i] is UIBehaviour ui) ui.MarkDirty(UIDirtyFlags.Layout | UIDirtyFlags.Vertices);
+        }
         GameObject.GetComponentInParent<GameCanvas>(includeSelf: true)?.MarkRectTransformLayoutDirty(GameObject);
     }
 

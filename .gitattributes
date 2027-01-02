@@ -4,3 +4,6 @@
 # Raw binary assets (e.g. precomputed SMAA lookup tables) must never be line-ending normalized
 *.bin binary
 *.brdf binary
+
+# Apply against the unchanged upstream Rust release on every host.
+ThirdParty/wgpu-native/*.patch text eol=lf

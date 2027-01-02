@@ -16,6 +16,27 @@ py Tools/PlatformPackaging/summarize.py --expect Windows
 Each script exits non-zero on failure, so a CI job is just those lines. `capture_player.py` needs
 Pillow (`pip install pillow`).
 
+## Desktop frame streaming
+
+For long captures the desktop player accepts `--capture-pipe-handle HANDLE` together
+with `--headless --capture-dir PATH` and the usual frame, size and warmup options.
+The parent supplies an inherited anonymous pipe's **write** handle (the OS handle
+on Windows or file descriptor on Unix) as a decimal integer. Pass only that
+handle through process creation. Read the other end concurrently, closing the
+parent's duplicate of the write end immediately after spawning the player.
+
+This mode sends tightly packed top-down RGBA8 at the requested resolution without
+file headers. Each frame is exactly `width * height * 4` bytes. Read exactly that
+many bytes per frame even if reads return smaller chunks. The player writes the
+same `capture.json` frame hashes as PNG mode and adds `rawRgbaStream: true`.
+Compare them with the raw stream before accepting the take. The stream omits
+warmup frames. Output blocks when the reader is slow, so benchmark without
+capture. Leave out the handle for the default PNG export.
+
+Platform hosts can supply a writable `CaptureOptions.RawFrameStream` directly.
+The host retains ownership of the stream. The engine flushes it before writing
+the manifest.
+
 ## Layout
 
 | Path | Purpose |

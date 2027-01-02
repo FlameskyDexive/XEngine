@@ -148,7 +148,7 @@ XENGINE_EXPORT int xengine_host_dispatch_command(const char* kind_utf8, const ch
         if (!bridge || typeof bridge.dispatchCommand !== 'function')
             return 0;
         var kind = UTF8ToString($0);
-        var payload = $1 ? UTF8ToString($1) : '';
+        var payload = $1 ? UTF8ToString($1) : "";
         return bridge.dispatchCommand(kind, payload) ? 1 : 0;
     }, kind_utf8, payload_utf8);
 #else
@@ -201,7 +201,7 @@ XENGINE_EXPORT void* xengine_host_read_storage_all(const char* prefix_utf8, int*
         var bridge = globalThis.__xengineHostBridge;
         if (!bridge || typeof bridge.readAllStorage !== 'function')
             return 0;
-        var prefix = $0 ? UTF8ToString($0) : '';
+        var prefix = $0 ? UTF8ToString($0) : "";
         var buf = bridge.readAllStorage(prefix);
         if (!buf)
             return 0;
@@ -234,7 +234,7 @@ XENGINE_EXPORT int xengine_host_start_download(int request_id, const char* url_u
         if (!bridge || typeof bridge.startDownload !== 'function')
             return 0;
         var url = UTF8ToString($1);
-        var cacheKey = $2 ? UTF8ToString($2) : '';
+        var cacheKey = $2 ? UTF8ToString($2) : "";
         return bridge.startDownload($0 | 0, url, cacheKey) ? 1 : 0;
     }, request_id, url_utf8, cache_key_utf8);
 #else

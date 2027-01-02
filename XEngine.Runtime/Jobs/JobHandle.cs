@@ -28,21 +28,29 @@ public readonly struct JobHandle : IEquatable<JobHandle>
     public bool IsComplete => Batch == null || Batch.IsCompleted(Version);
 
     /// <summary>
-    /// Blocks the calling thread until the batch has finished, helping to run its remaining
-    /// chunks instead of idling. Rethrows the first worker exception on the caller.
+    /// Blocks the calling thread until the batch has finished, helping to run remaining chunks
+    /// instead of idling. Rethrows the first worker exception on the caller.
     /// Idempotent: a handle whose batch was already retired returns immediately.
     /// </summary>
     public void Complete() => JobSystem.Complete(this);
 
     /// <summary>
-    /// A handle that is complete once both inputs are. Returns the non-null one when either side
-    /// is <see cref="Null"/>, so callers can chain without special-casing empty dependencies.
+    /// A handle that is complete once both inputs are. Returns the non-null/incomplete side when
+    /// possible so callers can chain without special-casing empty or finished dependencies.
     /// </summary>
     public static JobHandle CombineDependencies(JobHandle a, JobHandle b)
     {
         if (a.Batch == null) return b;
         if (b.Batch == null) return a;
+        if (ReferenceEquals(a.Batch, b.Batch) && a.Version == b.Version) return a;
         return JobSystem.Combine(a, b);
+    }
+
+    public static JobHandle CombineDependencies(ReadOnlySpan<JobHandle> handles)
+    {
+        JobHandle combined = Null;
+        for (int i = 0; i < handles.Length; i++) combined = CombineDependencies(combined, handles[i]);
+        return combined;
     }
 
     public bool Equals(JobHandle other) => ReferenceEquals(Batch, other.Batch) && Version == other.Version;

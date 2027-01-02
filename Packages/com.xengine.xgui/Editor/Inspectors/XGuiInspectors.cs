@@ -324,6 +324,95 @@ internal sealed class MaskInspector : CustomEditor
     }
 }
 
+[CustomEditor(typeof(SafeAreaFitter))]
+internal sealed class SafeAreaFitterInspector : CustomEditor
+{
+    public override void OnGUI(Paper paper, string id, object target)
+    {
+        SafeAreaFitter fitter = (SafeAreaFitter)target;
+        if (EditorTheme.DefaultFont == null) return;
+
+        Undo.SnapshotIfInteracting(fitter, paper);
+
+        EditorGUI.Row(paper, $"{id}_mode", "Apply Mode", () =>
+            Origami.EnumDropdown<SafeAreaApplyMode>(paper, $"{id}_mode_v", fitter.ApplyMode,
+                v => fitter.ApplyMode = v).Show());
+
+        EditorGUI.Row(paper, $"{id}_edges", "Conform Edges", () =>
+        {
+            using (paper.Row($"{id}_edges_r").Height(EditorTheme.RowHeight).RowBetween(4).Enter())
+            {
+                DrawEdgeToggle(paper, $"{id}_el", "Left", fitter.ConformLeft, v => fitter.ConformLeft = v);
+                DrawEdgeToggle(paper, $"{id}_er", "Right", fitter.ConformRight, v => fitter.ConformRight = v);
+                DrawEdgeToggle(paper, $"{id}_et", "Top", fitter.ConformTop, v => fitter.ConformTop = v);
+                DrawEdgeToggle(paper, $"{id}_eb", "Bottom", fitter.ConformBottom, v => fitter.ConformBottom = v);
+            }
+        });
+
+        XGuiInspectorWidgets.BoolRow(paper, $"{id}_symx", "Symmetric Horizontal",
+            fitter.SymmetricX, v => fitter.SymmetricX = v);
+        XGuiInspectorWidgets.BoolRow(paper, $"{id}_symy", "Symmetric Vertical",
+            fitter.SymmetricY, v => fitter.SymmetricY = v);
+        XGuiInspectorWidgets.BoolRow(paper, $"{id}_cut", "Cutouts Only",
+            fitter.CutoutsOnly, v => fitter.CutoutsOnly = v);
+
+        Float4 pad = fitter.ExtraPadding;
+        Origami.Foldout(paper, $"{id}_pad", "Extra Padding").DefaultExpanded(false).AnimateExpansion(false).Body(() =>
+        {
+            using (paper.Column($"{id}_pad_b").Height(UnitValue.Auto).Margin(14, 0, 0, 0).ColBetween(2).Enter())
+            {
+                EditorGUI.Row(paper, $"{id}_pl", "Left", () =>
+                    Origami.NumericField<float>(paper, $"{id}_pl_v", pad.X,
+                        v => fitter.ExtraPadding = new Float4(v, pad.Y, pad.Z, pad.W)).Show());
+                EditorGUI.Row(paper, $"{id}_pb", "Bottom", () =>
+                    Origami.NumericField<float>(paper, $"{id}_pb_v", pad.Y,
+                        v => fitter.ExtraPadding = new Float4(pad.X, v, pad.Z, pad.W)).Show());
+                EditorGUI.Row(paper, $"{id}_pr", "Right", () =>
+                    Origami.NumericField<float>(paper, $"{id}_pr_v", pad.Z,
+                        v => fitter.ExtraPadding = new Float4(pad.X, pad.Y, v, pad.W)).Show());
+                EditorGUI.Row(paper, $"{id}_pt", "Top", () =>
+                    Origami.NumericField<float>(paper, $"{id}_pt_v", pad.W,
+                        v => fitter.ExtraPadding = new Float4(pad.X, pad.Y, pad.Z, v)).Show());
+            }
+        });
+
+        // Live Screen.SafeArea / Screen.Cutouts diagnostic readout
+        Rect safe = Screen.SafeArea;
+        int cutoutCount = Screen.Cutouts.Length;
+        string source = Screen.IsSimulatedDisplay ? "Simulator" : "Live Window";
+        using (paper.Column($"{id}_info").Width(UnitValue.Stretch()).Height(UnitValue.Auto)
+            .BackgroundColor(EditorTheme.Neutral100).Rounded(4).Padding(8, 8, 6, 6).Margin(0, 0, 4, 0).ColBetween(2).Enter())
+        {
+            paper.Box($"{id}_i1").Height(16).IsNotInteractable()
+                .Text($"{source}: {Screen.Width}×{Screen.Height} ({Screen.CurrentOrientation}) · Cutouts: {cutoutCount}",
+                    EditorTheme.DefaultFont)
+                .FontSize(EditorTheme.FontSizeSmall).TextColor(EditorTheme.AccentText)
+                .Alignment(XEngine.PaperUI.TextAlignment.MiddleLeft).TextTruncate();
+            paper.Box($"{id}_i2").Height(16).IsNotInteractable()
+                .Text($"SafeArea: ({safe.Min.X:F0}, {safe.Min.Y:F0})  {safe.Size.X:F0}×{safe.Size.Y:F0}",
+                    EditorTheme.DefaultFont)
+                .FontSize(EditorTheme.FontSizeSmall).TextColor(EditorTheme.Ink400)
+                .Alignment(XEngine.PaperUI.TextAlignment.MiddleLeft).TextTruncate();
+            if (fitter.GameObject.RectTransform is { } rt)
+            {
+                paper.Box($"{id}_i3").Height(16).IsNotInteractable()
+                    .Text($"Anchors: Min({rt.AnchorMin.X:F3}, {rt.AnchorMin.Y:F3})  Max({rt.AnchorMax.X:F3}, {rt.AnchorMax.Y:F3})",
+                        EditorTheme.DefaultFont)
+                    .FontSize(EditorTheme.FontSizeSmall).TextColor(EditorTheme.InkDim)
+                    .Alignment(XEngine.PaperUI.TextAlignment.MiddleLeft).TextTruncate();
+            }
+        }
+    }
+
+    private static void DrawEdgeToggle(Paper paper, string id, string label, bool active, Action<bool> setter)
+    {
+        var btn = Origami.Button(paper, id, label, () => setter(!active))
+            .Height(EditorTheme.RowHeight).Width(UnitValue.Stretch());
+        if (active) btn.Primary();
+        btn.Show();
+    }
+}
+
 internal static class XGuiInspectorWidgets
 {
     public static void BoolRow(Paper paper, string id, string label, bool value, Action<bool> setter)
@@ -366,5 +455,201 @@ internal static class XGuiNativeSizeInspector
             graphic.SetNativeSize();
             EditorSceneManager.MarkDirty();
         }).Show();
+    }
+}
+
+[CustomEditor(typeof(ListView))]
+internal sealed class ListViewInspector : CustomEditor
+{
+    public override void OnGUI(Paper paper, string id, object target)
+    {
+        ListView view = (ListView)target;
+        if (EditorTheme.DefaultFont == null) return;
+        Undo.SnapshotIfInteracting(view, paper);
+
+        EditorGUI.Row(paper, $"{id}_arr", "Arrange", () =>
+            Origami.EnumDropdown<ListView.ArrangeType>(paper, $"{id}_arr_v", view.Arrange, v => view.Arrange = v).Show());
+        EditorGUI.Row(paper, $"{id}_ps", "Padding Start", () =>
+            Origami.NumericField<float>(paper, $"{id}_ps_v", view.PaddingStart, v => view.PaddingStart = v).Min(0f).Show());
+        EditorGUI.Row(paper, $"{id}_pe", "Padding End", () =>
+            Origami.NumericField<float>(paper, $"{id}_pe_v", view.PaddingEnd, v => view.PaddingEnd = v).Min(0f).Show());
+        EditorGUI.Row(paper, $"{id}_rd", "Recycle Distance", () =>
+            Origami.NumericField<float>(paper, $"{id}_rd_v", view.RecycleDistance, v => view.RecycleDistance = v).Min(0f).Show());
+        EditorGUI.Row(paper, $"{id}_ds", "Default Item Size", () =>
+            Origami.NumericField<float>(paper, $"{id}_ds_v", view.DefaultItemSize, v => view.DefaultItemSize = v).Min(0f).Show());
+        EditorGUI.Row(paper, $"{id}_lc", "Loop Count", () =>
+            Origami.NumericField<int>(paper, $"{id}_lc_v", view.LoopCount, v => view.LoopCount = v).Min(0).Show());
+
+        XGuiInspectorWidgets.BoolRow(paper, $"{id}_snap", "Snap Enabled", view.SnapEnabled, v => view.SnapEnabled = v);
+        if (view.SnapEnabled)
+        {
+            Origami.Foldout(paper, $"{id}_snap_f", "Snap Settings").DefaultExpanded(true).AnimateExpansion(false).Body(() =>
+            {
+                using (paper.Column($"{id}_snap_b").Height(UnitValue.Auto).Margin(14, 0, 0, 0).ColBetween(2).Enter())
+                {
+                    EditorGUI.Row(paper, $"{id}_isp", "Item Pivot", () =>
+                        Origami.Slider(paper, $"{id}_isp_v", view.ItemSnapPivot, v => view.ItemSnapPivot = v, 0f, 1f).Format("F2").Show());
+                    EditorGUI.Row(paper, $"{id}_vsp", "Viewport Pivot", () =>
+                        Origami.Slider(paper, $"{id}_vsp_v", view.ViewportSnapPivot, v => view.ViewportSnapPivot = v, 0f, 1f).Format("F2").Show());
+                    EditorGUI.Row(paper, $"{id}_ss", "Snap Speed", () =>
+                        Origami.NumericField<float>(paper, $"{id}_ss_v", view.SnapSpeed, v => view.SnapSpeed = v).Min(0.01f).Show());
+                    EditorGUI.Row(paper, $"{id}_svt", "Velocity Threshold", () =>
+                        Origami.NumericField<float>(paper, $"{id}_svt_v", view.SnapVelocityThreshold, v => view.SnapVelocityThreshold = v).Min(0f).Show());
+                }
+            });
+        }
+
+        PropertyGridUtils.DrawField(paper, $"{id}_tpl", "Item Templates", typeof(System.Collections.Generic.List<ItemTemplateData>),
+            view.ItemTemplates, _ => { }, 0);
+
+        XGuiVirtualViewInspectorUtil.DrawRuntimeStats(paper, id, view.IsInitialized, view.ItemCount,
+            view.ShownItemCount, view.InstantiatedItemCount, view.IdleItemCount,
+            view.IsLooping ? $"Loop({view.LoopCount})" : $"Offset {view.ScrollOffset:F0} / {view.TotalSize:F0}");
+    }
+}
+
+[CustomEditor(typeof(GridView))]
+internal sealed class GridViewInspector : CustomEditor
+{
+    public override void OnGUI(Paper paper, string id, object target)
+    {
+        GridView view = (GridView)target;
+        if (EditorTheme.DefaultFont == null) return;
+        Undo.SnapshotIfInteracting(view, paper);
+
+        EditorGUI.Row(paper, $"{id}_ft", "Fixed Type", () =>
+            Origami.EnumDropdown<GridView.GridFixedType>(paper, $"{id}_ft_v", view.FixedType, v => view.FixedType = v).Show());
+        EditorGUI.Row(paper, $"{id}_fc", "Fixed Count", () =>
+            Origami.NumericField<int>(paper, $"{id}_fc_v", view.FixedCount, v => view.FixedCount = v).Min(1).Show());
+        EditorGUI.Row(paper, $"{id}_arr", "Arrange", () =>
+            Origami.EnumDropdown<GridView.ArrangeType>(paper, $"{id}_arr_v", view.Arrange, v => view.Arrange = v).Show());
+
+        XGuiVirtualViewInspectorUtil.Float2Row(paper, $"{id}_is", "Item Size", view.ItemSize, v => view.ItemSize = v);
+        XGuiVirtualViewInspectorUtil.Float2Row(paper, $"{id}_ip", "Item Padding", view.ItemPadding, v => view.ItemPadding = v);
+        XGuiVirtualViewInspectorUtil.Padding4Foldout(paper, $"{id}_pad", "Content Padding", view.Padding, v => view.Padding = v);
+
+        EditorGUI.Row(paper, $"{id}_rd", "Recycle Distance", () =>
+            Origami.NumericField<float>(paper, $"{id}_rd_v", view.RecycleDistance, v => view.RecycleDistance = v).Min(0f).Show());
+        XGuiInspectorWidgets.BoolRow(paper, $"{id}_cross", "Allow Cross-Axis Scroll", view.AllowCrossAxisScroll, v => view.AllowCrossAxisScroll = v);
+
+        XGuiInspectorWidgets.BoolRow(paper, $"{id}_snap", "Snap Enabled", view.SnapEnabled, v => view.SnapEnabled = v);
+        if (view.SnapEnabled)
+        {
+            Origami.Foldout(paper, $"{id}_snap_f", "Snap Settings").DefaultExpanded(true).AnimateExpansion(false).Body(() =>
+            {
+                using (paper.Column($"{id}_snap_b").Height(UnitValue.Auto).Margin(14, 0, 0, 0).ColBetween(2).Enter())
+                {
+                    XGuiVirtualViewInspectorUtil.Float2Row(paper, $"{id}_isp", "Item Pivot", view.ItemSnapPivot, v => view.ItemSnapPivot = v);
+                    XGuiVirtualViewInspectorUtil.Float2Row(paper, $"{id}_vsp", "Viewport Pivot", view.ViewportSnapPivot, v => view.ViewportSnapPivot = v);
+                    EditorGUI.Row(paper, $"{id}_ss", "Snap Speed", () =>
+                        Origami.NumericField<float>(paper, $"{id}_ss_v", view.SnapSpeed, v => view.SnapSpeed = v).Min(0.01f).Show());
+                    EditorGUI.Row(paper, $"{id}_svt", "Velocity Threshold", () =>
+                        Origami.NumericField<float>(paper, $"{id}_svt_v", view.SnapVelocityThreshold, v => view.SnapVelocityThreshold = v).Min(0f).Show());
+                }
+            });
+        }
+
+        PropertyGridUtils.DrawField(paper, $"{id}_tpl", "Item Templates", typeof(System.Collections.Generic.List<ItemTemplateData>),
+            view.ItemTemplates, _ => { }, 0);
+
+        XGuiVirtualViewInspectorUtil.DrawRuntimeStats(paper, id, view.IsInitialized, view.ItemCount,
+            view.ShownItemCount, view.InstantiatedItemCount, view.IdleItemCount,
+            $"{view.RowCount}x{view.ColumnCount} · {view.TotalWidth:F0}x{view.TotalHeight:F0}");
+    }
+}
+
+[CustomEditor(typeof(StaggeredGridView))]
+internal sealed class StaggeredGridViewInspector : CustomEditor
+{
+    public override void OnGUI(Paper paper, string id, object target)
+    {
+        StaggeredGridView view = (StaggeredGridView)target;
+        if (EditorTheme.DefaultFont == null) return;
+        Undo.SnapshotIfInteracting(view, paper);
+
+        EditorGUI.Row(paper, $"{id}_arr", "Arrange", () =>
+            Origami.EnumDropdown<StaggeredGridView.ArrangeType>(paper, $"{id}_arr_v", view.Arrange, v => view.Arrange = v).Show());
+        EditorGUI.Row(paper, $"{id}_gc", "Group Count", () =>
+            Origami.NumericField<int>(paper, $"{id}_gc_v", view.GroupCount, v => view.GroupCount = v).Min(1).Show());
+        EditorGUI.Row(paper, $"{id}_cs", "Item Cross Size", () =>
+            Origami.NumericField<float>(paper, $"{id}_cs_v", view.ItemCrossSize, v => view.ItemCrossSize = v).Min(0f).Show());
+        EditorGUI.Row(paper, $"{id}_ps", "Padding Start", () =>
+            Origami.NumericField<float>(paper, $"{id}_ps_v", view.PaddingStart, v => view.PaddingStart = v).Min(0f).Show());
+        EditorGUI.Row(paper, $"{id}_pe", "Padding End", () =>
+            Origami.NumericField<float>(paper, $"{id}_pe_v", view.PaddingEnd, v => view.PaddingEnd = v).Min(0f).Show());
+        EditorGUI.Row(paper, $"{id}_cps", "Cross Padding Start", () =>
+            Origami.NumericField<float>(paper, $"{id}_cps_v", view.CrossPaddingStart, v => view.CrossPaddingStart = v).Min(0f).Show());
+        EditorGUI.Row(paper, $"{id}_cpe", "Cross Padding End", () =>
+            Origami.NumericField<float>(paper, $"{id}_cpe_v", view.CrossPaddingEnd, v => view.CrossPaddingEnd = v).Min(0f).Show());
+        EditorGUI.Row(paper, $"{id}_csp", "Cross Spacing", () =>
+            Origami.NumericField<float>(paper, $"{id}_csp_v", view.CrossSpacing, v => view.CrossSpacing = v).Min(0f).Show());
+        EditorGUI.Row(paper, $"{id}_msp", "Main Spacing", () =>
+            Origami.NumericField<float>(paper, $"{id}_msp_v", view.MainSpacing, v => view.MainSpacing = v).Min(0f).Show());
+        EditorGUI.Row(paper, $"{id}_rd", "Recycle Distance", () =>
+            Origami.NumericField<float>(paper, $"{id}_rd_v", view.RecycleDistance, v => view.RecycleDistance = v).Min(0f).Show());
+        EditorGUI.Row(paper, $"{id}_ds", "Default Item Size", () =>
+            Origami.NumericField<float>(paper, $"{id}_ds_v", view.DefaultItemSize, v => view.DefaultItemSize = v).Min(0f).Show());
+
+        PropertyGridUtils.DrawField(paper, $"{id}_tpl", "Item Templates", typeof(System.Collections.Generic.List<ItemTemplateData>),
+            view.ItemTemplates, _ => { }, 0);
+
+        XGuiVirtualViewInspectorUtil.DrawRuntimeStats(paper, id, view.IsInitialized, view.ItemCount,
+            view.ShownItemCount, view.InstantiatedItemCount, view.IdleItemCount,
+            $"{view.GroupCount} lanes · Offset {view.ScrollOffset:F0} / {view.TotalSize:F0}");
+    }
+}
+
+internal static class XGuiVirtualViewInspectorUtil
+{
+    public static void Float2Row(Paper paper, string id, string label, Float2 value, Action<Float2> setter)
+    {
+        EditorGUI.Row(paper, id, label, () =>
+        {
+            using (paper.Row($"{id}_r").Height(EditorTheme.RowHeight).RowBetween(4).Enter())
+            {
+                Origami.NumericField<float>(paper, $"{id}_x", value.X, v => setter(new Float2(v, value.Y)))
+                    .DraggableLabel("X", EditorTheme.Ink400, compact: true).Width(UnitValue.Stretch()).Show();
+                Origami.NumericField<float>(paper, $"{id}_y", value.Y, v => setter(new Float2(value.X, v)))
+                    .DraggableLabel("Y", EditorTheme.Ink400, compact: true).Width(UnitValue.Stretch()).Show();
+            }
+        });
+    }
+
+    public static void Padding4Foldout(Paper paper, string id, string title, Float4 pad, Action<Float4> setter)
+    {
+        Origami.Foldout(paper, id, title).DefaultExpanded(false).AnimateExpansion(false).Body(() =>
+        {
+            using (paper.Column($"{id}_b").Height(UnitValue.Auto).Margin(14, 0, 0, 0).ColBetween(2).Enter())
+            {
+                EditorGUI.Row(paper, $"{id}_l", "Left", () =>
+                    Origami.NumericField<float>(paper, $"{id}_lv", pad.X, v => setter(new Float4(v, pad.Y, pad.Z, pad.W))).Min(0f).Show());
+                EditorGUI.Row(paper, $"{id}_bt", "Bottom", () =>
+                    Origami.NumericField<float>(paper, $"{id}_btv", pad.Y, v => setter(new Float4(pad.X, v, pad.Z, pad.W))).Min(0f).Show());
+                EditorGUI.Row(paper, $"{id}_r", "Right", () =>
+                    Origami.NumericField<float>(paper, $"{id}_rv", pad.Z, v => setter(new Float4(pad.X, pad.Y, v, pad.W))).Min(0f).Show());
+                EditorGUI.Row(paper, $"{id}_t", "Top", () =>
+                    Origami.NumericField<float>(paper, $"{id}_tv", pad.W, v => setter(new Float4(pad.X, pad.Y, pad.Z, v))).Min(0f).Show());
+            }
+        });
+    }
+
+    public static void DrawRuntimeStats(Paper paper, string id, bool initialized, int count, int shown, int created, int idle, string detail)
+    {
+        using (paper.Column($"{id}_stats").Width(UnitValue.Stretch()).Height(UnitValue.Auto)
+            .BackgroundColor(EditorTheme.Neutral100).Rounded(4).Padding(8, 8, 6, 6).Margin(0, 0, 4, 0).ColBetween(2).Enter())
+        {
+            string line1 = initialized ? $"Runtime: {count} items · Shown {shown} · Pool {created} ({idle} idle)" : "Edit mode (virtualized at runtime)";
+            paper.Box($"{id}_s1").Height(16).IsNotInteractable()
+                .Text(line1, EditorTheme.DefaultFont)
+                .FontSize(EditorTheme.FontSizeSmall).TextColor(EditorTheme.AccentText)
+                .Alignment(XEngine.PaperUI.TextAlignment.MiddleLeft).TextTruncate();
+            if (initialized)
+            {
+                paper.Box($"{id}_s2").Height(16).IsNotInteractable()
+                    .Text(detail, EditorTheme.DefaultFont)
+                    .FontSize(EditorTheme.FontSizeSmall).TextColor(EditorTheme.Ink400)
+                    .Alignment(XEngine.PaperUI.TextAlignment.MiddleLeft).TextTruncate();
+            }
+        }
     }
 }

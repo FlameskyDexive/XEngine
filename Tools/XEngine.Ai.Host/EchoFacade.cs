@@ -335,6 +335,449 @@ internal static class EchoFacade
     /// directly (it has Name/Identifier/Transform/Components/Children like any GO).</summary>
     public static EchoObject GetPrefabRootGameObject(EchoObject prefabRoot) => prefabRoot;
 
+    /// <summary>★ prefab — Returns true when an Echo prefab document uses the sparse Prefab Variant format.</summary>
+    public static bool IsPrefabVariant(EchoObject? root)
+        => root is not null
+           && root.TagType == EchoType.Compound
+           && root.TryGet("$prefabFormat", out EchoObject? fmt)
+           && fmt is not null
+           && fmt.TagType == EchoType.String
+           && string.Equals(fmt.StringValue, "variant", StringComparison.Ordinal);
+
+    /// <summary>
+    /// ★ prefab — Resolves a sparse Prefab Variant Echo document on disk against its base prefab chain
+    /// (indexed via companion <c>.meta</c> GUIDs under the project's <c>Assets/</c> directory) and returns
+    /// the effective merged GameObject Echo AST.
+    /// </summary>
+    public static EchoObject ResolvePrefabVariantEcho(string variantAbsolutePath, EchoObject variantEcho, out string? baseGuid)
+    {
+        baseGuid = TryGetGuidStr(variantEcho, "BasePrefabAssetId");
+        if (string.IsNullOrEmpty(baseGuid))
+            throw new InvalidDataException($"Prefab variant '{variantAbsolutePath}' is missing BasePrefabAssetId.");
+
+        string assetsRoot = FindAssetsRoot(variantAbsolutePath);
+        Dictionary<string, string> guidToFile = BuildMetaGuidIndex(assetsRoot);
+
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string? selfGuid = TryReadMetaGuid(variantAbsolutePath + ".meta");
+        if (!string.IsNullOrEmpty(selfGuid))
+            visited.Add(selfGuid);
+
+        return ResolveVariantChainRecursive(variantAbsolutePath, variantEcho, guidToFile, visited);
+    }
+
+    /// <summary>
+    /// ★ prefab — Upserts a field patch onto a sparse Prefab Variant's <c>PropertyOverrides</c> list
+    /// without destroying <c>"$prefabFormat": "variant"</c> or <c>BasePrefabAssetId</c>.
+    /// </summary>
+    public static void UpsertVariantPropertyOverride(
+        EchoObject variantRoot,
+        EchoObject resolvedTree,
+        string objectIdentifier,
+        string slashPath,
+        string literalValue)
+    {
+        EchoObject? targetGo = FindGameObjectRecursive(resolvedTree, objectIdentifier)
+            ?? throw new KeyNotFoundException(
+                $"GameObject '{objectIdentifier}' not found in resolved prefab variant. " +
+                "Call prefab_hierarchy first to list valid Identifiers.");
+
+        string? rootId = TryGetStr(resolvedTree, "Identifier");
+        string goPrefix = string.Equals(rootId, objectIdentifier, StringComparison.OrdinalIgnoreCase)
+            ? ""
+            : $"i{NormalizeCompactGuid(objectIdentifier)}";
+
+        string[] segments = slashPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+            throw new ArgumentException("Patch path cannot be empty.", nameof(slashPath));
+
+        string overridePath;
+        EchoObject overrideValue;
+
+        if (string.Equals(segments[0], "Components", StringComparison.Ordinal) && segments.Length >= 3 && int.TryParse(segments[1], out int compIdx))
+        {
+            EchoObject comps = GetComponentsList(targetGo);
+            if (compIdx < 0 || compIdx >= comps.List.Count)
+                throw new IndexOutOfRangeException($"Component index {compIdx} is out of range on GameObject '{objectIdentifier}'.");
+
+            EchoObject comp = comps.List[compIdx];
+            string? compId = TryGetStr(comp, "_identifier") ?? TryGetStr(comp, "Identifier");
+            string compSeg = !string.IsNullOrEmpty(compId) ? NormalizeCompactGuid(compId) : $"c{compIdx}";
+            string fieldDotPath = string.Join(".", segments.Skip(2));
+            overridePath = string.IsNullOrEmpty(goPrefix) ? $"{compSeg}.{fieldDotPath}" : $"{goPrefix}.{compSeg}.{fieldDotPath}";
+
+            EchoObject? existing = TryGetBySegments(comp, segments, 2);
+            overrideValue = ParseLiteral(literalValue, existing);
+        }
+        else if (string.Equals(segments[0], "Transform", StringComparison.Ordinal) && segments.Length >= 2)
+        {
+            string channel = segments[1] switch
+            {
+                "_localPosition" or "LocalPosition" => "LocalPosition",
+                "_localRotation" or "LocalRotation" => "LocalRotation",
+                "_localScale" or "LocalScale" => "LocalScale",
+                _ => segments[1],
+            };
+            string echoChannel = segments[1] switch
+            {
+                "LocalPosition" => "_localPosition",
+                "LocalRotation" => "_localRotation",
+                "LocalScale" => "_localScale",
+                _ => segments[1],
+            };
+
+            overridePath = string.IsNullOrEmpty(goPrefix) ? $"$.Transform.{channel}" : $"{goPrefix}.$.Transform.{channel}";
+            EchoObject? existingTransform = targetGo.TryGet("Transform", out EchoObject? t) ? t : null;
+            EchoObject? existingVec = existingTransform != null && existingTransform.TryGet(echoChannel, out EchoObject? v) ? v?.Clone() : null;
+            if (segments.Length >= 3 && existingVec is { TagType: EchoType.Compound })
+            {
+                existingVec.TryGet(segments[2], out EchoObject? leaf);
+                existingVec[segments[2]] = ParseLiteral(literalValue, leaf);
+                overrideValue = existingVec;
+            }
+            else
+            {
+                overrideValue = ParseLiteral(literalValue, existingVec);
+            }
+        }
+        else
+        {
+            string fieldName = segments[0] switch
+            {
+                "Static" => "IsStatic",
+                _ => string.Join(".", segments),
+            };
+            overridePath = string.IsNullOrEmpty(goPrefix) ? $"$.{fieldName}" : $"{goPrefix}.$.{fieldName}";
+            EchoObject? existing = TryGetBySegments(targetGo, segments, 0);
+            overrideValue = ParseLiteral(literalValue, existing);
+        }
+
+        EchoObject list = GetOrCreateVariantList(variantRoot, "PropertyOverrides");
+        foreach (EchoObject item in list.List)
+        {
+            if (item.TagType == EchoType.Compound && TryGetStr(item, "Path") == overridePath)
+            {
+                item["Value"] = overrideValue;
+                return;
+            }
+        }
+
+        EchoObject entry = EchoObject.NewCompound();
+        entry["Path"] = new EchoObject(overridePath);
+        entry["Value"] = overrideValue;
+        list.ListAdd(entry);
+    }
+
+    private static EchoObject ResolveVariantChainRecursive(
+        string currentPath,
+        EchoObject variantEcho,
+        Dictionary<string, string> guidToFile,
+        HashSet<string> visited)
+    {
+        string? baseGuid = TryGetGuidStr(variantEcho, "BasePrefabAssetId");
+        if (string.IsNullOrEmpty(baseGuid))
+            throw new InvalidDataException($"Prefab variant '{currentPath}' is missing BasePrefabAssetId.");
+
+        if (!visited.Add(baseGuid))
+            throw new InvalidOperationException($"Circular prefab variant inheritance detected involving '{baseGuid}'.");
+
+        if (!guidToFile.TryGetValue(baseGuid, out string? basePath) || !File.Exists(basePath))
+            throw new FileNotFoundException($"Base prefab asset '{baseGuid}' referenced by '{currentPath}' was not found under Assets/.");
+
+        EchoObject baseEcho = EchoObject.ReadFromString(File.ReadAllText(basePath));
+        EchoObject resolved = IsPrefabVariant(baseEcho)
+            ? ResolveVariantChainRecursive(basePath, baseEcho, guidToFile, visited)
+            : baseEcho.Clone();
+
+        ApplyVariantEchoDelta(resolved, variantEcho);
+        return resolved;
+    }
+
+    private static void ApplyVariantEchoDelta(EchoObject baseTree, EchoObject variantEcho)
+    {
+        // 1. RemovedGameObjects
+        foreach (EchoObject rem in EnumerateVariantList(variantEcho, "RemovedGameObjects"))
+        {
+            string? targetId = TryGetGuidStr(rem, "TargetObjectSourceId");
+            if (!string.IsNullOrEmpty(targetId))
+                RemoveChildByIdentifierRecursive(baseTree, targetId);
+        }
+
+        // 2. RemovedComponents
+        foreach (EchoObject rem in EnumerateVariantList(variantEcho, "RemovedComponents"))
+        {
+            string? targetGoId = TryGetGuidStr(rem, "TargetObjectSourceId");
+            string? compId = TryGetGuidStr(rem, "SourceComponentId");
+            if (string.IsNullOrEmpty(compId)) continue;
+            EchoObject? targetGo = ResolveTargetEchoGO(baseTree, targetGoId);
+            if (targetGo != null && targetGo.TryGet("Components", out EchoObject? comps) && comps?.TagType == EchoType.List)
+            {
+                for (int i = comps.List.Count - 1; i >= 0; i--)
+                {
+                    string? cid = TryGetStr(comps.List[i], "_identifier") ?? TryGetStr(comps.List[i], "Identifier");
+                    if (GuidEquals(cid, compId))
+                    {
+                        comps.List.RemoveAt(i);
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 3. AddedGameObjects
+        foreach (EchoObject add in EnumerateVariantList(variantEcho, "AddedGameObjects"))
+        {
+            if (!add.TryGet("GameObjectData", out EchoObject? goData) || goData is null) continue;
+            string? parentId = TryGetGuidStr(add, "ParentSourceId");
+            EchoObject? parentGo = ResolveTargetEchoGO(baseTree, parentId);
+            if (parentGo is null) continue;
+
+            EchoObject clone = goData.Clone();
+            string? addedId = TryGetGuidStr(add, "AddedGameObjectId");
+            if (!string.IsNullOrEmpty(addedId))
+                clone["Identifier"] = new EchoObject(addedId);
+
+            EchoObject kids = GetChildrenList(parentGo);
+            int siblingIdx = add.TryGet("SiblingIndex", out EchoObject? idxTag) ? idxTag.IntValue : -1;
+            if (siblingIdx >= 0 && siblingIdx < kids.List.Count)
+                kids.List.Insert(siblingIdx, clone);
+            else
+                kids.ListAdd(clone);
+        }
+
+        // 4. AddedComponents
+        foreach (EchoObject add in EnumerateVariantList(variantEcho, "AddedComponents"))
+        {
+            if (!add.TryGet("ComponentData", out EchoObject? compData) || compData is null) continue;
+            string? targetGoId = TryGetGuidStr(add, "TargetObjectSourceId");
+            EchoObject? targetGo = ResolveTargetEchoGO(baseTree, targetGoId);
+            if (targetGo is null) continue;
+
+            EchoObject clone = compData.Clone();
+            string? addedCompId = TryGetGuidStr(add, "AddedComponentId");
+            if (!string.IsNullOrEmpty(addedCompId))
+                clone["_identifier"] = new EchoObject(addedCompId);
+
+            EchoObject comps = GetComponentsList(targetGo);
+            int insertIdx = add.TryGet("InsertIndex", out EchoObject? idxTag) ? idxTag.IntValue : -1;
+            if (insertIdx >= 0 && insertIdx < comps.List.Count)
+                comps.List.Insert(insertIdx, clone);
+            else
+                comps.ListAdd(clone);
+        }
+
+        // 5. PropertyOverrides
+        foreach (EchoObject ov in EnumerateVariantList(variantEcho, "PropertyOverrides"))
+        {
+            string? path = TryGetStr(ov, "Path");
+            if (string.IsNullOrEmpty(path) || !ov.TryGet("Value", out EchoObject? val) || val is null)
+                continue;
+            ApplyOverrideToEchoTree(baseTree, path, val);
+        }
+    }
+
+    private static void ApplyOverrideToEchoTree(EchoObject root, string dotPath, EchoObject value)
+    {
+        string[] parts = dotPath.Split('.');
+        EchoObject currentGo = root;
+        int i = 0;
+
+        while (i < parts.Length && parts[i].Length == 33 && parts[i][0] == 'i' && Guid.TryParseExact(parts[i].AsSpan(1), "N", out Guid goGuid))
+        {
+            EchoObject? next = FindGameObjectRecursive(currentGo, goGuid.ToString());
+            if (next is null) return;
+            currentGo = next;
+            i++;
+        }
+
+        if (i >= parts.Length) return;
+
+        if (parts[i] == "$")
+        {
+            if (i + 1 >= parts.Length) return;
+            string field = parts[i + 1];
+            if (field == "Transform" && i + 2 < parts.Length && currentGo.TryGet("Transform", out EchoObject? t) && t is not null)
+            {
+                string prop = parts[i + 2] switch
+                {
+                    "LocalPosition" => "_localPosition",
+                    "LocalRotation" => "_localRotation",
+                    "LocalScale" => "_localScale",
+                    _ => parts[i + 2],
+                };
+                t[prop] = value.Clone();
+            }
+            else if (field == "Enabled")
+            {
+                currentGo["Enabled"] = new EchoObject((byte)(value.BoolValue ? 1 : 0));
+            }
+            else if (field == "IsStatic")
+            {
+                currentGo["Static"] = new EchoObject((byte)(value.BoolValue ? 1 : 0));
+            }
+            else
+            {
+                currentGo[field] = value.Clone();
+            }
+        }
+        else if (parts[i].Length == 32 && Guid.TryParseExact(parts[i].AsSpan(), "N", out Guid compGuid))
+        {
+            if (i + 1 >= parts.Length) return;
+            EchoObject comps = GetComponentsList(currentGo);
+            foreach (EchoObject comp in comps.List)
+            {
+                string? cid = TryGetStr(comp, "_identifier") ?? TryGetStr(comp, "Identifier");
+                if (GuidEquals(cid, compGuid.ToString()))
+                {
+                    SetNestedCompoundField(comp, parts, i + 1, value.Clone());
+                    return;
+                }
+            }
+        }
+        else if (parts[i].StartsWith('c') && int.TryParse(parts[i].AsSpan(1), out int compIdx))
+        {
+            if (i + 1 >= parts.Length) return;
+            EchoObject comps = GetComponentsList(currentGo);
+            if (compIdx >= 0 && compIdx < comps.List.Count)
+                SetNestedCompoundField(comps.List[compIdx], parts, i + 1, value.Clone());
+        }
+    }
+
+    private static void SetNestedCompoundField(EchoObject target, string[] parts, int startIdx, EchoObject value)
+    {
+        EchoObject cur = target;
+        for (int i = startIdx; i < parts.Length - 1; i++)
+        {
+            if (!cur.TryGet(parts[i], out EchoObject? next) || next is null || next.TagType != EchoType.Compound)
+            {
+                next = EchoObject.NewCompound();
+                cur[parts[i]] = next;
+            }
+            cur = next;
+        }
+        cur[parts[^1]] = value;
+    }
+
+    private static EchoObject? ResolveTargetEchoGO(EchoObject root, string? targetGuid)
+    {
+        if (string.IsNullOrEmpty(targetGuid) || targetGuid == Guid.Empty.ToString())
+            return root;
+        if (GuidEquals(TryGetStr(root, "Identifier"), targetGuid))
+            return root;
+        return FindGameObjectRecursive(root, targetGuid);
+    }
+
+    private static bool RemoveChildByIdentifierRecursive(EchoObject parent, string targetGuid)
+    {
+        if (!parent.TryGet("Children", out EchoObject? kids) || kids is null || kids.TagType != EchoType.List)
+            return false;
+
+        for (int i = kids.List.Count - 1; i >= 0; i--)
+        {
+            EchoObject child = kids.List[i];
+            if (GuidEquals(TryGetStr(child, "Identifier"), targetGuid))
+            {
+                kids.List.RemoveAt(i);
+                return true;
+            }
+            if (RemoveChildByIdentifierRecursive(child, targetGuid))
+                return true;
+        }
+        return false;
+    }
+
+    private static IEnumerable<EchoObject> EnumerateVariantList(EchoObject variantRoot, string key)
+    {
+        if (!variantRoot.TryGet(key, out EchoObject? tag) || tag is null)
+            yield break;
+        EchoObject? list = tag.TagType == EchoType.List
+            ? tag
+            : (tag.TagType == EchoType.Compound && tag.TryGet("$values", out EchoObject? values) && values?.TagType == EchoType.List ? values : null);
+        if (list is null) yield break;
+        foreach (EchoObject item in list.List)
+            yield return item;
+    }
+
+    private static EchoObject GetOrCreateVariantList(EchoObject variantRoot, string key)
+    {
+        if (variantRoot.TryGet(key, out EchoObject? existing) && existing is not null)
+        {
+            if (existing.TagType == EchoType.List) return existing;
+            if (existing.TagType == EchoType.Compound && existing.TryGet("$values", out EchoObject? values) && values?.TagType == EchoType.List)
+                return values;
+        }
+        EchoObject list = EchoObject.NewList();
+        variantRoot[key] = list;
+        return list;
+    }
+
+    private static string FindAssetsRoot(string filePath)
+    {
+        DirectoryInfo? dir = new FileInfo(filePath).Directory;
+        while (dir != null)
+        {
+            if (string.Equals(dir.Name, "Assets", StringComparison.OrdinalIgnoreCase))
+                return dir.FullName;
+            dir = dir.Parent;
+        }
+        return new FileInfo(filePath).DirectoryName ?? ".";
+    }
+
+    private static Dictionary<string, string> BuildMetaGuidIndex(string assetsRoot)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!Directory.Exists(assetsRoot)) return map;
+        foreach (string metaFile in Directory.EnumerateFiles(assetsRoot, "*.meta", SearchOption.AllDirectories))
+        {
+            string? guid = TryReadMetaGuid(metaFile);
+            if (!string.IsNullOrEmpty(guid))
+                map[guid] = metaFile[..^5];
+        }
+        return map;
+    }
+
+    private static string? TryReadMetaGuid(string metaPath)
+    {
+        if (!File.Exists(metaPath)) return null;
+        try
+        {
+            EchoObject meta = EchoObject.ReadFromString(File.ReadAllText(metaPath));
+            return TryGetGuidStr(meta, "guid");
+        }
+        catch { return null; }
+    }
+
+    private static string? TryGetGuidStr(EchoObject compound, string key)
+    {
+        if (!compound.TryGet(key, out EchoObject? tag) || tag is null) return null;
+        if (tag.TagType == EchoType.String && Guid.TryParse(tag.StringValue, out Guid g))
+            return g.ToString();
+        if (tag.TagType == EchoType.Compound && tag.TryGet("$v", out EchoObject? v) && v?.TagType == EchoType.String && Guid.TryParse(v.StringValue, out Guid g2))
+            return g2.ToString();
+        return null;
+    }
+
+    private static string NormalizeCompactGuid(string guidStr)
+        => Guid.TryParse(guidStr, out Guid g) ? g.ToString("N") : guidStr.Replace("-", "");
+
+    private static bool GuidEquals(string? a, string? b)
+        => a is not null && b is not null && Guid.TryParse(a, out Guid ga) && Guid.TryParse(b, out Guid gb) && ga == gb;
+
+    private static EchoObject? TryGetBySegments(EchoObject start, string[] segments, int offset)
+    {
+        EchoObject cur = start;
+        for (int i = offset; i < segments.Length; i++)
+        {
+            if (cur.TagType == EchoType.List && int.TryParse(segments[i], out int idx) && idx >= 0 && idx < cur.List.Count)
+                cur = cur.List[idx];
+            else if (cur.TagType == EchoType.Compound && cur.TryGet(segments[i], out EchoObject? next) && next is not null)
+                cur = next;
+            else
+                return null;
+        }
+        return cur;
+    }
+
     /// <summary>★ prefab — Recursively find a GameObject by Identifier anywhere in a GO tree (the prefab
     /// root or any descendant via Children). Scene's flat-array search doesn't reach nested children.</summary>
     public static EchoObject? FindGameObjectRecursive(EchoObject node, string identifier)
@@ -452,7 +895,7 @@ internal static class EchoFacade
     /// so an integer literal like "5" lands as 5F — a Long would be silently deserialized as 0 by
     /// float-typed fields (e.g. Float3 transform channels).
     /// </param>
-    private static EchoObject ParseLiteral(string s, EchoObject? existing = null)
+    internal static EchoObject ParseLiteral(string s, EchoObject? existing = null)
     {
         bool floatTarget = existing != null
             && (existing.TagType == EchoType.Float || existing.TagType == EchoType.Double);
@@ -556,22 +999,22 @@ internal static class EchoFacade
             shaderGuid = sid.StringValue;
         }
 
-        // Properties: each bucket is a compound of {name: value}. Surface every entry with its bucket
-        // as the category so the AI knows how to address it in a patch path.
+        // Properties: each bucket is an Echo dictionary (entries list or plain {name: value}). Surface
+        // every entry with its bucket as the category so the AI knows how to address it in a patch path.
         var props = new List<MaterialProperty>();
         if (mat.TryGet("_properties", out EchoObject? properties) && properties!.TagType == EchoType.Compound)
         {
             // Bucket short-name → friendly category. The on-disk keys are _colors, _floats, etc.
             foreach (string bucketKey in properties.GetNames())
             {
-                if (!properties.TryGet(bucketKey, out EchoObject? bucket) || bucket!.TagType != EchoType.Compound)
+                if (bucketKey.StartsWith('$')
+                    || !properties.TryGet(bucketKey, out EchoObject? bucket) || bucket!.TagType != EchoType.Compound)
                 {
                     continue;
                 }
                 string category = bucketKey.TrimStart('_');
-                foreach (string propName in bucket.GetNames())
+                foreach ((string propName, EchoObject? val) in MaterialEchoBuckets.Enumerate(bucket))
                 {
-                    EchoObject? val = bucket.TryGet(propName, out EchoObject? v) ? v : null;
                     props.Add(new MaterialProperty(propName, category, DescribeMaterialValue(val)));
                 }
             }

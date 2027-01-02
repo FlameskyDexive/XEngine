@@ -4,6 +4,7 @@
 using System.Collections.Generic;
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.SceneManagement;
 using XEngine.Vector;
 
 namespace XEngine.Runtime.UI;
@@ -17,6 +18,7 @@ public static class CanvasRegistry
     private static readonly Dictionary<Scene, List<GameCanvas>> s_canvases = new();
     private static readonly List<GameCanvas> s_empty = new(0);
     private static readonly HashSet<Scene> s_dirtyScenes = new();
+    private static readonly List<Scene> s_sceneScratch = new(8);
     private static Float2? s_screenSizeOverride;
     private static ulong s_hierarchyVersion = 1;
 
@@ -126,6 +128,32 @@ public static class CanvasRegistry
         }
     }
 
+    internal static void CollectSceneViewRenderNodesMultiScene(Scene primaryScene, Camera camera, List<CanvasRenderNode> destination, bool multiScene)
+    {
+        if (!multiScene)
+        {
+            CollectSceneViewRenderNodes(primaryScene, camera, destination);
+            return;
+        }
+        SceneManager.CopyTickableScenes(s_sceneScratch);
+        for (int i = 0; i < s_sceneScratch.Count; i++)
+            CollectSceneViewRenderNodes(s_sceneScratch[i], camera, destination);
+        s_sceneScratch.Clear();
+    }
+
+    internal static void CollectRenderNodesMultiScene(Scene primaryScene, UISurface surface, List<CanvasRenderNode> destination, Camera? camera, bool multiScene)
+    {
+        if (!multiScene)
+        {
+            CollectRenderNodes(primaryScene, surface, destination, camera);
+            return;
+        }
+        SceneManager.CopyTickableScenes(s_sceneScratch);
+        for (int i = 0; i < s_sceneScratch.Count; i++)
+            CollectRenderNodes(s_sceneScratch[i], surface, destination, camera);
+        s_sceneScratch.Clear();
+    }
+
     /// <summary>Collects attached Canvas nodes for one render surface in stable canvas order.</summary>
     public static void CollectRenderNodes(Scene scene, UISurface surface, List<CanvasRenderNode> destination)
         => CollectRenderNodes(scene, surface, destination, camera: null);
@@ -181,6 +209,7 @@ public static class CanvasRegistry
     {
         s_canvases.Clear();
         s_dirtyScenes.Clear();
+        s_sceneScratch.Clear();
         s_screenSizeOverride = null;
         UIRaycastRegistry.Reset();
     }

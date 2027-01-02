@@ -103,6 +103,12 @@ public sealed class HarmonyOSPlatformHost : IDisposable
     private bool _resumed;
     private bool _loaded;
     private bool _disposed;
+    private int _framebufferWidth;
+    private int _framebufferHeight;
+    private int _avoidViewWidth;
+    private int _avoidViewHeight;
+    private WindowSafeAreaInsets _viewSafeAreaInsets;
+    private WindowSafeAreaInsets _publishedSafeAreaInsets;
 
     public HarmonyOSPlatformHost(
         IHarmonyOSGraphicsHost? graphics = null,
@@ -122,6 +128,7 @@ public sealed class HarmonyOSPlatformHost : IDisposable
 
     public HarmonyOSInputHandler InputHandler => _input;
     public HarmonyOSAudioHandler AudioHandler => _audio;
+    public WindowSafeAreaInsets SafeAreaInsets => _publishedSafeAreaInsets;
     public HarmonyOSPlatformHostStats Stats => new(
         Interlocked.Read(ref _renderedFrames),
         _playerInstanceCount,
@@ -141,6 +148,9 @@ public sealed class HarmonyOSPlatformHost : IDisposable
         try
         {
             NotifySurfaceCreated(surface, width, height);
+            _framebufferWidth = Math.Max(1, width);
+            _framebufferHeight = Math.Max(1, height);
+            PublishSafeArea();
             _graphics.AttachSurface(surface);
             _surface = surface;
             _audio.SetHostReady(true);
@@ -175,8 +185,46 @@ public sealed class HarmonyOSPlatformHost : IDisposable
         if (_surface == null)
             return;
         _surface.UpdateSize(width, height);
-        _graphics.ResizeSurface(_surface.FramebufferSize.Width, _surface.FramebufferSize.Height);
-        NotifySurfaceChanged(_surface.FramebufferSize.Width, _surface.FramebufferSize.Height);
+        _framebufferWidth = Math.Max(1, _surface.FramebufferSize.Width);
+        _framebufferHeight = Math.Max(1, _surface.FramebufferSize.Height);
+        _graphics.ResizeSurface(_framebufferWidth, _framebufferHeight);
+        NotifySurfaceChanged(_framebufferWidth, _framebufferHeight);
+        PublishSafeArea();
+    }
+
+    /// <summary>
+    /// Publishes HarmonyOS <c>getWindowAvoidArea</c> insets (system bars + cutout) into the
+    /// runtime safe-area surface, scaling from ArkTS view pixels to physical framebuffer pixels.
+    /// </summary>
+    public void UpdateSafeAreaInsets(int left, int top, int right, int bottom, int viewWidth, int viewHeight)
+    {
+        VerifyThread();
+        _avoidViewWidth = Math.Max(1, viewWidth);
+        _avoidViewHeight = Math.Max(1, viewHeight);
+        _viewSafeAreaInsets = new WindowSafeAreaInsets(
+            Math.Max(0, left),
+            Math.Max(0, top),
+            Math.Max(0, right),
+            Math.Max(0, bottom));
+        PublishSafeArea();
+    }
+
+    private void PublishSafeArea()
+    {
+        int fbW = _framebufferWidth > 0 ? _framebufferWidth : _avoidViewWidth;
+        int fbH = _framebufferHeight > 0 ? _framebufferHeight : _avoidViewHeight;
+        int srcW = _avoidViewWidth > 0 ? _avoidViewWidth : Math.Max(1, fbW);
+        int srcH = _avoidViewHeight > 0 ? _avoidViewHeight : Math.Max(1, fbH);
+        float sx = fbW > 0 ? fbW / (float)srcW : 1f;
+        float sy = fbH > 0 ? fbH / (float)srcH : 1f;
+        _publishedSafeAreaInsets = new WindowSafeAreaInsets(
+            Math.Max(0, (int)MathF.Round(_viewSafeAreaInsets.Left * sx)),
+            Math.Max(0, (int)MathF.Round(_viewSafeAreaInsets.Top * sy)),
+            Math.Max(0, (int)MathF.Round(_viewSafeAreaInsets.Right * sx)),
+            Math.Max(0, (int)MathF.Round(_viewSafeAreaInsets.Bottom * sy)));
+#if XENGINE_HARMONYOS
+        Window.NotifySafeAreaInsetsChanged(_publishedSafeAreaInsets);
+#endif
     }
 
     public void DetachSurface()
@@ -208,6 +256,8 @@ public sealed class HarmonyOSPlatformHost : IDisposable
         _framePacer.Reset();
         _audio.Resume();
         NotifyFocus(true);
+        Application.NotifyPauseChanged(false);
+        Application.NotifyFocusChanged(true);
     }
 
     public void Pause()
@@ -222,6 +272,16 @@ public sealed class HarmonyOSPlatformHost : IDisposable
         _input.FocusLost();
         PlayerPrefs.SaveSilently();
         NotifyFocus(false);
+        Application.NotifyFocusChanged(false);
+        Application.NotifyPauseChanged(true);
+    }
+
+    public void LowMemory()
+    {
+        VerifyThread();
+        if (_disposed)
+            return;
+        Application.NotifyLowMemory();
     }
 
     [HotPath]
@@ -289,6 +349,7 @@ public sealed class HarmonyOSPlatformHost : IDisposable
         if (!focused)
             _input.FocusLost();
         NotifyFocus(focused);
+        Application.NotifyFocusChanged(focused);
     }
 
     [HotPath]

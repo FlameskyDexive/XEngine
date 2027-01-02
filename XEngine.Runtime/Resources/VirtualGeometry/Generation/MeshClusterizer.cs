@@ -71,9 +71,8 @@ public static class MeshClusterizer
             AddEdgeRef(edgeTris, triangles[t * 3 + 2], triangles[t * 3], t);
         }
 
-        // Flood-fill growth from Morton-ordered seeds. The frontier carries over to the
-        // next cluster when one fills up, so consecutive clusters share borders (keeping
-        // groups connected for the simplifier) and clusters stay near fully packed.
+        // Restart from a spatial seed for each component. Carrying the final
+        // ring of a broad flood into the next cluster can disconnect it.
         var assigned = new bool[triangleCount];
         var clusterTriangles = new List<int>(maxTriangles);
         var frontier = new Queue<int>(maxTriangles * 3);
@@ -83,23 +82,25 @@ public static class MeshClusterizer
         int nextSeed = 0;
         while (true)
         {
-            // Refill the frontier from the Morton seed order when the previous cluster
-            // consumed it entirely; leftover frontier carries over between clusters.
-            while (frontier.Count == 0)
+            clusterTriangles.Clear();
+            while (clusterTriangles.Count < maxTriangles)
             {
-                if (nextSeed >= triangleCount)
-                    return result; // every triangle clustered
-                int seed = seedOrder[nextSeed++];
-                if (!assigned[seed])
+                if (frontier.Count == 0)
                 {
+                    if (clusterTriangles.Count > 0)
+                        break;
+                    while (nextSeed < triangleCount && assigned[seedOrder[nextSeed]])
+                        nextSeed++;
+                    if (nextSeed == triangleCount)
+                    {
+                        if (clusterTriangles.Count == 0)
+                            return result;
+                        break;
+                    }
+                    int seed = seedOrder[nextSeed++];
                     assigned[seed] = true;
                     frontier.Enqueue(seed);
                 }
-            }
-
-            clusterTriangles.Clear();
-            while (frontier.Count > 0 && clusterTriangles.Count < maxTriangles)
-            {
                 int t = frontier.Dequeue();
                 clusterTriangles.Add(t);
 
@@ -120,6 +121,9 @@ public static class MeshClusterizer
                     }
                 }
             }
+
+            while (frontier.TryDequeue(out int pending))
+                assigned[pending] = false;
 
             // Emit the cluster: unique vertices in first-use order plus its triangles.
             seen.Clear();

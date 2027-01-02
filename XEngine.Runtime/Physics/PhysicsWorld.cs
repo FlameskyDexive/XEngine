@@ -78,8 +78,7 @@ public partial class PhysicsWorld
 
         lock (mesh)
         {
-            var cached = mesh.BakedPhysics;
-            if (cached != null && cached.Version == mesh.Version)
+            if (mesh.BakedPhysics is BakedPhysicsMesh cached && cached.Version == mesh.Version)
                 return cached;
         }
 
@@ -89,8 +88,7 @@ public partial class PhysicsWorld
 
         lock (mesh)
         {
-            var cached = mesh.BakedPhysics;
-            if (cached != null && cached.Version == mesh.Version)
+            if (mesh.BakedPhysics is BakedPhysicsMesh cached && cached.Version == mesh.Version)
                 return cached; // another thread baked the current version meanwhile
             mesh.BakedPhysics = baked;
             return baked;
@@ -355,6 +353,11 @@ public partial class PhysicsWorld
         _staticRigidbodiesByLayer.Clear();
     }
 
+    private static readonly Profiling.ProfilerMarker s_physics3dSyncMarker = new(Profiling.ProfilerCategory.Physics, "Physics3D.SyncTransforms");
+    private static readonly Profiling.ProfilerMarker s_physics3dStepMarker = new(Profiling.ProfilerCategory.Physics, "Physics3D.WorldStep");
+    private static readonly Profiling.ProfilerMarker s_physics3dContactsMarker = new(Profiling.ProfilerCategory.Physics, "Physics3D.Contacts");
+    private static readonly Profiling.ProfilerCounterValue<int> s_bodies3dCounter = new(Profiling.ProfilerCategory.Physics, "Physics3D.Bodies", Profiling.ProfilerMarkerDataUnit.Count);
+
     public void Update()
     {
         // Configure world settings
@@ -378,9 +381,13 @@ public partial class PhysicsWorld
 
         // Push any user Transform edits into the bodies before stepping (always - this is the
         // "sync prior to the physics step" that happens regardless of AutoSyncTransforms).
-        SyncTransforms();
+        using (s_physics3dSyncMarker.Auto())
+            SyncTransforms();
 
-        World.Step(Time.FixedDeltaTime, UseMultithreading);
+        using (s_physics3dStepMarker.Auto())
+            World.Step(Time.FixedDeltaTime, UseMultithreading);
+
+        s_bodies3dCounter.Value = _syncBodies.Count;
 
         // Record the new pose against the previous one, so interpolating bodies have a segment to
         // present between. Has to happen here rather than in a component FixedUpdate: several steps can
@@ -390,7 +397,8 @@ public partial class PhysicsWorld
 
         // After the step, so contact impulses are the solved ones and gameplay code that reacts to a
         // callback sees the post-step state.
-        ContactEvents.Dispatch(World);
+        using (s_physics3dContactsMarker.Auto())
+            ContactEvents.Dispatch(World);
     }
 
     /// <summary>

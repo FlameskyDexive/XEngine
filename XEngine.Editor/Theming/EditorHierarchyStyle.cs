@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using XEngine.Editor.GUI;
 using XEngine.OrigamiUI;
@@ -31,13 +32,13 @@ internal static class EditorHierarchyStyle
     internal static Color MissingPrefabText => Current.MissingPrefabText;
 }
 
-internal enum HierarchyPrefabKind { None, Regular, Model, Missing }
+internal enum HierarchyPrefabKind { None, Regular, Variant, Model, Missing }
 
 internal readonly record struct HierarchyPrefabStyle(HierarchyPrefabKind Kind, bool IsRoot)
 {
     // Unity checks broken roots before user icons; valid roots still allow assigned icons.
     internal bool UseAssignedIcon => !IsRoot || Kind != HierarchyPrefabKind.Missing;
-    internal bool ShowNavigation => IsRoot && Kind == HierarchyPrefabKind.Regular;
+    internal bool ShowNavigation => IsRoot && (Kind == HierarchyPrefabKind.Regular || Kind == HierarchyPrefabKind.Variant);
     internal Color TextColor(bool enabled)
     {
         Color color = Kind == HierarchyPrefabKind.Missing ? EditorHierarchyStyle.MissingPrefabText
@@ -75,14 +76,53 @@ internal sealed class EditorHierarchyIcons
             ? HierarchyGlyphIcons.ScenePickingPickableHover : HierarchyGlyphIcons.ScenePickingPickable)
             ?? EditorIcons.Hand_I;
 
+    private readonly Dictionary<Guid, (long Ticks, bool IsVariant)> _variantCache = new();
+
+    private bool IsVariantAsset(AssetEntry entry)
+    {
+        if (EditorAssetBackend.Instance?.GetLoadedAsset(entry.Guid) is PrefabAsset loaded)
+            return loaded.IsVariant;
+
+        if (_variantCache.TryGetValue(entry.Guid, out var cached) && cached.Ticks == entry.LastModifiedTicks)
+            return cached.IsVariant;
+
+        bool isVariant = false;
+        if (EditorAssetBackend.Instance != null
+            && EditorAssetBackend.Instance.TryGetSourcePath(entry.Guid, out string absPath)
+            && absPath.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase)
+            && System.IO.File.Exists(absPath))
+        {
+            try
+            {
+                using var reader = new System.IO.StreamReader(absPath);
+                char[] buf = new char[128];
+                int n = reader.Read(buf, 0, buf.Length);
+                if (n > 0)
+                {
+                    ReadOnlySpan<char> head = buf.AsSpan(0, n);
+                    isVariant = head.Contains("$prefabFormat", StringComparison.Ordinal)
+                        && head.Contains("variant", StringComparison.Ordinal);
+                }
+            }
+            catch { }
+        }
+        _variantCache[entry.Guid] = (entry.LastModifiedTicks, isVariant);
+        return isVariant;
+    }
+
     internal HierarchyPrefabStyle PrefabStyle(GameObject go)
     {
         if (!go.IsPrefabInstance) return default;
         var entry = _findEntry?.Invoke(go.PrefabAssetId);
-        var kind = entry == null || entry.IsFolder ? HierarchyPrefabKind.Missing
-            : entry.ImporterType == nameof(EditorModelImporter) ? HierarchyPrefabKind.Model
-            : entry.ImporterType == nameof(PrefabImporter) || entry.MainAssetType == typeof(PrefabAsset)
-                ? HierarchyPrefabKind.Regular : HierarchyPrefabKind.Missing;
+        HierarchyPrefabKind kind;
+        if (entry == null || entry.IsFolder)
+            kind = HierarchyPrefabKind.Missing;
+        else if (entry.ImporterType == nameof(EditorModelImporter))
+            kind = HierarchyPrefabKind.Model;
+        else if (entry.ImporterType == nameof(PrefabImporter) || entry.MainAssetType == typeof(PrefabAsset))
+            kind = IsVariantAsset(entry) ? HierarchyPrefabKind.Variant : HierarchyPrefabKind.Regular;
+        else
+            kind = HierarchyPrefabKind.Missing;
         return new(kind, PrefabUtility.IsInstanceRoot(go));
     }
 
@@ -96,6 +136,7 @@ internal sealed class EditorHierarchyIcons
         if (prefab.IsRoot)
         {
             string key = prefab.Kind == HierarchyPrefabKind.Model ? HierarchyGlyphIcons.PrefabModel
+                : prefab.Kind == HierarchyPrefabKind.Variant ? HierarchyGlyphIcons.PrefabVariant
                 : prefab.Kind == HierarchyPrefabKind.Missing ? HierarchyGlyphIcons.PrefabMissingReference
                 : HierarchyGlyphIcons.Prefab;
             var rootIcon = Resolve(key);

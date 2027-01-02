@@ -7,6 +7,8 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using XEngine.Echo;
+using XEngine.Runtime.Resources;
+using XEngine.Runtime.SceneManagement;
 
 namespace XEngine.Runtime;
 
@@ -20,6 +22,41 @@ public abstract partial class AssetBackendBase
     /// <summary>Read an independent scene graph without constructing live engine objects on a worker.</summary>
     protected internal virtual Task<EchoObject?> ReadSceneAsync(Guid sceneGuid) =>
         throw new NotSupportedException($"{GetType().Name} does not support asynchronous scene loading.");
+
+    /// <summary>Synchronously deserializes a fresh, uncached <see cref="Scene"/> instance by GUID.</summary>
+    protected internal virtual Scene? LoadSceneSync(Guid sceneGuid)
+    {
+        EchoObject? echo = ReadSceneAsync(sceneGuid).GetAwaiter().GetResult();
+        if (echo == null) return null;
+        Scene? scene = Serializer.Deserialize<Scene>(echo);
+        if (scene != null && sceneGuid != Guid.Empty)
+            scene.AssetID = sceneGuid;
+        return scene;
+    }
+
+    /// <summary>Number of enabled scenes registered in Build Settings for this backend.</summary>
+    public virtual int SceneCountInBuildSettings => 0;
+
+    /// <summary>Resolves an enabled Build Settings scene by zero-based build index.</summary>
+    public virtual bool TryResolveSceneByBuildIndex(int buildIndex, out BuildSceneEntry entry)
+    {
+        entry = default;
+        return false;
+    }
+
+    /// <summary>Resolves a scene by short name (without extension) or project-relative path.</summary>
+    public virtual bool TryResolveSceneByNameOrPath(string nameOrPath, out BuildSceneEntry entry)
+    {
+        entry = default;
+        return false;
+    }
+
+    /// <summary>Resolves scene metadata (build index, path, name) for a scene GUID.</summary>
+    public virtual bool TryResolveSceneByGuid(Guid sceneGuid, out BuildSceneEntry entry)
+    {
+        entry = default;
+        return false;
+    }
 
     /// <summary>Run a scene reader off-thread on platforms with worker threads.</summary>
     protected internal static Task<EchoObject?> RunSceneReader(Func<EchoObject?> read) =>

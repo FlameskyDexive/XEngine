@@ -19,6 +19,32 @@ public class AudioImporter : AssetImporter
 {
     public override int Version => 3;
 
+    // ---- Strongly-typed importer properties for AssetPostprocessor & scripting ----
+
+    public bool ForceToMono
+    {
+        get => ResolveForceToMono(MetaSettings);
+        set => SetBoolSetting("forceToMono", value);
+    }
+
+    public bool StreamFromDisk
+    {
+        get => ResolveStreamFromDisk(MetaSettings);
+        set => SetBoolSetting("streamFromDisk", value);
+    }
+
+    public bool OverrideSampleRate
+    {
+        get => ResolveOverrideSampleRate(MetaSettings);
+        set => SetBoolSetting("overrideSampleRate", value);
+    }
+
+    public int SampleRate
+    {
+        get => ResolveSampleRate(MetaSettings);
+        set => SetIntSetting("sampleRate", value);
+    }
+
     internal static readonly int[] SupportedSampleRates = [8000, 11025, 22050, 44100, 48000];
 
     public override EchoObject? DefaultSettings()

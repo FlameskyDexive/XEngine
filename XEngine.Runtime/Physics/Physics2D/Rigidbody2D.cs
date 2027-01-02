@@ -421,6 +421,43 @@ public sealed class Rigidbody2D : MonoBehaviour
         B2Bodies.b2Body_SetAwake(_bodyId, true);
     }
 
+    /// <summary>
+    /// Applies an immediate world-space translation and moves both interpolation
+    /// samples by the same amount. Use for relative corrections during motion.
+    /// Cancels any pending kinematic move. Use <see cref="Teleport"/> to snap
+    /// to an unrelated pose and discard history.
+    /// </summary>
+    public void OffsetPosition(Float2 offset)
+    {
+        if (offset.X == 0f && offset.Y == 0f)
+            return;
+
+        if (!HasBody || Transform == null || bodyType != RigidbodyType2D.Dynamic)
+        {
+            Teleport(Position + offset);
+            return;
+        }
+
+        // Respect explicit transform edits. In particular, the rendered position
+        // of an interpolated body may legitimately lag the simulation position.
+        SyncTransformToBody(force: false, forStep: false);
+        _hasPendingMoveTarget = false;
+        B2Vec2 p = B2Bodies.b2Body_GetPosition(_bodyId);
+        B2Rot rotation = B2Bodies.b2Body_GetRotation(_bodyId);
+        B2Bodies.b2Body_SetTransform(_bodyId, new B2Vec2(p.X + offset.X, p.Y + offset.Y), rotation);
+        B2Bodies.b2Body_SetAwake(_bodyId, true);
+        if (_hasPoseHistory)
+        {
+            _previousPosition += offset;
+            _currentPosition += offset;
+        }
+
+        Float3 display = Transform.Position;
+        Transform.Position = new Float3(display.X + offset.X, display.Y + offset.Y, display.Z);
+        _lastSyncedPosition = new Float2(display.X + offset.X, display.Y + offset.Y);
+        _lastSyncedTransformVersion = Transform.Version;
+    }
+
     public override void OnEnable()
     {
         EnsureBody();

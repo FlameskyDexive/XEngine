@@ -42,6 +42,18 @@ public static class ShaderArtifactRuntimeLibrary
     private static long s_lookupHits;
     private static long s_lookupMisses;
     private static Action<ShaderArtifactRuntimeLookup>? s_usageTraceSink;
+    private static bool s_skipPayloadChecksumVerification;
+
+    /// <summary>
+    /// When true, skips per-artifact managed SHA-256 payload verification on read. Intended only for
+    /// OS-signed read-only application packages (such as Android APK/AAB <c>res/raw/*.xshaderpack</c>)
+    /// where the archive is already cryptographically verified at install time.
+    /// </summary>
+    public static bool SkipPayloadChecksumVerification
+    {
+        get => Volatile.Read(ref s_skipPayloadChecksumVerification);
+        set => Volatile.Write(ref s_skipPayloadChecksumVerification, value);
+    }
 
     public static bool IsConfigured => Volatile.Read(ref s_package) != null;
 
@@ -353,7 +365,10 @@ public static class ShaderArtifactRuntimeLibrary
         ShaderArtifact artifact;
         try
         {
-            artifact = ShaderArtifactCodec.Read(artifactStream, key);
+            artifact = ShaderArtifactCodec.Read(
+                artifactStream,
+                key,
+                verifyChecksum: !SkipPayloadChecksumVerification);
         }
         catch (Exception exception) when (exception is InvalidDataException or EndOfStreamException)
         {
@@ -404,6 +419,7 @@ public static class ShaderArtifactRuntimeLibrary
 
     internal static void ResetForTests()
     {
+        Volatile.Write(ref s_skipPayloadChecksumVerification, false);
         lock (s_gate)
         {
             LoadedPackage? previous = Volatile.Read(ref s_package);

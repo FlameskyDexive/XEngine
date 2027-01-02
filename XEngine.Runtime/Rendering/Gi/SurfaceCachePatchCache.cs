@@ -114,7 +114,15 @@ public sealed class SurfaceCachePatchCache
     public uint Frame => _frame;
     internal uint MutationVersion => _mutationVersion;
 
-    internal void MarkMutated()
+    internal uint LayoutVersion { get; private set; }
+
+    private void MarkMutated()
+    {
+        LayoutVersion = LayoutVersion == uint.MaxValue ? 1 : LayoutVersion + 1;
+        MarkLightingUpdated();
+    }
+
+    internal void MarkLightingUpdated()
         => _mutationVersion = _mutationVersion == uint.MaxValue ? 1 : _mutationVersion + 1;
 
     internal int CopyTo(Span<SurfaceCachePatchGpu> destination)
@@ -144,6 +152,29 @@ public sealed class SurfaceCachePatchCache
         => _lookup.TryGetValue(key, out slotIndex);
 
     internal ref SurfaceCachePatch GetPatchBySlot(int slotIndex) => ref _patches[slotIndex];
+
+    // Select a bounded working set for the current camera neighborhood. Overlapping patches
+    // keep their filtered history. A patch that leaves this set must also leave the GPU prefix.
+    internal void BeginWorkingSet() => _frame++;
+
+    internal void Retain(in SurfaceCachePatchKey key)
+    {
+        if (_lookup.TryGetValue(key, out int slot))
+            _patches[slot].LastTouchedFrame = _frame;
+    }
+
+    internal void EndWorkingSet()
+    {
+        int previousCount = _activeCount;
+        for (int i = _activeCount - 1; i >= 0; i--)
+        {
+            int slot = _activeSlots[i];
+            if (_patches[slot].LastTouchedFrame == _frame) continue;
+            RemoveActiveSlot(slot);
+            _freeSlots[_freeCount++] = slot;
+        }
+        if (previousCount != _activeCount) MarkMutated();
+    }
 
     public ref SurfaceCachePatch GetOrAdd(in SurfaceCachePatchKey key, Float3 position, Float3 normal, out bool added)
     {
@@ -229,8 +260,7 @@ public sealed class SurfaceCachePatchCache
         {
             int slot = _activeSlots[i];
             SurfaceCachePatchKey key = _patches[slot].Key;
-            if (scene.ContainsInstance(key.InstanceId)
-                && scene.TryGetGeometryVersion(key.InstanceId, out uint version)
+            if (scene.TryGetGeometryVersion(key.InstanceId, out uint version)
                 && version == key.GeometryVersion)
                 continue;
             RemoveActiveSlot(slot);

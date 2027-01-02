@@ -20,6 +20,7 @@ namespace XEngine.Runtime;
 
 using XEngine.Runtime.AssetBundles;
 using XEngine.Runtime.AssetStreaming;
+using XEngine.Runtime.SceneManagement;
 
 using Scene = XEngine.Runtime.Resources.Scene;
 
@@ -31,6 +32,12 @@ using Scene = XEngine.Runtime.Resources.Scene;
 public sealed class BundleAssetBackend : PlayerAssetBackendBase
 {
     private readonly ResourceLocator _locator;
+    private IAssetStreamProvider? _pageProvider;
+    private string[] _pageRoots = [];
+
+    internal override (IAssetStreamProvider? Provider, string[] Roots) WorldPageSource()
+        => (_pageProvider, _pageRoots);
+
     private readonly ConcurrentDictionary<Guid, AssetHandle> _handles = new();
     private readonly List<string> _packageNames;
     private Dictionary<string, (PackageManifest Manifest, AssetStreamBuiltinStorage Storage)>? _streamPackages;
@@ -88,7 +95,8 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
         IReadOnlyList<string> packageRoots,
         Guid defaultSceneGuid,
         AssetBundlePlatform platform = AssetBundlePlatform.Android,
-        AssetPlayMode playMode = AssetPlayMode.Offline)
+        AssetPlayMode playMode = AssetPlayMode.Offline,
+        bool verifyBundleIntegrity = true)
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(packageRoots);
@@ -100,6 +108,7 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
         var packageNames = new List<string>(packageRoots.Count);
         var streamPackages = new Dictionary<string, (PackageManifest Manifest, AssetStreamBuiltinStorage Storage)>(StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var pageRoots = new List<string>();
         try
         {
             for (int index = 0; index < packageRoots.Count; index++)
@@ -107,12 +116,22 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
                 string root = AssetStreamPath.Normalize(packageRoots[index]);
                 int separator = root.LastIndexOf('/');
                 string packageName = separator < 0 ? root : root[(separator + 1)..];
+                // Simulation mounts "default" directly. Native players commonly
+                // mount "Content/default" or a named variant below Content.
+                string content = separator < 0 ? string.Empty : root[..separator];
+                if (!pageRoots.Contains(content)) pageRoots.Add(content);
                 if (packageName.Length == 0 || !seen.Add(packageName))
                     throw new InvalidDataException($"Duplicate or invalid AssetBundle package root: {root}");
                 if (XAssets.ContainsPackage(packageName))
                     throw new InvalidOperationException($"AssetBundle package is already active: {packageName}");
 
-                var storage = new AssetStreamBuiltinStorage(provider, packageName, root, platform);
+                var storage = new AssetStreamBuiltinStorage(
+                    provider,
+                    packageName,
+                    root,
+                    platform,
+                    deferBundleScan: true,
+                    verifyBundleIntegrity: verifyBundleIntegrity);
                 AssetPackage package = XAssets.CreatePackage(packageName);
                 packageNames.Add(packageName);
                 package.Initialize(playMode, [storage]);
@@ -122,6 +141,7 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
                     throw new InvalidDataException(
                         $"AssetBundle package '{packageName}' targets {manifest.BuildTarget}, not {platform}.");
                 }
+                storage.IndexManifestBundles(manifest);
                 package.SetActiveManifest(manifest);
                 locator.RegisterPackage(package);
                 streamPackages[packageName] = (manifest, storage);
@@ -130,6 +150,8 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
             return new BundleAssetBackend(locator, defaultSceneGuid, packageNames)
             {
                 _streamPackages = streamPackages,
+                _pageProvider = provider,
+                _pageRoots = pageRoots.ToArray(),
             };
         }
         catch
@@ -302,6 +324,55 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
         if (!_locator.TryResolve(sceneGuid, out AssetPackage package, out _))
             throw new FileNotFoundException($"No package owns scene {sceneGuid}.");
         return package.ReadSceneAsync(sceneGuid);
+    }
+
+    protected internal override Scene? LoadSceneSync(Guid sceneGuid) => LoadScene(sceneGuid);
+
+    public override int SceneCountInBuildSettings => DefaultSceneGuid != Guid.Empty ? 1 : 0;
+
+    public override bool TryResolveSceneByBuildIndex(int buildIndex, out BuildSceneEntry entry)
+    {
+        if (buildIndex == 0 && DefaultSceneGuid != Guid.Empty)
+            return TryResolveSceneByGuid(DefaultSceneGuid, out entry);
+        entry = default;
+        return false;
+    }
+
+    public override bool TryResolveSceneByNameOrPath(string nameOrPath, out BuildSceneEntry entry)
+    {
+        if (!string.IsNullOrWhiteSpace(nameOrPath))
+        {
+            if (_locator.TryResolvePath(nameOrPath, out Guid guid) && guid != Guid.Empty)
+            {
+                string path = SceneManager.NormalizeScenePath(nameOrPath);
+                int buildIndex = guid == DefaultSceneGuid ? 0 : -1;
+                entry = new BuildSceneEntry(buildIndex, path, Path.GetFileNameWithoutExtension(path), guid);
+                return true;
+            }
+            if (!nameOrPath.EndsWith(".scene", StringComparison.OrdinalIgnoreCase)
+                && _locator.TryResolvePath(nameOrPath + ".scene", out Guid sceneGuid) && sceneGuid != Guid.Empty)
+            {
+                string path = SceneManager.NormalizeScenePath(nameOrPath + ".scene");
+                int buildIndex = sceneGuid == DefaultSceneGuid ? 0 : -1;
+                entry = new BuildSceneEntry(buildIndex, path, Path.GetFileNameWithoutExtension(path), sceneGuid);
+                return true;
+            }
+        }
+        entry = default;
+        return false;
+    }
+
+    public override bool TryResolveSceneByGuid(Guid sceneGuid, out BuildSceneEntry entry)
+    {
+        if (sceneGuid != Guid.Empty && _locator.TryResolve(sceneGuid, out _, out string address))
+        {
+            string path = address ?? string.Empty;
+            int buildIndex = sceneGuid == DefaultSceneGuid ? 0 : -1;
+            entry = new BuildSceneEntry(buildIndex, path, Path.GetFileNameWithoutExtension(path), sceneGuid);
+            return true;
+        }
+        entry = default;
+        return false;
     }
 
     public override Scene? LoadScene(Guid sceneGuid)

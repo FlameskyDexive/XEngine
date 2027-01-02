@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 
-using XEngine.Async;
 using XEngine.Editor.Core;
 using XEngine.Editor.Core.BugReport;
 using XEngine.Editor.Theming;
@@ -18,7 +17,7 @@ using XEngine.Vector;
 
 namespace XEngine.Editor.GUI.Popups;
 
-/// <summary>Data <see cref="CrashHandler"/> injects into the dialog when it prompts about a crash.</summary>
+/// <summary>Data <see cref="CrashHandler"/> injects into the dialog when the user opens a crash record.</summary>
 public sealed class BugReportPrefill
 {
     public string Title = "";
@@ -46,9 +45,9 @@ public static class BugReporterDialog
 
     public static void Open(BugReportPrefill? prefill = null)
     {
-        prefill ??= CrashHandler.ConsumePendingCrashPrefill();
         var app = EditorApplication.Instance;
         if (app == null) return;
+        prefill ??= CrashHandler.ConsumePendingCrashPrefill();
 
         if (app.FindOpenPanel(typeof(BugReporterPanel)) is BugReporterPanel existing)
         {
@@ -72,14 +71,7 @@ public static class BugReporterDialog
 }
 
 /// <summary>
-/// Non-blocking scrollable Bug &amp; Crash Reporter panel supporting:
-/// <list type="bullet">
-/// <item>Crash history selector with live Pending/Sent/Dismissed status and one-click Ignore/Open Log.</item>
-/// <item>Zero-config local delivery: System Mail (<c>mailto:</c> + auto-highlighted <c>.zip</c>),
-/// <c>.eml</c> draft with embedded <c>.zip</c> attachment, pre-filled GitHub Issue, and Export <c>.zip</c>.</item>
-/// <item>One-click online upload via Sentry / GlitchTip / Bugsink Envelope v7 when a public DSN is configured.</item>
-/// <item>Collapsed optional Advanced SMTP fallback for custom mail servers.</item>
-/// </list>
+/// Crash history and a pre-filled GitHub Issue form. Attachments stay local until the user uploads them.
 /// </summary>
 public sealed class BugReporterPanel : DockPanel
 {
@@ -88,7 +80,6 @@ public sealed class BugReporterPanel : DockPanel
     private string _title = "";
     private int _category = BugReporterDialog.CategoryBug;
     private string _description = "";
-    private string _email = "";
     private bool _attachLogs = true;
     private bool _attachEditorLog = true;
     private bool _attachScreenshot = true;
@@ -100,18 +91,10 @@ public sealed class BugReporterPanel : DockPanel
     private string[] _crashPickerLabels = Array.Empty<string>();
     private int _selectedCrashIndex; // 0 = manual bug report (no crash), 1..N = _crashHistory[idx - 1]
 
-    private bool _sending;
     private string _error = "";
     private string _statusNotice = "";
     private string _sysInfoPreview = "";
 
-    private string _dsnInput = "";
-    private string _smtpHost = "";
-    private string _smtpPort = "587";
-    private bool _smtpSsl = true;
-    private string _smtpUser = "";
-    private string _smtpPass = "";
-    private string _smtpTo = "";
     private bool _initialized;
 
     public override string Title => Loc.Get("bugreport.title");
@@ -148,16 +131,13 @@ public sealed class BugReporterPanel : DockPanel
             SelectCrashByPickerIndex(1);
         }
 
-        _email = s.BugReportUserEmail;
         _attachLogs = true;
         _attachEditorLog = s.CrashIncludeEditorLogTail;
         _attachScreenshot = _crashRecord == null;
         _redactPaths = s.CrashRedactUserPaths;
-        _sending = false;
         _error = "";
         _statusNotice = "";
         _sysInfoPreview = BugReportBuilder.BuildSystemInfo(_redactPaths);
-        LoadConfigEditState();
         _initialized = true;
     }
 
@@ -253,7 +233,6 @@ public sealed class BugReporterPanel : DockPanel
         EnsureInitialized();
         var font = EditorTheme.DefaultFont;
         float scrollH = MathF.Max(80f, height - FooterHeight);
-        bool onlineConfigured = SentryEnvelopeTransport.IsConfigured(EditorSettings.Instance);
 
         using (paper.Column("bug_panel_root")
                    .Width(width).Height(height)
@@ -261,7 +240,7 @@ public sealed class BugReporterPanel : DockPanel
                    .Clip()
                    .Enter())
         {
-            // Scrollable form body so expanding System Info / Cloud / SMTP never clips the footer.
+            // Keep the action visible when system info or a long crash summary expands.
             Origami.ScrollView(paper, "bug_scroll", width, scrollH).Body(() =>
             {
                 using (paper.Column("bug_body")
@@ -278,10 +257,6 @@ public sealed class BugReporterPanel : DockPanel
                     EditorGUI.Row(paper, "bug_cat", Loc.Get("bugreport.category"), () =>
                         Origami.Dropdown(paper, "bug_cat_f", _category, idx => _category = idx, CategoryLabels())
                             .Width(220).Show());
-
-                    EditorGUI.Row(paper, "bug_email", Loc.Get("bugreport.email"), () =>
-                        Origami.TextField(paper, "bug_email_f", _email, v => _email = v)
-                            .Placeholder(Loc.Get("bugreport.email_ph")).Width(UnitValue.Stretch()).Show());
 
                     Origami.TextArea(paper, "bug_desc", _description, v => _description = v, rows: 7)
                         .Placeholder(Loc.Get("bugreport.description_ph")).Width(UnitValue.Stretch()).Show();
@@ -314,9 +289,7 @@ public sealed class BugReporterPanel : DockPanel
                     {
                         paper.Box("bug_delivery_hint")
                             .Width(UnitValue.Stretch()).Height(UnitValue.Auto).MinHeight(16)
-                            .Text(onlineConfigured
-                                ? Loc.Get("bugreport.delivery.hint_online")
-                                : Loc.Get("bugreport.delivery.hint_local"), font)
+                            .Text(Loc.Get("bugreport.delivery.hint_github"), font)
                             .TextColor(EditorTheme.Ink300)
                             .FontSize(EditorTheme.FontSizeSmall)
                             .Alignment(TextAlignment.Left)
@@ -335,9 +308,6 @@ public sealed class BugReporterPanel : DockPanel
                                     .Alignment(TextAlignment.Left)
                                     .Wrap(Scribe.TextWrapMode.Wrap);
                         });
-
-                    DrawCloudDsnSection(paper, font, onlineConfigured);
-                    DrawSmtpSection(paper, font);
 
                     if (font != null && _statusNotice.Length > 0)
                     {
@@ -363,18 +333,11 @@ public sealed class BugReporterPanel : DockPanel
                 }
             });
 
-            // Pinned zero-config delivery footer bar
+            // Pinned Issue action
             paper.Box("bug_fdiv")
                 .Width(width).Height(1)
                 .BackgroundColor(EditorTheme.BorderSoft)
                 .IsNotInteractable();
-
-            bool narrow = width < 540f;
-            float zipW = narrow ? 82f : 96f;
-            float ghW = narrow ? 88f : 104f;
-            float emlW = narrow ? 74f : 88f;
-            float mailW = narrow ? 88f : 104f;
-            float onlineW = narrow ? 96f : 112f;
 
             using (paper.Row("bug_btns")
                        .Width(width).Height(FooterHeight - 1f)
@@ -382,46 +345,9 @@ public sealed class BugReporterPanel : DockPanel
                        .Padding(12, 12, 9, 9)
                        .RowBetween(6).Enter())
             {
-                Origami.Button(paper, "bug_zip", Loc.Get("bugreport.action.export_zip"), DoExportZip)
-                    .Width(zipW).Show();
-
-                Origami.Button(paper, "bug_gh", Loc.Get("bugreport.action.github"), DoOpenGitHubIssue)
-                    .Width(ghW).Show();
-
                 paper.Box("bug_btn_spacer").Width(UnitValue.StretchOne).IsNotInteractable();
-
-                if (_sending)
-                {
-                    using (paper.Box("bug_send_busy")
-                               .Width(116).Height(EditorTheme.RowHeight).Rounded(3)
-                               .BackgroundColor(EditorTheme.Neutral200)
-                               .BorderWidth(1).BorderColor(EditorTheme.Neutral100).Enter())
-                    {
-                        if (font != null)
-                            paper.Box("bug_send_busy_lbl")
-                                .Width(UnitValue.Stretch()).Height(EditorTheme.RowHeight)
-                                .Text(Loc.Get("bugreport.sending"), font)
-                                .TextColor(EditorTheme.Ink300)
-                                .FontSize(EditorTheme.FontSize)
-                                .Alignment(TextAlignment.MiddleCenter);
-                    }
-                }
-                else
-                {
-                    Origami.Button(paper, "bug_eml", Loc.Get("bugreport.action.eml_draft"), DoOpenEmlDraft)
-                        .Width(emlW).Show();
-
-                    var mailBtn = Origami.Button(paper, "bug_mailto", Loc.Get("bugreport.action.mail_client"), DoOpenMailClient)
-                        .Width(mailW);
-                    if (!onlineConfigured) mailBtn.Primary();
-                    mailBtn.Show();
-
-                    if (onlineConfigured)
-                    {
-                        Origami.Button(paper, "bug_send_online", Loc.Get("bugreport.action.send_online"), DoSendOnline)
-                            .Primary().Width(onlineW).Show();
-                    }
-                }
+                Origami.Button(paper, "bug_gh", Loc.Get("bugreport.action.github"), DoOpenGitHubIssue)
+                    .Primary().Width(152).Show();
             }
         }
     }
@@ -485,163 +411,22 @@ public sealed class BugReporterPanel : DockPanel
         }
     }
 
-    private void DrawCloudDsnSection(Paper paper, Scribe.FontFile? font, bool configured)
+    private void DoOpenGitHubIssue()
     {
-        string header = configured
-            ? Loc.Get("bugreport.cloud.title") + " — " + Loc.Get("bugreport.cloud.configured")
-            : Loc.Get("bugreport.cloud.title") + " — " + Loc.Get("bugreport.cloud.optional");
-
-        Origami.Foldout(paper, "bug_cloud", header)
-            .Body(() =>
-            {
-                using (paper.Column("bug_cloud_body").Width(UnitValue.Stretch()).ColBetween(6).Enter())
-                {
-                    EditorGUI.Row(paper, "bug_dsn", Loc.Get("bugreport.cloud.dsn"), () =>
-                        Origami.TextField(paper, "bug_dsn_f", _dsnInput, v => _dsnInput = v)
-                            .Placeholder("https://<public-key>@<host>/<project-id>")
-                            .Width(UnitValue.Stretch()).Show());
-
-                    using (paper.Row("bug_cloud_btns").Width(UnitValue.Stretch()).Height(30f).RowBetween(8).Enter())
-                    {
-                        Origami.Button(paper, "bug_dsn_save", Loc.Get("bugreport.smtp.save"), SaveCloudSettings)
-                            .Primary().Width(90).Show();
-                    }
-
-                    if (font != null)
-                    {
-                        paper.Box("bug_cloud_hint")
-                            .Width(UnitValue.Stretch()).Height(UnitValue.Auto).MinHeight(16)
-                            .Text(Loc.Get("bugreport.cloud.hint"), font)
-                            .TextColor(EditorTheme.Ink300)
-                            .FontSize(EditorTheme.FontSizeSmall)
-                            .Alignment(TextAlignment.Left)
-                            .Wrap(Scribe.TextWrapMode.Wrap);
-                    }
-                }
-            });
-    }
-
-    private void DrawSmtpSection(Paper paper, Scribe.FontFile? font)
-    {
-        bool configured = BugReportMailer.IsConfigured(EditorSettings.Instance);
-        string header = configured
-            ? Loc.Get("bugreport.smtp.advanced_title")
-            : Loc.Get("bugreport.smtp.advanced_title") + " — " + Loc.Get("bugreport.cloud.optional");
-
-        Origami.Foldout(paper, "bug_smtp", header)
-            .Body(() =>
-            {
-                using (paper.Column("bug_smtp_body").Width(UnitValue.Stretch()).ColBetween(6).Enter())
-                {
-                    EditorGUI.Row(paper, "bug_smtp_host", Loc.Get("bugreport.smtp.host"), () =>
-                        Origami.TextField(paper, "bug_smtp_host_f", _smtpHost, v => _smtpHost = v)
-                            .Width(UnitValue.Stretch()).Show());
-                    EditorGUI.Row(paper, "bug_smtp_port", Loc.Get("bugreport.smtp.port"), () =>
-                        Origami.TextField(paper, "bug_smtp_port_f", _smtpPort, v => _smtpPort = v)
-                            .Width(100).Show());
-                    Origami.Checkbox(paper, "bug_smtp_ssl", _smtpSsl, v => _smtpSsl = v)
-                        .LabelRight(Loc.Get("bugreport.smtp.ssl")).Show();
-                    EditorGUI.Row(paper, "bug_smtp_user", Loc.Get("bugreport.smtp.user"), () =>
-                        Origami.TextField(paper, "bug_smtp_user_f", _smtpUser, v => _smtpUser = v)
-                            .Width(UnitValue.Stretch()).Show());
-                    EditorGUI.Row(paper, "bug_smtp_pass", Loc.Get("bugreport.smtp.password"), () =>
-                        Origami.PasswordField(paper, "bug_smtp_pass_f", _smtpPass, v => _smtpPass = v)
-                            .Width(UnitValue.Stretch()).Show());
-                    EditorGUI.Row(paper, "bug_smtp_to", Loc.Get("bugreport.smtp.to"), () =>
-                        Origami.TextField(paper, "bug_smtp_to_f", _smtpTo, v => _smtpTo = v)
-                            .Width(UnitValue.Stretch()).Show());
-
-                    using (paper.Row("bug_smtp_btns").Width(UnitValue.Stretch()).Height(30f).RowBetween(8).Enter())
-                    {
-                        Origami.Button(paper, "bug_smtp_save", Loc.Get("bugreport.smtp.save"), SaveSmtpSettings)
-                            .Width(90).Show();
-                        Origami.Button(paper, "bug_smtp_send", Loc.Get("bugreport.action.send_smtp"), DoSendSmtp)
-                            .Width(120).Show();
-                    }
-
-                    if (font != null)
-                    {
-                        paper.Box("bug_smtp_hint")
-                            .Width(UnitValue.Stretch()).Height(UnitValue.Auto).MinHeight(16)
-                            .Text(Loc.Get("bugreport.smtp.hint"), font)
-                            .TextColor(EditorTheme.Ink300)
-                            .FontSize(EditorTheme.FontSizeSmall)
-                            .Alignment(TextAlignment.Left)
-                            .Wrap(Scribe.TextWrapMode.Wrap);
-                    }
-                }
-            });
-    }
-
-    private void LoadConfigEditState()
-    {
-        var s = EditorSettings.Instance;
-        _dsnInput = s.BugReportCrashDsn;
-        _smtpHost = s.BugReportSmtpHost;
-        _smtpPort = s.BugReportSmtpPort.ToString();
-        _smtpSsl = s.BugReportSmtpEnableSsl;
-        _smtpUser = s.BugReportSmtpUserName;
-        _smtpPass = s.BugReportSmtpPassword;
-        _smtpTo = s.BugReportToAddress;
-    }
-
-    private void SaveCloudSettings()
-    {
-        string trimmed = _dsnInput.Trim();
-        if (trimmed.Length > 0 && !SentryEnvelopeTransport.TryParseDsn(trimmed, out _))
-        {
-            _error = Loc.Get("bugreport.cloud.invalid_dsn");
-            return;
-        }
-        var s = EditorSettings.Instance;
-        s.BugReportCrashDsn = trimmed;
-        s.Save();
-        _error = "";
-        _statusNotice = Loc.Get("bugreport.cloud.saved");
-    }
-
-    private void SaveSmtpSettings()
-    {
-        var s = EditorSettings.Instance;
-        s.BugReportSmtpHost = _smtpHost.Trim();
-        s.BugReportSmtpPort = int.TryParse(_smtpPort.Trim(), out int port) && port > 0 ? port : 587;
-        s.BugReportSmtpEnableSsl = _smtpSsl;
-        s.BugReportSmtpUserName = _smtpUser.Trim();
-        s.BugReportSmtpPassword = _smtpPass;
-        if (!string.IsNullOrWhiteSpace(_smtpTo.Trim()))
-            s.BugReportToAddress = _smtpTo.Trim();
-        s.Save();
-        _error = "";
-        _statusNotice = Loc.Get("bugreport.smtp.saved");
-    }
-
-    private bool TryBuildPayloadAndBundle(bool requireDescription, out BugReportPayload payload, out BugReportBundle bundle)
-    {
-        payload = default!;
-        bundle = default!;
         _error = "";
         _statusNotice = "";
-
-        if (requireDescription && (string.IsNullOrWhiteSpace(_title) || string.IsNullOrWhiteSpace(_description)))
-        {
-            _error = Loc.Get("bugreport.err_required");
-            return false;
-        }
-
         var settings = EditorSettings.Instance;
-        settings.BugReportUserEmail = _email.Trim();
         settings.CrashRedactUserPaths = _redactPaths;
         settings.CrashIncludeEditorLogTail = _attachEditorLog;
         settings.Save();
 
-        payload = new BugReportPayload
+        var payload = new BugReportPayload
         {
             Title = string.IsNullOrWhiteSpace(_title)
                 ? (_crashRecord?.ShortSummary() ?? Loc.Get("bugreport.title"))
                 : _title.Trim(),
             Category = CategoryLabels()[_category],
             Description = _description.Trim(),
-            UserEmail = _email.Trim(),
             AttachLogs = _attachLogs,
             AttachEditorLog = _attachEditorLog,
             AttachScreenshot = _attachScreenshot,
@@ -650,141 +435,31 @@ public sealed class BugReporterPanel : DockPanel
             CrashRecord = _crashRecord,
         };
 
+        BugReportBundle bundle;
         try
         {
             bundle = BugReportBuilder.WriteBundleFull(payload, createZip: true);
-            return true;
         }
         catch (Exception ex)
         {
             _error = Loc.Get("bugreport.bundle_failed", new { error = ex.Message });
-            return false;
-        }
-    }
-
-    private void DoSendOnline()
-    {
-        if (_sending) return;
-        string dsn = SentryEnvelopeTransport.ResolveEffectiveDsn(EditorSettings.Instance);
-        if (!SentryEnvelopeTransport.TryParseDsn(dsn, out _))
-        {
-            _error = Loc.Get("bugreport.cloud.invalid_dsn");
             return;
         }
-        if (!TryBuildPayloadAndBundle(requireDescription: true, out BugReportPayload payload, out BugReportBundle bundle))
-            return;
 
-        _sending = true;
-        SentryEnvelopeTransport.SendAsync(payload, bundle, dsn,
-                (ok, msg, eventId) => OnRemoteSendDone(ok, msg, eventId, bundle.ZipArchivePath ?? bundle.DirectoryPath))
-            .Forget();
-    }
-
-    private void DoOpenMailClient()
-    {
-        if (_sending) return;
-        if (!TryBuildPayloadAndBundle(requireDescription: false, out BugReportPayload payload, out BugReportBundle bundle))
-            return;
-
-        LocalDeliveryResult res = LocalReportDelivery.LaunchSystemMail(
-            payload, bundle, EditorSettings.Instance.BugReportToAddress);
-        HandleLocalDeliveryResult(res, Loc.Get("bugreport.local.mail_opened",
-            new { file = Path.GetFileName(bundle.ZipArchivePath ?? bundle.ReportTextPath) }));
-    }
-
-    private void DoOpenEmlDraft()
-    {
-        if (_sending) return;
-        if (!TryBuildPayloadAndBundle(requireDescription: false, out BugReportPayload payload, out BugReportBundle bundle))
-            return;
-
-        LocalDeliveryResult res = LocalReportDelivery.LaunchEmlDraft(
-            payload, bundle, EditorSettings.Instance.BugReportToAddress);
-        HandleLocalDeliveryResult(res, Loc.Get("bugreport.local.eml_opened",
-            new { file = Path.GetFileName(res.ArtifactPath ?? "") }));
-    }
-
-    private void DoOpenGitHubIssue()
-    {
-        if (_sending) return;
-        if (!TryBuildPayloadAndBundle(requireDescription: false, out BugReportPayload payload, out BugReportBundle bundle))
-            return;
-
-        LocalDeliveryResult res = LocalReportDelivery.LaunchGitHubIssue(
-            payload, bundle, EditorSettings.Instance.BugReportGitHubRepo);
-        HandleLocalDeliveryResult(res, Loc.Get("bugreport.local.github_opened",
-            new { file = Path.GetFileName(bundle.ZipArchivePath ?? bundle.ReportTextPath) }));
-    }
-
-    private void DoExportZip()
-    {
-        if (_sending) return;
-        if (!TryBuildPayloadAndBundle(requireDescription: false, out BugReportPayload payload, out BugReportBundle bundle))
-            return;
-
-        LocalDeliveryResult res = LocalReportDelivery.ExportZipAndReveal(payload, bundle);
-        HandleLocalDeliveryResult(res, Loc.Get("bugreport.local.zip_exported",
-            new { file = Path.GetFileName(bundle.ZipArchivePath ?? bundle.DirectoryPath) }), markCrashSent: false);
-    }
-
-    private void DoSendSmtp()
-    {
-        if (_sending) return;
-        var settings = EditorSettings.Instance;
-        if (!BugReportMailer.IsConfigured(settings))
-        {
-            _error = Loc.Get("bugreport.err_smtp");
-            return;
-        }
-        if (!TryBuildPayloadAndBundle(requireDescription: true, out BugReportPayload payload, out BugReportBundle bundle))
-            return;
-
-        _sending = true;
-        BugReportMailer.SendBundleAsync(payload, bundle,
-                (ok, msg) => OnRemoteSendDone(ok, msg, null, bundle.ZipArchivePath ?? bundle.DirectoryPath))
-            .Forget();
-    }
-
-    private void HandleLocalDeliveryResult(LocalDeliveryResult res, string successMessage, bool markCrashSent = true)
-    {
+        LocalDeliveryResult res = LocalReportDelivery.LaunchGitHubIssue(payload, bundle, settings.BugReportGitHubRepo);
         if (!res.Succeeded)
         {
-            _error = Loc.Get("bugreport.send_failed", new { error = res.Message });
+            _error = Loc.Get("bugreport.github_failed", new { error = res.Message });
             return;
         }
 
-        if (markCrashSent && _crashRecord != null && _crashRecord.Status == CrashReportStatus.Pending)
+        if (_crashRecord?.Status == CrashReportStatus.Pending)
         {
             CrashHandler.UpdateCrashStatus(_crashRecord, CrashReportStatus.Sent);
             RefreshCrashHistory();
         }
 
-        _statusNotice = successMessage;
-        Toasts.Success(Loc.Get("bugreport.title"), successMessage);
-    }
-
-    private void OnRemoteSendDone(bool ok, string message, string? eventId, string localArtifactPath)
-    {
-        _sending = false;
-        if (ok)
-        {
-            if (_crashRecord != null)
-            {
-                CrashHandler.UpdateCrashStatus(_crashRecord, CrashReportStatus.Sent, eventId);
-                RefreshCrashHistory();
-            }
-            CloseSelf();
-            Toasts.Success(Loc.Get("bugreport.sent"), Loc.Get("bugreport.sent_msg"));
-            return;
-        }
-
-        _error = Loc.Get("bugreport.send_failed", new { error = message })
-                 + "\n" + Loc.Get("bugreport.saved_local", new { path = localArtifactPath });
-        Toasts.Error(Loc.Get("bugreport.send_failed_title"), message);
-    }
-
-    private void CloseSelf()
-    {
-        EditorApplication.Instance?.ClosePanel(this);
+        _statusNotice = Loc.Get("bugreport.local.github_opened",
+            new { file = Path.GetFileName(res.ArtifactPath ?? bundle.ReportTextPath) });
     }
 }

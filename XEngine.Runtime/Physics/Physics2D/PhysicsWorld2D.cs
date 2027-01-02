@@ -138,12 +138,17 @@ public sealed class PhysicsWorld2D
             _staticColliders[i].SyncStaticTransformToBody();
     }
 
+    private static readonly Profiling.ProfilerMarker s_physics2dStepMarker = new(Profiling.ProfilerCategory.Physics, "Physics2D.Step");
+    private static readonly Profiling.ProfilerCounterValue<int> s_bodies2dCounter = new(Profiling.ProfilerCategory.Physics, "Physics2D.Bodies", Profiling.ProfilerMarkerDataUnit.Count);
+    private static readonly Profiling.ProfilerCounterValue<int> s_contacts2dCounter = new(Profiling.ProfilerCategory.Physics, "Physics2D.Contacts", Profiling.ProfilerMarkerDataUnit.Count);
+
     [HotPath]
     public void Update()
     {
         if (!B2Worlds.b2World_IsValid(_worldId))
             return;
 
+        using var _scope = s_physics2dStepMarker.Auto();
         B2Worlds.b2World_SetGravity(_worldId, new B2Vec2(Gravity.X, Gravity.Y));
 
         SyncTransformsInternal(forStep: true);
@@ -157,6 +162,8 @@ public sealed class PhysicsWorld2D
         StepCount++;
 
         DrainContactEvents();
+        s_bodies2dCounter.Value = _bodies.Count;
+        s_contacts2dCounter.Value = _activeContactCount;
     }
 
     // ── Raycast / Linecast ─────────────────────────────────────────────────

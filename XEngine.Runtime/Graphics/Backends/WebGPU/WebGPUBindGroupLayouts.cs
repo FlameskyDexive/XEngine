@@ -58,7 +58,10 @@ internal static class WebGPUBindGroupLayouts
                 };
                 break;
             case ShaderBindingKind.Sampler:
-                entry.sampler = new WGPUSamplerBindingLayout { type = WGPUSamplerBindingType.Filtering };
+                entry.sampler = new WGPUSamplerBindingLayout
+                {
+                    type = NeedsPointSampler(slot.Name) ? WGPUSamplerBindingType.NonFiltering : WGPUSamplerBindingType.Filtering,
+                };
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(binding), slot.Kind, "Unsupported WebGPU bind-group entry kind.");
@@ -130,8 +133,13 @@ internal static class WebGPUBindGroupLayouts
             : visibility;
     }
 
+    internal static bool NeedsPointSampler(string? name) =>
+        name is "_CameraDepthSampler" or "_CameraDepthTextureSampler" or "_ShadowAtlasSampler";
+
     private static bool IsUnfilterableDataTexture(string? name) => name is
         "boneMatrixTexture"
+        or "_CameraDepthTexture"
+        or "_ShadowAtlas"
         or "morphPositionTexture"
         or "morphNormalTexture"
         or "morphTangentTexture"
@@ -141,6 +149,8 @@ internal static class WebGPUBindGroupLayouts
         or "_DynamicLightData"
         or "_DynamicLightNodes"
         or "_ClusterLightList"
+        or "_SurfaceCachePatchTex"
+        or "_SurfaceCacheGridTex"
         or "_GiProbeData";
 
     private static bool IsMultisampled(ShaderResourceShape shape) =>

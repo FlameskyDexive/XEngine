@@ -16,6 +16,7 @@ using XEngine.PaperUI.LayoutEngine;
 using XEngine.Runtime;
 using XEngine.Runtime.AssetImporting;
 using XEngine.Runtime.MeshFeatures.Generation;
+using XEngine.Runtime.VirtualGeometry.Generation;
 using XEngine.Runtime.Resources;
 using XEngine.Rosetta;
 
@@ -102,6 +103,8 @@ public partial class ModelAssetEditor : AssetImporterEditor
     private float _unitScale = 1f;
     private bool _generateLightmapUVs;
     private bool _generateSDF;
+    private bool _virtualGeometry;
+    private int _clusterTriangles = 128;
     private int _sdfResolution = 64;
     private float _sdfPadding = 0.1f;
     private float _sdfMaxDistance = 0.25f;
@@ -461,18 +464,27 @@ public partial class ModelAssetEditor : AssetImporterEditor
             // available on demand like the Mesh inspector's XEngine Features foldout.
             Origami.Foldout(paper, $"{id}_xengine_features", "XEngine Features")
                 .DefaultExpanded(false)
-                .Body(() => DrawSdfSettings(paper, id, session, includeSectionHeader: false));
+                .Body(() => DrawMeshFeatureSettings(paper, id, session, includeSectionHeader: false));
         }
         else
         {
-            DrawSdfSettings(paper, id, session, includeSectionHeader: true);
+            DrawMeshFeatureSettings(paper, id, session, includeSectionHeader: true);
         }
     }
 
-    private void DrawSdfSettings(Paper paper, string id, ModelImportSettingsSession session, bool includeSectionHeader)
+    private void DrawMeshFeatureSettings(Paper paper, string id, ModelImportSettingsSession session, bool includeSectionHeader)
     {
         if (includeSectionHeader)
             EditorGUI.SectionHeader(paper, $"{id}_h_features", "Mesh Features");
+
+        EditorGUI.SettingsToggle(paper, $"{id}_vg", Loc.Get("model.virtual_geometry"), _virtualGeometry,
+            v => { if (!Owns(session)) return; _virtualGeometry = v; SettingsChanged(session); },
+            Loc.Get("model.vg_help"), separator: false);
+        if (_virtualGeometry)
+            EditorGUI.Row(paper, $"{id}_vgSize", Loc.Get("model.vg_cluster"), () =>
+                Origami.NumericField<int>(paper, $"{id}_vgSize_v", _clusterTriangles,
+                    v => { if (!Owns(session)) return; _clusterTriangles = Math.Clamp(v, 8, 256); SettingsChanged(session); })
+                    .Min(8).Max(256).Show());
 
         EditorGUI.SettingsToggle(paper, $"{id}_genSDF", "Generate SDF (all meshes)", _generateSDF,
             v => { if (!Owns(session)) return; _generateSDF = v; SettingsChanged(session); }, separator: false);
@@ -776,6 +788,11 @@ public partial class ModelAssetEditor : AssetImporterEditor
         s["skinBoneCount"] = new EchoObject(_skinBoneCount);
         s["stripBones"] = new EchoObject(_stripBones);
 
+        var vg = EchoObject.NewCompound();
+        vg[VirtualGeometryFeatureSpec.Key_Enabled] = new EchoObject(_virtualGeometry);
+        vg[VirtualGeometryFeatureSpec.Key_ClusterTriangles] = new EchoObject(_clusterTriangles);
+        s[VirtualGeometryFeatureSpec.KeyRoot] = vg;
+
         var sdf = EchoObject.NewCompound();
         sdf[SDFFeatureSpec.Key_Enabled] = new EchoObject(_generateSDF);
         sdf[SDFFeatureSpec.Key_Resolution] = new EchoObject(_sdfResolution);
@@ -861,6 +878,17 @@ public partial class ModelAssetEditor : AssetImporterEditor
         _genericRoot = s.TryGet("genericRootPath", out var root) ? root.Clone() : new EchoObject("");
         _skinBoneCount = s.TryGet("skinBoneCount", out var sb) && sb.IntValue is 1 or 2 or 4 ? sb.IntValue : 4;
         _stripBones = s.TryGet("stripBones", out var st) && st.BoolValue;
+        _virtualGeometry = false;
+        _clusterTriangles = 128;
+        if (s.TryGet(VirtualGeometryFeatureSpec.KeyRoot, out var vg))
+        {
+            if (vg.TagType != EchoType.Compound)
+                throw new InvalidDataException("Virtual Geometry settings must be a compound document.");
+            _virtualGeometry = vg.TryGet(VirtualGeometryFeatureSpec.Key_Enabled, out var active) && active.BoolValue;
+            if (vg.TryGet(VirtualGeometryFeatureSpec.Key_ClusterTriangles, out var size))
+                _clusterTriangles = Math.Clamp(size.IntValue, 8, 256);
+        }
+
         _generateSDF = false;
         _sdfResolution = 64;
         _sdfPadding = 0.1f;

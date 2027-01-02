@@ -1,0 +1,20 @@
+{
+  "name": "XEngine.Dots.VoxelWorld.Runtime",
+  "rootNamespace": "XEngine.Dots.VoxelWorld",
+  "references": [
+    "XEngine.Runtime",
+    "XEngine.Collections.Runtime",
+    "XEngine.Jobs.Runtime",
+    "XEngine.Ecs.Runtime",
+    "XEngine.Mathematics.Runtime",
+    "XEngine.Ecs.Graphics.Runtime",
+    "XEngine.Ecs.Physics.Runtime",
+    "XEngine.Ecs.Editor.Runtime",
+    "XEngine.Burst.Runtime"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": true,
+  "autoReferenced": false,
+  "overrideReferences": false
+}

@@ -32,8 +32,67 @@ internal static class WebHostTemplates
         </html>
         """;
 
-    internal static string CreateBrowserMainJs() =>
-        """
+    // JS promises cannot resolve while Mono is synchronously attaching a canvas.
+    // Resolve both asynchronous requests first, then import the native handles from emdawn.
+    internal const string PrepareWebGpu = """
+        function xengineHasTextureFeature(owner, name) {
+          try {
+            return !!(owner && owner.features && typeof owner.features.has === 'function' && owner.features.has(name));
+          } catch (_) {
+            return false;
+          }
+        }
+        function xengineEnabledTexture(name) {
+          const pair = globalThis.__xengineWebGpu;
+          return xengineHasTextureFeature(pair && pair.device, name) ? '1' : '0';
+        }
+        function xenginePrepareWebGpu(gpu) {
+          globalThis.__xengineHasWebGpu = false;
+          globalThis.__xengineWebGpu = null;
+          if (!gpu || typeof gpu.requestAdapter !== 'function')
+            return Promise.resolve(false);
+          return Promise.resolve().then(function () {
+            return gpu.requestAdapter({ powerPreference: 'high-performance' });
+          }).then(async function (adapter) {
+            if (!adapter || typeof adapter.requestDevice !== 'function')
+              throw new Error('No WebGPU adapter');
+            const requiredFeatures = ['texture-compression-etc2', 'texture-compression-astc']
+              .filter(function (name) { return xengineHasTextureFeature(adapter, name); });
+            let device;
+            if (requiredFeatures.length) {
+              try {
+                device = await adapter.requestDevice({ requiredFeatures });
+              } catch (_) {
+                // A failed request can consume the adapter. Keep WebGPU on
+                // hosts that advertise a feature but reject the descriptor.
+                adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
+                if (!adapter) throw new Error('No WebGPU adapter on retry');
+                device = await adapter.requestDevice();
+              }
+            } else {
+              device = await adapter.requestDevice();
+            }
+            if (!device || !device.queue)
+              throw new Error('No WebGPU device');
+            if (device.addEventListener)
+              device.addEventListener('uncapturederror', function (event) {
+                console.error('[XEngine] WebGPU validation:', event.error.message);
+              });
+            if (device.lost && device.lost.then)
+              device.lost.then(function (info) { console.warn('[XEngine] WebGPU device lost:', info.message); });
+            globalThis.__xengineWebGpu = { adapter: adapter, device: device };
+            globalThis.__xengineHasWebGpu = true;
+            return true;
+          }).catch(function (error) {
+            console.warn('[XEngine] WebGPU unavailable, using WebGL2:', error);
+            return false;
+          });
+        }
+
+        """;
+
+    internal static string CreateBrowserMainJs(bool enableWebGpu = true) =>
+        PrepareWebGpu + "\n" + """
         import { dotnet } from './_framework/dotnet.js';
 
         const canvas = document.getElementById('canvas');
@@ -68,18 +127,78 @@ internal static class WebHostTemplates
         Module.canvas = canvas;
 
         try {
+          const ready = await xenginePrepareWebGpu(__XENGINE_WEBGPU__ ? navigator.gpu : null);
+          // Keep desktop browsers distinct from mini-games and handheld browsers
+          // when choosing rendering budgets. A touchscreen alone does not imply a phone.
+          const handheld = navigator.userAgentData?.mobile === true ||
+            /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ||
+            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+          const deviceClass = handheld ? 'mobile' : 'desktop';
           const { getAssemblyExports, getConfig, runMain } = await dotnet
+            .withModuleConfig({ canvas })
             .withDiagnosticTracing(false)
-            .withConfig({ environmentVariables: { DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1' } })
+            .withConfig({ environmentVariables: { DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1',
+              XENGINE_WEBGPU_ETC2: xengineEnabledTexture('texture-compression-etc2'),
+              XENGINE_WEBGPU_ASTC: xengineEnabledTexture('texture-compression-astc'),
+              XENGINE_WEB_DEVICE_CLASS: deviceClass,
+              XENGINE_WEB_MEMORY_MIB: String(Math.max(0, Math.trunc((navigator.deviceMemory || 0) * 1024))) } })
             .create();
 
           await runMain();
           const exports = await getAssemblyExports(getConfig().mainAssemblyName);
           const player = exports.XEngine.Generated.Web.BrowserPlayer;
-          player.SetAssetBase(new URL('.', import.meta.url).href);
+          // The renderer and the scene loader open their offline data synchronously.
+          // Mount the same indexed package emitted by the build before attaching the
+          // canvas. Fetch asynchronously here rather than blocking the browser thread.
+          const base = new URL('.', import.meta.url);
+          const index = await fetch(new URL('package-index.json', base));
+          if (index.ok) {
+            const manifest = await index.json();
+            const useMobile = handheld && Array.isArray(manifest.mobileContent);
+            const selected = useMobile
+              ? manifest.files.filter(p => !p.startsWith('Content/')).concat(manifest.mobileContent)
+              : manifest.files;
+            // The selected package index still inventories every payload. Virtual geometry and
+            // texture detail are fetched by the renderer only when a view requests them.
+            const files = selected.filter(p => !p.startsWith('Content/WorldPages/'));
+            const pageRoot = useMobile ? new URL('mobile/', base) : base;
+            player.SetAssetBase(files.length === selected.length ? 'package:' : 'package:' + pageRoot.href);
+            let nextFile = 0;
+            async function loadPackageFiles() {
+              while (nextFile < files.length) {
+                const path = files[nextFile++];
+                const source = useMobile && path.startsWith('Content/') ? 'mobile/' + path : path;
+                const url = new URL(source.split('/').map(encodeURIComponent).join('/'), base);
+                const response = await fetch(url);
+                if (!response.ok)
+                  throw new Error('Failed to fetch ' + path + ' (' + response.status + ')');
+                const bytes = new Uint8Array(await response.arrayBuffer());
+                if (bytes.length < 1024 * 1024 || typeof player.BeginPackageFile !== 'function') {
+                  player.InstallPackageFile(path, bytes);
+                  continue;
+                }
+                // All awaits precede the borrow. Parallel fetches must never
+                // overlap a live memory view or publish a partial asset.
+                const view = player.BeginPackageFile(bytes.length);
+                let copied = false;
+                try {
+                  view.set(bytes);
+                  copied = true;
+                } finally {
+                  try { view.dispose(); }
+                  finally { player.EndPackageFile(copied ? path : ''); }
+                }
+              }
+            }
+            await Promise.all(Array.from({ length: Math.min(4, files.length) }, loadPackageFiles));
+          } else if (index.status === 404) {
+            player.SetAssetBase(base.href);
+          } else {
+            throw new Error('Failed to load package-index.json (' + index.status + ')');
+          }
           player.ConfigurePlatform(navigator.language || 'en', navigator.onLine !== false);
           player.InitializeAudio('webaudio');
-          player.AttachCanvas(canvas.width, canvas.height, navigator.gpu ? 1 : 0);
+          player.AttachCanvas(canvas.width, canvas.height, ready ? 1 : 0);
 
           let audioCtx = null;
           function ensureWebAudio() {
@@ -193,7 +312,7 @@ internal static class WebHostTemplates
         } catch (err) {
           fail(err);
         }
-        """;
+        """.Replace("__XENGINE_WEBGPU__", enableWebGpu ? "true" : "false", StringComparison.Ordinal);
 
     internal static string CreateWeChatGameJson(
         string deviceOrientation = "landscape",

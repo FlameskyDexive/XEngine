@@ -57,6 +57,8 @@ internal static class UnityCodeAuditor
             "XEngine.FairyGUI", "Use com.xengine.fairygui (compatible UIPackage/GComponent API)."),
         new("PlayerPrefs", new Regex(@"\bPlayerPrefs\.", RegexOptions.Compiled),
             "XEngine.Runtime", "Replace PlayerPrefs with project JSON save storage or XEngine persistence."),
+        new("Pool", new Regex(@"\busing\s+UnityEngine\.Pool\b|\b(?:ObjectPool|LinkedPool|CollectionPool|ListPool|DictionaryPool|HashSetPool|GenericPool|UnsafeGenericPool|IObjectPool|PooledObject)\s*<", RegexOptions.Compiled),
+            "XEngine.Pool", "Map UnityEngine.Pool directly to built-in XEngine.Pool (1:1 API parity, zero-alloc steady state)."),
         new("SceneManager", new Regex(@"\bSceneManager\.LoadScene", RegexOptions.Compiled),
             "XEngine.Runtime", "Use XEngine SceneManager.LoadScene."),
     ];

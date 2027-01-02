@@ -188,7 +188,7 @@ internal static class BuildFeatureDetector
     internal static DesktopGraphicsBackends FilterDesktopBackends(DesktopGraphicsBackends backends, BuildTarget platform)
     {
         if (platform != BuildTarget.Windows)
-            backends &= ~(DesktopGraphicsBackends.Direct3D12 | DesktopGraphicsBackends.Direct3D11);
+            backends &= ~(DesktopGraphicsBackends.Direct3D12 | DesktopGraphicsBackends.Direct3D11 | DesktopGraphicsBackends.WebGPU);
         if (platform != BuildTarget.MacOS)
             backends &= ~DesktopGraphicsBackends.Metal;
         return backends;
@@ -224,14 +224,14 @@ internal static class BuildFeatureDetector
         var list = new List<GraphicsBackend>(4);
         if (platform == BuildTarget.MacOS && backends.HasFlag(DesktopGraphicsBackends.Metal))
             list.Add(GraphicsBackend.Metal);
+        if (platform == BuildTarget.Windows && backends.HasFlag(DesktopGraphicsBackends.WebGPU))
+            list.Add(GraphicsBackend.WebGPU);
         if (backends.HasFlag(DesktopGraphicsBackends.Vulkan))
             list.Add(GraphicsBackend.Vulkan);
         if (platform == BuildTarget.Windows && backends.HasFlag(DesktopGraphicsBackends.Direct3D12))
             list.Add(GraphicsBackend.Direct3D12);
         if (platform == BuildTarget.Windows && backends.HasFlag(DesktopGraphicsBackends.Direct3D11))
             list.Add(GraphicsBackend.Direct3D11);
-        if (backends.HasFlag(DesktopGraphicsBackends.WebGPU))
-            list.Add(GraphicsBackend.WebGPU);
         if (backends.HasFlag(DesktopGraphicsBackends.OpenGL))
             list.Add(GraphicsBackend.OpenGL);
         if (list.Count == 0)

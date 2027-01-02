@@ -117,7 +117,8 @@ public static class PackageManifestSerializer
             OutputNameStyle = (ManifestFileNameStyle)r.ReadByte(),
         };
 
-        int bundleCount = r.ReadVarInt32();
+        // Two string lengths, two hashes, CRC, size, two flags and two array lengths.
+        int bundleCount = r.CheckCount(r.ReadVarInt32(), minElementBytes: 43);
         manifest.BundleList.Capacity = bundleCount;
         for (int i = 0; i < bundleCount; i++)
         {
@@ -136,7 +137,8 @@ public static class PackageManifestSerializer
             });
         }
 
-        int assetCount = r.ReadVarInt32();
+        // Two string lengths, GUID, bundle index and two array lengths.
+        int assetCount = r.CheckCount(r.ReadVarInt32(), minElementBytes: 21);
         manifest.AssetList.Capacity = assetCount;
         for (int i = 0; i < assetCount; i++)
         {

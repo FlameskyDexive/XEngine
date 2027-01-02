@@ -10,7 +10,9 @@
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
+#include <android/trace.h>
 #include <jni.h>
+#include <unistd.h>
 #include <vulkan/vulkan.h>
 
 #include <condition_variable>
@@ -85,6 +87,7 @@ struct HostState {
     JavaVM* jvm = nullptr;
     jclass bridge_class = nullptr;
     jmethodID read_shader_method = nullptr;
+    jmethodID open_shader_fd_method = nullptr;
     jmethodID keep_screen_on_method = nullptr;
     jmethodID preferred_orientation_method = nullptr;
     jmethodID soft_keyboard_method = nullptr;
@@ -300,6 +303,95 @@ int32_t ReadShaderPackageCallback(uint8_t** out_data, int64_t* out_length, void*
     return 0;
 }
 
+int32_t OpenAssetFdCallback(
+    const char* asset_path_utf8,
+    int32_t* out_fd,
+    int64_t* out_offset,
+    int64_t* out_length,
+    void* /*context*/)
+{
+    if (asset_path_utf8 == nullptr || out_fd == nullptr || out_offset == nullptr || out_length == nullptr)
+        return -1;
+    *out_fd = -1;
+    *out_offset = 0;
+    *out_length = 0;
+
+    AAssetManager* mgr = g_host.asset_manager;
+    if (mgr == nullptr)
+        return -1;
+
+    AAsset* asset = AAssetManager_open(mgr, asset_path_utf8, AASSET_MODE_UNKNOWN);
+    if (asset == nullptr)
+        return -1;
+
+    off64_t start = 0;
+    off64_t length = 0;
+    int fd = AAsset_openFileDescriptor64(asset, &start, &length);
+    AAsset_close(asset);
+    if (fd < 0 || start < 0 || length < 0) {
+        if (fd >= 0)
+            close(fd);
+        return -1;
+    }
+
+    *out_fd = static_cast<int32_t>(fd);
+    *out_offset = static_cast<int64_t>(start);
+    *out_length = static_cast<int64_t>(length);
+    return 0;
+}
+
+int32_t OpenShaderPackageFdCallback(
+    int32_t* out_fd,
+    int64_t* out_offset,
+    int64_t* out_length,
+    void* /*context*/)
+{
+    if (out_fd == nullptr || out_offset == nullptr || out_length == nullptr)
+        return -1;
+    *out_fd = -1;
+    *out_offset = 0;
+    *out_length = 0;
+
+    JNIEnv* env = g_host.worker_env;
+    if (env == nullptr || g_host.bridge_class == nullptr || g_host.open_shader_fd_method == nullptr || g_host.activity_ref == nullptr)
+        return -1;
+
+    auto descriptor = static_cast<jlongArray>(env->CallStaticObjectMethod(
+        g_host.bridge_class,
+        g_host.open_shader_fd_method,
+        g_host.activity_ref));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return -1;
+    }
+    if (descriptor == nullptr)
+        return -1;
+
+    if (env->GetArrayLength(descriptor) < 3) {
+        env->DeleteLocalRef(descriptor);
+        return -1;
+    }
+
+    jlong values[3] = { -1, 0, 0 };
+    env->GetLongArrayRegion(descriptor, 0, 3, values);
+    env->DeleteLocalRef(descriptor);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return -1;
+    }
+
+    if (values[0] < 0 || values[1] < 0 || values[2] <= 0) {
+        if (values[0] >= 0)
+            close(static_cast<int>(values[0]));
+        return -1;
+    }
+
+    *out_fd = static_cast<int32_t>(values[0]);
+    *out_offset = static_cast<int64_t>(values[1]);
+    *out_length = static_cast<int64_t>(values[2]);
+    return 0;
+}
+
 int32_t SetKeepScreenOnCallback(int32_t enabled, void* /*context*/)
 {
     JNIEnv* env = g_host.worker_env;
@@ -397,10 +489,16 @@ void DetachSurfaceOnWorker()
     g_host.surface_attached = false;
 }
 
+struct ScopedATrace {
+    explicit ScopedATrace(const char* name) { ATrace_beginSection(name); }
+    ~ScopedATrace() { ATrace_endSection(); }
+};
+
 int32_t ExecuteCommandOnWorker(const HostCommand& cmd)
 {
     switch (cmd.type) {
         case CommandType::Create: {
+            ScopedATrace trace("XEngine.Worker.Create");
             if (g_host.player != nullptr) {
                 DetachSurfaceOnWorker();
                 xengine_android_player_destroy(g_host.player);
@@ -432,6 +530,8 @@ int32_t ExecuteCommandOnWorker(const HostCommand& cmd)
             args.set_preferred_orientation = SetPreferredOrientationCallback;
             args.set_soft_keyboard = SetSoftKeyboardCallback;
             args.set_target_frame_rate = SetTargetFrameRateCallback;
+            args.open_asset_fd = OpenAssetFdCallback;
+            args.open_shader_package_fd = OpenShaderPackageFdCallback;
             g_host.player = xengine_android_player_create(&args);
             if (g_host.player != nullptr) {
                 __android_log_print(ANDROID_LOG_INFO, kLogTag, "XENGINE_ANDROID_NATIVEAOT_READY abi=%u", abi);
@@ -440,6 +540,7 @@ int32_t ExecuteCommandOnWorker(const HostCommand& cmd)
             return 0;
         }
         case CommandType::AttachSurface: {
+            ScopedATrace trace("XEngine.Worker.AttachSurface");
             if (g_host.player == nullptr || cmd.window == nullptr) {
                 if (cmd.window != nullptr)
                     ANativeWindow_release(cmd.window);
@@ -684,6 +785,8 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/)
 
     g_host.read_shader_method = env->GetStaticMethodID(
         g_host.bridge_class, "readShaderPackage", "(Landroid/app/Activity;)[B");
+    g_host.open_shader_fd_method = env->GetStaticMethodID(
+        g_host.bridge_class, "openShaderPackageFd", "(Landroid/app/Activity;)[J");
     g_host.keep_screen_on_method = env->GetStaticMethodID(
         g_host.bridge_class, "applyKeepScreenOn", "(Landroid/app/Activity;Z)V");
     g_host.preferred_orientation_method = env->GetStaticMethodID(
@@ -1039,7 +1142,10 @@ JNIEXPORT jboolean JNICALL Java_com_xengine_android_XEngineNativeBridge_nativeIn
     cmd.type = CommandType::InitializeAudio;
     cmd.i0 = static_cast<int32_t>(sample_rate);
     cmd.i1 = static_cast<int32_t>(frames_per_buffer);
-    return EnqueueSync(std::move(cmd), /*is_lifecycle=*/true) != 0 ? JNI_TRUE : JNI_FALSE;
+    // Run audio initialization asynchronously on the player worker thread so onCreate does not
+    // block the UI thread waiting for AAudio HAL stream open/start.
+    EnqueueAsync(std::move(cmd), /*is_lifecycle=*/true);
+    return JNI_TRUE;
 }
 
 JNIEXPORT void JNICALL Java_com_xengine_android_XEngineNativeBridge_nativeAudioFocusChanged(

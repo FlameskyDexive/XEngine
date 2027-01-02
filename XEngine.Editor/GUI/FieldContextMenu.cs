@@ -48,17 +48,12 @@ public static class FieldContextMenu
             if (go != null && go.IsPrefabInstance)
             {
                 var overrideHost = PrefabUtility.GetPrefabInstanceRoot(go) ?? go;
-                string goPath = PrefabUtility.BuildGOPath(go);
-                int compIdx = go._components.IndexOf(comp);
-                string prefix = string.IsNullOrEmpty(goPath) ? $"c{compIdx}." : $"{goPath}.c{compIdx}.";
-                string fullPath = prefix + req.FieldName;
-
-                var ov = overrideHost.PrefabOverrides.FirstOrDefault(o => o.Path == fullPath);
+                var ov = PrefabUtility.FindComponentPropertyOverride(go, comp, req.FieldName);
                 if (ov != null)
                 {
                     menu.Separator();
                     menu.Item(Loc.Get("inspector.apply"), () => PrefabUtility.ApplySingleOverride(overrideHost, ov));
-                    menu.Item(Loc.Get("inspector.revert"), () => PrefabUtility.RevertSingleOverride(overrideHost, fullPath));
+                    menu.Item(Loc.Get("inspector.revert"), () => PrefabUtility.RevertSingleOverride(overrideHost, ov.Path));
                 }
             }
         }

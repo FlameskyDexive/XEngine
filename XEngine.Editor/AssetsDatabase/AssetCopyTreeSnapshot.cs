@@ -355,7 +355,7 @@ internal sealed class AssetCopyTreeSnapshot
         return new AssetEntry { Guid = entry.Guid, Path = entry.Path, ImporterType = entry.ImporterType,
             SourceMetaImporterType = entry.SourceMetaImporterType,
             ImporterVersion = entry.ImporterVersion, LastModifiedTicks = entry.LastModifiedTicks,
-            MetaFingerprint = entry.MetaFingerprint, MainAssetTypeName = entry.MainAssetTypeName,
+            MetaFingerprint = entry.MetaFingerprint, PostprocessorHash = entry.PostprocessorHash, MainAssetTypeName = entry.MainAssetTypeName,
             Dependencies = (Guid[])entry.Dependencies.Clone(), Labels = (string[])entry.Labels.Clone(),
             SubAssets = children, IsFolder = entry.IsFolder, NeedsReimport = entry.NeedsReimport };
     }
@@ -365,7 +365,7 @@ internal sealed class AssetCopyTreeSnapshot
         if (a.Guid != b.Guid || a.Path != b.Path || a.IsFolder != b.IsFolder || a.ImporterType != b.ImporterType
             || a.SourceMetaImporterType != b.SourceMetaImporterType
             || a.ImporterVersion != b.ImporterVersion || a.LastModifiedTicks != b.LastModifiedTicks
-            || a.MetaFingerprint != b.MetaFingerprint || a.MainAssetTypeName != b.MainAssetTypeName
+            || a.MetaFingerprint != b.MetaFingerprint || a.PostprocessorHash != b.PostprocessorHash || a.MainAssetTypeName != b.MainAssetTypeName
             || a.NeedsReimport != b.NeedsReimport || !a.Dependencies.AsSpan().SequenceEqual(b.Dependencies)
             || !a.Labels.AsSpan().SequenceEqual(b.Labels) || a.SubAssets.Length != b.SubAssets.Length) return false;
         for (int i = 0; i < a.SubAssets.Length; i++)

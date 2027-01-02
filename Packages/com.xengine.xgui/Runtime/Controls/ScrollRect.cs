@@ -77,6 +77,16 @@ public class ScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDrag
 
     public event Action? OnValueChanged;
 
+    /// <summary>Raised when a drag gesture starts on this view (before the first <see cref="OnDrag"/>).</summary>
+    public event Action? OnDragBegan;
+
+    /// <summary>Raised when a drag gesture ends, even if it produced no movement.</summary>
+    public event Action? OnDragEnded;
+
+    /// <summary>Raised when a wheel/trackpad scroll moved the content. Animated motions hosted by
+    /// companion components (snap, scroll-to-item) use it to yield to the user.</summary>
+    public event Action? OnWheelScrolled;
+
     [SerializeIgnore] private bool _dragging;
     [SerializeIgnore] private Float2 _dragStartContent;
     [SerializeIgnore] private Float2 _dragStartPointer;
@@ -89,6 +99,9 @@ public class ScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDrag
 
     /// <summary>Current inertial scroll velocity in canvas design pixels per second.</summary>
     public Float2 Velocity { get => _velocity; set => _velocity = value; }
+
+    /// <summary>True while a primary-button drag gesture is active on this view.</summary>
+    public bool IsDragging => _dragging;
 
     /// <summary>Unity-compatible horizontal normalized scroll position [0, 1].</summary>
     public float HorizontalNormalizedPosition
@@ -106,6 +119,19 @@ public class ScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDrag
 
     /// <summary>Immediately stops any ongoing inertial motion.</summary>
     public void StopMovement() => _velocity = Float2.Zero;
+
+    /// <summary>
+    /// Moves the content to an anchored position chosen by code (snap targets, scroll-to-item), applying
+    /// the same axis locks and clamping as user scrolling. Any inertial motion is cancelled and
+    /// <see cref="OnValueChanged"/> fires when the position actually changes.
+    /// </summary>
+    public void MoveContentTo(Float2 position)
+    {
+        if (_content == null) return;
+        Float2 target = ApplyMovement(position, forDrag: false);
+        _velocity = Float2.Zero;
+        SetContentPosition(target);
+    }
 
     public override void GenerateMesh(UIMeshBuilder builder, in UIContext context) { }
 
@@ -125,6 +151,13 @@ public class ScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDrag
 
     private Rect ViewportRect() => (_viewport ?? GameObject.RectTransform)!.ComputedRect;
 
+    private static void Raise(Action? handlers)
+    {
+        if (handlers == null) return;
+        try { handlers.Invoke(); }
+        catch (Exception ex) { Debug.LogError($"[ScrollRect] user-motion handler threw: {ex.Message}\n{ex.StackTrace}"); }
+    }
+
     public void OnBeginDrag(PointerEventData e)
     {
         if (_content == null || e.Button != MouseButton.Left) return;
@@ -134,6 +167,7 @@ public class ScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDrag
         _dragStartContent = _content.AnchoredPosition;
         _dragStartPointer = e.DesignPosition;
         _prevContentPos = _dragStartContent;
+        Raise(OnDragBegan);
     }
 
     public void OnDrag(PointerEventData e)
@@ -155,6 +189,7 @@ public class ScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDrag
     public void OnEndDrag(PointerEventData e)
     {
         _dragging = false;
+        Raise(OnDragEnded);
     }
 
     public void OnScroll(PointerEventData e)
@@ -171,6 +206,7 @@ public class ScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDrag
         _velocity = Float2.Zero;
         SetContentPosition(target);
         e.Use();
+        Raise(OnWheelScrolled);
     }
 
     public override void Update()
@@ -252,6 +288,8 @@ public class ScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDrag
     {
         if (_content == null || _content.AnchoredPosition == pos) return;
         _content.AnchoredPosition = pos;
+        RectTransform? parent = _content.GameObject.Transform?.Parent?.GameObject.RectTransform ?? _viewport;
+        if (parent != null) _content.ComputeRect(parent.ComputedRect);
         try { OnValueChanged?.Invoke(); }
         catch (Exception ex) { Debug.LogError($"[ScrollRect] OnValueChanged on '{Name}' threw: {ex.Message}\n{ex.StackTrace}"); }
     }

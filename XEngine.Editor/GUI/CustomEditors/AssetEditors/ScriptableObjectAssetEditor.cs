@@ -38,6 +38,7 @@ public class ScriptableObjectAssetEditor : AssetImporterEditor
 
     private Guid _currentGuid;
     private bool _dirty;
+    private long _lastAssetUndoVersion;
 
     public override void OnGUI(Paper paper, string id, AssetEntry entry, EngineObject? asset)
     {
@@ -46,6 +47,13 @@ public class ScriptableObjectAssetEditor : AssetImporterEditor
         {
             _currentGuid = entry.Guid;
             _dirty = false;
+            _lastAssetUndoVersion = Core.Undo.AssetUndoVersion;
+        }
+        else if (_lastAssetUndoVersion != Core.Undo.AssetUndoVersion)
+        {
+            _lastAssetUndoVersion = Core.Undo.AssetUndoVersion;
+            if (Core.Undo.LastAssetUndoGuid == entry.Guid)
+                _dirty = true;
         }
 
         // Embed the GUID in element IDs so Paper UI state is unique per asset.
@@ -75,6 +83,7 @@ public class ScriptableObjectAssetEditor : AssetImporterEditor
         // OnFieldChanged hook calls OnValidate after any edit, so derived state recomputes inline.
         if (!hideHeader)
             Origami.Separator(paper, $"{id}_sep_fields").Show();
+        Core.Undo.SnapshotIfInteracting(so, paper);
         PropertyGridUtils.Draw(paper, $"{id}_props", so, _ => _dirty = true);
 
         if (_dirty)

@@ -7,7 +7,9 @@ using System.Threading;
 
 using XEngine.Runtime.AssetImporting;
 using XEngine.Runtime.Backends.WebGL2;
+#if XENGINE_BACKEND_WEBGPU
 using XEngine.Runtime.Backends.WebGPU;
+#endif
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Resources;
 using XEngine.Runtime.RHI;
@@ -85,6 +87,7 @@ public sealed class BrowserPlatformHost : IDisposable
             throw new InvalidOperationException("A canvas is already attached.");
 
         string selector = string.IsNullOrWhiteSpace(canvasSelector) ? "#canvas" : canvasSelector;
+#if XENGINE_BACKEND_WEBGPU
         if (preferWebGpu)
         {
             try
@@ -103,6 +106,7 @@ public sealed class BrowserPlatformHost : IDisposable
                 GraphicsBackendSelection.Preferred = GraphicsBackend.WebGL2;
             }
         }
+#endif
 
         GraphicsBackendSelection.Preferred = GraphicsBackend.WebGL2;
         WasmGlInterpTrampolines.Keep();
@@ -245,8 +249,10 @@ public sealed class BrowserPlatformHost : IDisposable
         _framebufferHeight = h;
         if (surface is WebGL2CanvasSurface webglSurface)
             webglSurface.UpdateSize(w, h);
+#if XENGINE_BACKEND_WEBGPU
         else if (surface is WebGPUCanvasSurface webgpuSurface)
             webgpuSurface.UpdateSize(w, h);
+#endif
         BrowserInputRuntime.Ensure();
         BrowserAudioRuntime.Ensure();
         BrowserInputRuntime.Handler.SetFramebufferSize(w, h);
@@ -299,8 +305,10 @@ public sealed class BrowserPlatformHost : IDisposable
         int h = Math.Max(1, height);
         if (_surface is WebGL2CanvasSurface webglSurface)
             webglSurface.UpdateSize(w, h);
+#if XENGINE_BACKEND_WEBGPU
         else if (_surface is WebGPUCanvasSurface webgpuSurface)
             webgpuSurface.UpdateSize(w, h);
+#endif
         BrowserInputRuntime.Handler.SetFramebufferSize(w, h);
         Window.NotifySurfaceChanged(w, h);
         Graphics.Resize(w, h);
@@ -332,6 +340,8 @@ public sealed class BrowserPlatformHost : IDisposable
         _resumed = true;
         BrowserAudioRuntime.Handler.Resume();
         Window.NotifyFocus(true);
+        Application.NotifyPauseChanged(false);
+        Application.NotifyFocusChanged(true);
     }
 
     public void Suspend()
@@ -344,6 +354,16 @@ public sealed class BrowserPlatformHost : IDisposable
         BrowserAudioRuntime.Handler.Suspend();
         PlayerPrefs.SaveSilently();
         Window.NotifyFocus(false);
+        Application.NotifyFocusChanged(false);
+        Application.NotifyPauseChanged(true);
+    }
+
+    public void LowMemory()
+    {
+        VerifyThread();
+        if (_disposed)
+            return;
+        Application.NotifyLowMemory();
     }
 
     /// <summary>

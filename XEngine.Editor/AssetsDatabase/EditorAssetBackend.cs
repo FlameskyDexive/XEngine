@@ -14,7 +14,9 @@ using XEngine.Runtime;
 using XEngine.Editor.GUI.Popups;
 using XEngine.Editor.Projects.Scripting;
 using XEngine.Editor.Projects;
+using XEngine.Editor.Projects.Settings;
 using XEngine.Rosetta;
+using XEngine.Runtime.SceneManagement;
 
 namespace XEngine.Editor;
 
@@ -33,6 +35,145 @@ public partial class EditorAssetBackend : AssetBackendBase
         if (!path.EndsWith(".scene", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"Not a scene: {path}");
         return RunSceneReader(() => EchoObject.ReadFromString(File.ReadAllText(path)));
+    }
+
+    protected internal override Runtime.Resources.Scene? LoadSceneSync(Guid sceneGuid)
+    {
+        var entry = GetEntry(sceneGuid);
+        if (entry == null) return null;
+        string absPath = GetEntryAbsolutePath(entry);
+        if (!absPath.EndsWith(".scene", StringComparison.OrdinalIgnoreCase) || !File.Exists(absPath))
+            return null;
+
+        EchoObject? data = EchoObject.ReadFromString(File.ReadAllText(absPath));
+        if (data == null) return null;
+        Runtime.Resources.Scene? scene = Serializer.Deserialize<Runtime.Resources.Scene>(data);
+        if (scene != null)
+        {
+            scene.AssetID = sceneGuid;
+            scene.Path = entry.Path;
+            if (string.IsNullOrEmpty(scene.Name))
+                scene.Name = Path.GetFileNameWithoutExtension(entry.Path);
+        }
+        return scene;
+    }
+
+    public override int SceneCountInBuildSettings
+    {
+        get
+        {
+            BuildSettings? settings = TryGetBuildSettings();
+            if (settings == null) return 0;
+            int count = 0;
+            for (int i = 0; i < settings.Scenes.Count; i++)
+                if (settings.Scenes[i].Enabled && settings.Scenes[i].SceneGuid != Guid.Empty)
+                    count++;
+            return count;
+        }
+    }
+
+    public override bool TryResolveSceneByBuildIndex(int buildIndex, out BuildSceneEntry entry)
+    {
+        entry = default;
+        if (buildIndex < 0) return false;
+        BuildSettings? settings = TryGetBuildSettings();
+        if (settings == null) return false;
+
+        int enabledIdx = 0;
+        for (int i = 0; i < settings.Scenes.Count; i++)
+        {
+            SceneBuildEntry s = settings.Scenes[i];
+            if (!s.Enabled || s.SceneGuid == Guid.Empty) continue;
+            if (enabledIdx == buildIndex)
+            {
+                string path = !string.IsNullOrEmpty(s.Path) ? s.Path : (GuidToPath(s.SceneGuid) ?? string.Empty);
+                entry = new BuildSceneEntry(buildIndex, path, Path.GetFileNameWithoutExtension(path), s.SceneGuid);
+                return true;
+            }
+            enabledIdx++;
+        }
+        return false;
+    }
+
+    public override bool TryResolveSceneByNameOrPath(string nameOrPath, out BuildSceneEntry entry)
+    {
+        entry = default;
+        if (string.IsNullOrWhiteSpace(nameOrPath)) return false;
+
+        string normalized = SceneManager.NormalizeScenePath(nameOrPath);
+        BuildSettings? settings = TryGetBuildSettings();
+        if (settings != null)
+        {
+            int enabledIdx = 0;
+            for (int i = 0; i < settings.Scenes.Count; i++)
+            {
+                SceneBuildEntry s = settings.Scenes[i];
+                if (!s.Enabled || s.SceneGuid == Guid.Empty) continue;
+                string path = !string.IsNullOrEmpty(s.Path) ? s.Path : (GuidToPath(s.SceneGuid) ?? string.Empty);
+                string name = Path.GetFileNameWithoutExtension(path);
+                if (SceneManager.PathsMatch(path, normalized)
+                    || string.Equals(name, normalized, StringComparison.OrdinalIgnoreCase))
+                {
+                    entry = new BuildSceneEntry(enabledIdx, path, name, s.SceneGuid);
+                    return true;
+                }
+                enabledIdx++;
+            }
+        }
+
+        // Fallback: resolve any .scene asset tracked by the project database (BuildIndex = -1).
+        foreach (AssetEntry asset in _guidToEntry.Values)
+        {
+            if (asset.IsFolder || !asset.Path.EndsWith(".scene", StringComparison.OrdinalIgnoreCase))
+                continue;
+            string name = Path.GetFileNameWithoutExtension(asset.Path);
+            if (SceneManager.PathsMatch(asset.Path, normalized)
+                || string.Equals(name, normalized, StringComparison.OrdinalIgnoreCase))
+            {
+                entry = new BuildSceneEntry(-1, asset.Path, name, asset.Guid);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public override bool TryResolveSceneByGuid(Guid sceneGuid, out BuildSceneEntry entry)
+    {
+        entry = default;
+        if (sceneGuid == Guid.Empty) return false;
+
+        BuildSettings? settings = TryGetBuildSettings();
+        if (settings != null)
+        {
+            int enabledIdx = 0;
+            for (int i = 0; i < settings.Scenes.Count; i++)
+            {
+                SceneBuildEntry s = settings.Scenes[i];
+                if (!s.Enabled || s.SceneGuid == Guid.Empty) continue;
+                if (s.SceneGuid == sceneGuid)
+                {
+                    string path = !string.IsNullOrEmpty(s.Path) ? s.Path : (GuidToPath(sceneGuid) ?? string.Empty);
+                    entry = new BuildSceneEntry(enabledIdx, path, Path.GetFileNameWithoutExtension(path), sceneGuid);
+                    return true;
+                }
+                enabledIdx++;
+            }
+        }
+
+        AssetEntry? asset = GetEntry(sceneGuid);
+        if (asset != null && asset.Path.EndsWith(".scene", StringComparison.OrdinalIgnoreCase))
+        {
+            entry = new BuildSceneEntry(-1, asset.Path, Path.GetFileNameWithoutExtension(asset.Path), sceneGuid);
+            return true;
+        }
+        return false;
+    }
+
+    private static BuildSettings? TryGetBuildSettings()
+    {
+        try { return EditorRegistries.GetSettings<BuildSettings>(); }
+        catch { return null; }
     }
 
     /// <summary>★ AI tooling — Number of assets currently tracked. Surfaced for runtime_refresh's result.</summary>
@@ -261,6 +402,7 @@ public partial class EditorAssetBackend : AssetBackendBase
         // Rebuild sub-asset index
         RebuildSubAssetIndex();
 
+        _initBatch = new AssetChangeBatch();
         _initScanEnumerator = BuildScanEnumerator();
     }
 
@@ -359,7 +501,7 @@ public partial class EditorAssetBackend : AssetBackendBase
         _initFoundPaths!.Add(item.RelativePath);
         try
         {
-            ScanAssetFile(item.Root, item.Path, item.RelativePath, item.IsReadOnlyPackage);
+            ScanAssetFile(item.Root, item.Path, item.RelativePath, item.IsReadOnlyPackage, _initBatch);
         }
         catch (Exception ex)
         {
@@ -401,6 +543,7 @@ public partial class EditorAssetBackend : AssetBackendBase
             _pathToGuid.Remove(entry.Path);
             _guidToEntry.TryRemove(guid, out _);
             _dependencies.RemoveAsset(guid);
+            _initBatch?.AddDeleted(entry.Path);
 
             // Clean main cache file
             string cachePath = GetCachePath(guid);
@@ -415,10 +558,14 @@ public partial class EditorAssetBackend : AssetBackendBase
         return false;
     }
 
+    private AssetChangeBatch? _initBatch;
+
     private void BeginImportPhase()
     {
         _initPhase = InitPhase.Import;
         _initDeferredScenes = new HashSet<AssetEntry>();
+        _activeBulkBatch = _initBatch;
+        _suppressSliceNotifications = false;
         List<AssetEntry> dirty = new();
         foreach (var e in _guidToEntry.Values)
             if (e.NeedsReimport)
@@ -510,6 +657,7 @@ public partial class EditorAssetBackend : AssetBackendBase
 
     private void EndImportPhase()
     {
+        _activeBulkBatch = null;
         var dirty = _initDirty;
         int total = dirty?.Count ?? 0;
         Runtime.Debug.Log($"Import complete: {_initApplied}/{total} succeeded.");
@@ -526,6 +674,10 @@ public partial class EditorAssetBackend : AssetBackendBase
 
         Runtime.Debug.Log($"Asset database initialized: {_guidToEntry.Count} assets tracked.");
         RefreshResourcesMap();
+
+        AssetChangeBatch? initBatch = _initBatch;
+        _initBatch = null;
+        initBatch?.FlushToPostprocessors();
     }
 
     private void StartFileWatchers()
@@ -943,17 +1095,21 @@ public partial class EditorAssetBackend : AssetBackendBase
         // never grants ownership or revives an externally deleted asset.
         if (entry == null || entry.IsFolder) return null;
 
-        // Validate cache check importer version matches current importer
+        // Validate cache: check importer version and active AssetPostprocessor hash match current state
         if (onMainThread && entry != null && !string.IsNullOrEmpty(entry.ImporterType))
         {
             var importer = EditorRegistries.CreateImporterByName(entry.ImporterType);
-            if (importer != null && importer.Version != entry.ImporterVersion)
+            if (importer != null)
             {
-                // Cache is stale importer was updated since last import
-                Runtime.Debug.Log($"Cache stale for '{entry.Path}': importer v{entry.ImporterVersion} -> v{importer.Version}. Reimporting.");
-                entry.NeedsReimport = true;
-                RunImport(entry);
-                return TryGetLoaded(assetId, out var reimported) ? reimported : null;
+                string expectedPostprocessorHash = AssetPostprocessorPipeline.ComputePostprocessorHash(importer.GetType());
+                if (importer.Version != entry.ImporterVersion
+                    || !string.Equals(entry.PostprocessorHash ?? "", expectedPostprocessorHash, StringComparison.Ordinal))
+                {
+                    Runtime.Debug.Log($"Cache stale for '{entry.Path}': importer v{entry.ImporterVersion}->v{importer.Version}, postprocessorHash '{entry.PostprocessorHash}'->'{expectedPostprocessorHash}'. Reimporting.");
+                    entry.NeedsReimport = true;
+                    RunImport(entry);
+                    return TryGetLoaded(assetId, out var reimported) ? reimported : null;
+                }
             }
         }
 
@@ -998,7 +1154,10 @@ public partial class EditorAssetBackend : AssetBackendBase
     {
         if (string.IsNullOrEmpty(entry.ImporterType)) return false;
         var importer = EditorRegistries.CreateImporterByName(entry.ImporterType);
-        return importer != null && importer.Version != entry.ImporterVersion;
+        if (importer == null) return false;
+        if (importer.Version != entry.ImporterVersion) return true;
+        string expectedPostprocessorHash = AssetPostprocessorPipeline.ComputePostprocessorHash(importer.GetType());
+        return !string.Equals(entry.PostprocessorHash ?? "", expectedPostprocessorHash, StringComparison.Ordinal);
     }
 
     private EngineObject? LoadSubAssetFromCache(AssetEntry parentEntry, SubAssetEntry sub, bool onMainThread)
@@ -1073,7 +1232,7 @@ public partial class EditorAssetBackend : AssetBackendBase
     //  Scanning
     // ================================================================
 
-    private void ScanAssets()
+    private void ScanAssets(AssetChangeBatch? batch = null)
     {
         var assetsPath = _project.AssetsPath;
         if (!Directory.Exists(assetsPath)) return;
@@ -1082,7 +1241,7 @@ public partial class EditorAssetBackend : AssetBackendBase
         var foundPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // 1. Project Assets/.
-        ScanAssetRoot(assetsPath, "", foundPaths);
+        ScanAssetRoot(assetsPath, "", foundPaths, isReadOnlyPackage: false, batch);
 
         // 2. Each resolved package root. Package assets retain a stable logical Packages/<name>/ path
         // regardless of whether the physical source is embed, local, git, or registry cache.
@@ -1092,7 +1251,7 @@ public partial class EditorAssetBackend : AssetBackendBase
         {
             string assetRoot = pkg.ResolvedRoot;
             if (!Directory.Exists(assetRoot)) continue;
-            ScanAssetRoot(assetRoot, pkg.LogicalRoot + "/", foundPaths, pkg.Mount.ReadOnly);
+            ScanAssetRoot(assetRoot, pkg.LogicalRoot + "/", foundPaths, pkg.Mount.ReadOnly, batch);
         }
 
         // Remove entries for files that no longer exist
@@ -1110,6 +1269,7 @@ public partial class EditorAssetBackend : AssetBackendBase
             _pathToGuid.Remove(entry.Path);
             _guidToEntry.TryRemove(guid, out _);
             _dependencies.RemoveAsset(guid);
+            batch?.AddDeleted(entry.Path);
 
             // Clean main cache file
             string cachePath = GetCachePath(guid);
@@ -1126,7 +1286,7 @@ public partial class EditorAssetBackend : AssetBackendBase
     /// index. <paramref name="pathPrefix"/> is "" for Assets/ or "Packages/&lt;name&gt;/" for a package,
     /// and is prepended to the stored relative path so the resolver routes it back correctly.</summary>
     private void ScanAssetRoot(string rootAbsolutePath, string pathPrefix, HashSet<string> foundPaths,
-        bool isReadOnlyPackage = false)
+        bool isReadOnlyPackage = false, AssetChangeBatch? batch = null)
     {
         if (!Directory.Exists(rootAbsolutePath)) return;
 
@@ -1145,7 +1305,7 @@ public partial class EditorAssetBackend : AssetBackendBase
 
             try
             {
-                ScanAssetFile(rootAbsolutePath, file, relativePath, isReadOnlyPackage);
+                ScanAssetFile(rootAbsolutePath, file, relativePath, isReadOnlyPackage, batch);
             }
             catch (Exception ex)
             {
@@ -1271,18 +1431,28 @@ public partial class EditorAssetBackend : AssetBackendBase
         }
     }
 
+    // These built-in importers record source dependencies but never
+    // produce a Library file. Check exact types so custom importers and
+    // editor-only assets that do emit a cache retain normal repair behavior.
+    private static bool TracksOnlySource(AssetImporter? importer)
+        => importer?.GetType() == typeof(ScriptImporter) || importer?.GetType() == typeof(DefaultImporter);
+
     /// <summary>Reconcile a single asset file against the index: register new assets, flag changed ones
     /// for reimport, and handle GUID collisions/regeneration. Isolated per-file so ScanAssets can skip a
     /// broken file without losing the rest of the scan. <paramref name="isReadOnlyPackage"/> marks
     /// package-provided files, which never get a .meta written or rewritten (they are owned by the
     /// package author); a missing .meta on a package asset is a warning, not auto-created.</summary>
-    private void ScanAssetFile(string assetsPath, string file, string relativePath, bool isReadOnlyPackage = false)
+    private void ScanAssetFile(string assetsPath, string file, string relativePath, bool isReadOnlyPackage = false,
+        AssetChangeBatch? batch = null)
     {
         // Determine importer
         string importerName = EditorRegistries.GetImporterTypeNameForFile(file);
 
         // Get default settings from the importer (for new meta files)
         var importer = EditorRegistries.CreateImporterByName(importerName);
+        // The fallback has no extension registration. Resolve it exactly
+        // as ImportCoreAtPath does before checking version and cache state.
+        if (importer == null && importerName == nameof(DefaultImporter)) importer = new DefaultImporter();
         var defaultSettings = importer?.NewAssetSettings();
 
         // Ensure .meta exists. For read-only package assets, only read an existing .meta — never
@@ -1360,9 +1530,15 @@ public partial class EditorAssetBackend : AssetBackendBase
                 metaFingerprintMatches = true;
             }
 
+            string expectedPostprocessorHash = importer != null
+                ? AssetPostprocessorPipeline.ComputePostprocessorHash(importer.GetType())
+                : "";
+            bool postprocessorHashMatches = string.Equals(entry.PostprocessorHash ?? "", expectedPostprocessorHash, StringComparison.Ordinal);
+
             if (!metaFingerprintMatches
+                || !postprocessorHashMatches
                 || entry.LastModifiedTicks != currentTicks
-                || !File.Exists(GetCachePath(existingGuid))
+                || (!TracksOnlySource(importer) && !File.Exists(GetCachePath(existingGuid)))
                 || (importer != null && entry.ImporterVersion != importer.Version))
                 entry.NeedsReimport = true;
 
@@ -1449,6 +1625,7 @@ public partial class EditorAssetBackend : AssetBackendBase
                 entry.Path = relativePath;
                 SetEntryLabels(entry, meta.Labels);
                 _pathToGuid[relativePath] = meta.Guid;
+                batch?.AddMoved(oldPath, relativePath);
             }
         }
         else
@@ -1986,6 +2163,7 @@ public partial class EditorAssetBackend : AssetBackendBase
     {
         relativePath = NormalizePath(relativePath);
         if (!_project.TryGetEditableAssetPath(relativePath, out string absolutePath)) return;
+        AssetModificationProcessorPipeline.NotifyWillCreateAsset(relativePath);
         Directory.CreateDirectory(Path.GetDirectoryName(absolutePath)!);
 
         // Serialize to the file (typeof(object) forces $type inclusion)
@@ -2022,7 +2200,13 @@ public partial class EditorAssetBackend : AssetBackendBase
 
         bool imported = RunImport(entry);
         SaveMetadataIndex();
-        if (imported) OnAssetsImported?.Invoke(new[] { entry.Path });
+        if (imported)
+        {
+            OnAssetsImported?.Invoke(new[] { entry.Path });
+            var batch = new AssetChangeBatch();
+            batch.AddImported(entry.Path);
+            batch.FlushToPostprocessors();
+        }
     }
 
     /// <summary>
@@ -2035,6 +2219,10 @@ public partial class EditorAssetBackend : AssetBackendBase
         relativePath = NormalizePath(relativePath);
         if (!_project.TryGetEditableAssetPath(relativePath, out string absolutePath)) return Guid.Empty;
         if (!File.Exists(absolutePath)) return Guid.Empty;
+
+        bool isNewAsset = !_pathToGuid.ContainsKey(relativePath);
+        if (isNewAsset)
+            AssetModificationProcessorPipeline.NotifyWillCreateAsset(relativePath);
 
         string importerName = EditorRegistries.GetImporterTypeNameForFile(absolutePath);
         var importer = EditorRegistries.CreateImporterByName(importerName);
@@ -2063,10 +2251,15 @@ public partial class EditorAssetBackend : AssetBackendBase
         if (_pathToGuid.TryGetValue(relativePath, out var existingGuid) && _guidToEntry.TryGetValue(existingGuid, out var existing))
         {
             existing.NeedsReimport = true;
+            var batch = new AssetChangeBatch();
             bool imported = RunImport(existing);
-            ReimportDirectDependents(existing.Guid);
+            if (imported) batch.AddImported(existing.Path);
+            var depImported = new List<string>();
+            ReimportDirectDependents(existing.Guid, depImported);
+            batch.AddImportedRange(depImported);
             SaveMetadataIndex();
             if (imported) OnAssetsImported?.Invoke(new[] { existing.Path });
+            batch.FlushToPostprocessors();
             return existing.Guid;
         }
 
@@ -2083,7 +2276,13 @@ public partial class EditorAssetBackend : AssetBackendBase
         MarkFolderIndexDirty();
         bool importedNew = RunImport(entry);
         SaveMetadataIndex();
-        if (importedNew) OnAssetsImported?.Invoke(new[] { entry.Path });
+        if (importedNew)
+        {
+            OnAssetsImported?.Invoke(new[] { entry.Path });
+            var batch = new AssetChangeBatch();
+            batch.AddImported(entry.Path);
+            batch.FlushToPostprocessors();
+        }
         return meta.Guid;
     }
 
@@ -2108,6 +2307,12 @@ public partial class EditorAssetBackend : AssetBackendBase
             return;
         }
 
+        if (!AssetModificationProcessorPipeline.AllowSaveAsset(obj.AssetPath))
+        {
+            Runtime.Debug.Log($"[AssetModificationProcessor] Cancelled saving '{obj.AssetPath}'.");
+            return;
+        }
+
         var echo = Serializer.Serialize(typeof(object), obj);
         if (echo != null)
         {
@@ -2116,11 +2321,20 @@ public partial class EditorAssetBackend : AssetBackendBase
         }
 
         // Keep the last usable family until the new import is ready to publish.
+        AssetChangeBatch? saveBatch = null;
         if (_guidToEntry.TryGetValue(obj.AssetID, out var entry))
         {
             entry.NeedsReimport = true;
-            RunImport(entry);
+            bool imported = RunImport(entry);
+            var depImported = new List<string>();
+            ReimportDirectDependents(entry.Guid, depImported);
             SaveMetadataIndex();
+            if (imported || depImported.Count > 0)
+            {
+                saveBatch = new AssetChangeBatch();
+                if (imported) saveBatch.AddImported(entry.Path);
+                saveBatch.AddImportedRange(depImported);
+            }
         }
 
         // The thumbnail cache is keyed by asset, not content, so an import alone would keep showing
@@ -2128,6 +2342,8 @@ public partial class EditorAssetBackend : AssetBackendBase
         ThumbnailGenerator.DeleteThumbnail(obj.AssetID, _project.ThumbnailsPath);
         InvalidateThumbnailTexture(obj.AssetID);
         ThumbnailGenerator.Enqueue(obj.AssetID, GetLoadedAsset(obj.AssetID) ?? obj);
+
+        saveBatch?.FlushToPostprocessors();
     }
 
     /// <summary>
@@ -2139,6 +2355,14 @@ public partial class EditorAssetBackend : AssetBackendBase
         if (!_project.TryGetEditableAssetPath(relativePath, out string absolutePath))
         {
             Runtime.Debug.LogWarning($"Cannot delete '{relativePath}': the source is not editable.");
+            return;
+        }
+
+        AssetDeleteResult deleteDecision = AssetModificationProcessorPipeline.RunWillDeleteAsset(
+            relativePath, RemoveAssetOptions.MoveAssetToTrash);
+        if (deleteDecision == AssetDeleteResult.FailedDelete)
+        {
+            Runtime.Debug.LogWarning($"[AssetModificationProcessor] Cancelled deleting '{relativePath}'.");
             return;
         }
 
@@ -2166,28 +2390,30 @@ public partial class EditorAssetBackend : AssetBackendBase
             XEngine.Editor.Build.PlatformCache.PlatformCacheManager.Current?.NotifyAssetRemoved(guid);
         }
 
-        // Delete files. The index/dispose state above has already been cleared, so an
-        // unhandled exception here (e.g. the file is locked by an external app) would leave
-        // the database thinking the asset is gone while it still exists on disk. Catch and
-        // warn instead of throwing, matching the best-effort cache/thumbnail cleanup above.
-        // Files go to the OS recycle bin when possible (Unity semantics); hard delete is the
-        // fallback for non-Windows or a shell refusal.
-        try
+        // Delete files unless a modification processor already removed them from disk.
+        if (deleteDecision != AssetDeleteResult.DidDelete)
         {
-            if (File.Exists(absolutePath) && !Utils.RecycleBin.TryDelete(absolutePath))
-                File.Delete(absolutePath);
-            string metaPath = MetaFile.GetMetaPath(absolutePath);
-            if (File.Exists(metaPath) && !Utils.RecycleBin.TryDelete(metaPath))
-                File.Delete(metaPath);
-        }
-        catch (Exception ex)
-        {
-            Runtime.Debug.LogWarning($"Failed to delete asset file '{relativePath}': {ex.Message}");
+            try
+            {
+                if (File.Exists(absolutePath) && !Utils.RecycleBin.TryDelete(absolutePath))
+                    File.Delete(absolutePath);
+                string metaPath = MetaFile.GetMetaPath(absolutePath);
+                if (File.Exists(metaPath) && !Utils.RecycleBin.TryDelete(metaPath))
+                    File.Delete(metaPath);
+            }
+            catch (Exception ex)
+            {
+                Runtime.Debug.LogWarning($"Failed to delete asset file '{relativePath}': {ex.Message}");
+            }
         }
 
         SaveMetadataIndex();
         OnAssetsDeleted?.Invoke(new[] { relativePath });
         MarkFolderIndexDirty();
+
+        var batch = new AssetChangeBatch();
+        batch.AddDeleted(relativePath);
+        batch.FlushToPostprocessors();
 
         // Script deleted - trigger recompile
         if (relativePath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
@@ -2216,31 +2442,45 @@ public partial class EditorAssetBackend : AssetBackendBase
             return false;
         }
 
+        AssetMoveResult moveDecision = AssetModificationProcessorPipeline.RunWillMoveAsset(oldRelativePath, newRelativePath);
+        if (moveDecision == AssetMoveResult.FailedMove)
+        {
+            Runtime.Debug.LogWarning($"[AssetModificationProcessor] Cancelled moving '{oldRelativePath}' -> '{newRelativePath}'.");
+            return false;
+        }
+
         Directory.CreateDirectory(Path.GetDirectoryName(newAbsolute)!);
 
-        // Move asset file + .meta atomically (with rollback on failure)
+        // Move asset file + .meta atomically (with rollback on failure) unless handled by a processor.
         string oldMeta = MetaFile.GetMetaPath(oldAbsolute);
         string newMeta = MetaFile.GetMetaPath(newAbsolute);
-        bool assetMoved = false;
-
-        try
+        if (moveDecision != AssetMoveResult.DidMove)
         {
-            File.Move(oldAbsolute, newAbsolute);
-            assetMoved = true;
+            bool assetMoved = false;
 
-            if (File.Exists(oldMeta))
-                File.Move(oldMeta, newMeta);
-        }
-        catch (Exception ex)
-        {
-            // Rollback: if asset moved but meta didn't, move asset back
-            if (assetMoved && File.Exists(newAbsolute) && !File.Exists(oldAbsolute))
+            try
             {
-                try { File.Move(newAbsolute, oldAbsolute); }
-                catch { /* best effort rollback */ }
+                File.Move(oldAbsolute, newAbsolute);
+                assetMoved = true;
+
+                if (File.Exists(oldMeta))
+                    File.Move(oldMeta, newMeta);
             }
-            Runtime.Debug.LogError($"Failed to move asset '{oldRelativePath}' -> '{newRelativePath}': {ex.Message}");
-            return false;
+            catch (Exception ex)
+            {
+                // Rollback: if asset moved but meta didn't, move asset back
+                if (assetMoved && File.Exists(newAbsolute) && !File.Exists(oldAbsolute))
+                {
+                    try { File.Move(newAbsolute, oldAbsolute); }
+                    catch { /* best effort rollback */ }
+                }
+                Runtime.Debug.LogError($"Failed to move asset '{oldRelativePath}' -> '{newRelativePath}': {ex.Message}");
+                return false;
+            }
+        }
+        else if (File.Exists(oldMeta) && !File.Exists(newMeta))
+        {
+            try { File.Move(oldMeta, newMeta); } catch { }
         }
 
         // Update index
@@ -2262,6 +2502,10 @@ public partial class EditorAssetBackend : AssetBackendBase
         SaveMetadataIndex();
         OnAssetMoved?.Invoke(oldRelativePath, newRelativePath);
         MarkFolderIndexDirty();
+
+        var batch = new AssetChangeBatch();
+        batch.AddMoved(oldRelativePath, newRelativePath);
+        batch.FlushToPostprocessors();
         return true;
     }
 
@@ -2295,6 +2539,13 @@ public partial class EditorAssetBackend : AssetBackendBase
             return false;
         }
 
+        AssetMoveResult moveDecision = AssetModificationProcessorPipeline.RunWillMoveAsset(oldRelativeFolder, newRelativeFolder);
+        if (moveDecision == AssetMoveResult.FailedMove)
+        {
+            Runtime.Debug.LogWarning($"[AssetModificationProcessor] Cancelled moving folder '{oldRelativeFolder}' -> '{newRelativeFolder}'.");
+            return false;
+        }
+
         // Snapshot the set of tracked paths inside the folder before the move the files on
         // disk move atomically via Directory.Move, but the in-memory index needs per-entry
         // path rewrites afterward.
@@ -2313,24 +2564,37 @@ public partial class EditorAssetBackend : AssetBackendBase
 
         Directory.CreateDirectory(Path.GetDirectoryName(newAbs)!);
 
-        try
+        if (moveDecision != AssetMoveResult.DidMove)
         {
-            Directory.Move(oldAbs, newAbs);
-            // The folder's companion sits beside it, so Directory.Move does not carry it.
-            if (File.Exists(oldAbs + ".meta")) File.Move(oldAbs + ".meta", newAbs + ".meta");
+            try
+            {
+                Directory.Move(oldAbs, newAbs);
+                // The folder's companion sits beside it, so Directory.Move does not carry it.
+                if (File.Exists(oldAbs + ".meta")) File.Move(oldAbs + ".meta", newAbs + ".meta");
+            }
+            catch (Exception ex)
+            {
+                if (!Directory.Exists(oldAbs) && Directory.Exists(newAbs))
+                    try { Directory.Move(newAbs, oldAbs); } catch { /* best effort rollback */ }
+                Runtime.Debug.LogError($"Failed to move folder '{oldRelativeFolder}' -> '{newRelativeFolder}': {ex.Message}");
+                return false;
+            }
         }
-        catch (Exception ex)
+        else if (File.Exists(oldAbs + ".meta") && !File.Exists(newAbs + ".meta"))
         {
-            if (!Directory.Exists(oldAbs) && Directory.Exists(newAbs))
-                try { Directory.Move(newAbs, oldAbs); } catch { /* best effort rollback */ }
-            Runtime.Debug.LogError($"Failed to move folder '{oldRelativeFolder}' -> '{newRelativeFolder}': {ex.Message}");
-            return false;
+            try { File.Move(oldAbs + ".meta", newAbs + ".meta"); } catch { }
         }
 
-        RemapFolderEntries(toRemap);
+        var movedPairs = new List<(string OldPath, string NewPath)>(toRemap.Count);
+        RemapFolderEntries(toRemap, movedPairs);
 
         SaveMetadataIndex();
         MarkFolderIndexDirty();
+
+        var batch = new AssetChangeBatch();
+        for (int i = 0; i < movedPairs.Count; i++)
+            batch.AddMoved(movedPairs[i].OldPath, movedPairs[i].NewPath);
+        batch.FlushToPostprocessors();
         return true;
     }
 
@@ -2387,9 +2651,11 @@ public partial class EditorAssetBackend : AssetBackendBase
         // ApplyImportResult retires the old family only after importer validation succeeds.
         entry.NeedsReimport = true;
         bool imported = RunImport(entry, out string? error, out bool sourceOnly);
+        var importedPaths = new List<string>();
+        if (imported) importedPaths.Add(entry.Path);
         var dependentFailures = new List<AssetReimportFailure>();
         // Source-only inputs (e.g. shader includes) still invalidate their dependents.
-        ReimportDirectDependents(guid, failures: dependentFailures);
+        ReimportDirectDependents(guid, imported: importedPaths, failures: dependentFailures);
         SaveMetadataIndex();
         if (imported) OnAssetsImported?.Invoke(new[] { entry.Path });
 
@@ -2414,9 +2680,71 @@ public partial class EditorAssetBackend : AssetBackendBase
                     ThumbnailGenerator.Enqueue(sub.Guid, subAsset, null);
             }
         }
+
+        if (importedPaths.Count > 0)
+        {
+            var batch = new AssetChangeBatch();
+            batch.AddImportedRange(importedPaths);
+            batch.FlushToPostprocessors();
+        }
         return new(guid, entry.Path,
             imported ? AssetReimportStatus.Imported : sourceOnly ? AssetReimportStatus.SourceOnly : AssetReimportStatus.Failed,
             error, dependentFailures.ToArray());
+    }
+
+    /// <summary>
+    /// Scans all tracked entries for <see cref="AssetEntry.PostprocessorHash"/> mismatches against
+    /// currently registered <see cref="AssetPostprocessor"/> types (for example, right after script
+    /// hot-reload changes a postprocessor's <c>GetVersion()</c> or <c>GetPostprocessOrder()</c>)
+    /// and reimports affected assets plus their direct dependents.
+    /// </summary>
+    public int ReimportStalePostprocessorAssets()
+    {
+        var stale = new List<AssetEntry>();
+        foreach (AssetEntry entry in _guidToEntry.Values)
+        {
+            if (entry.IsFolder || string.IsNullOrEmpty(entry.ImporterType)) continue;
+            var importer = EditorRegistries.CreateImporterByName(entry.ImporterType);
+            if (importer == null && entry.ImporterType == nameof(DefaultImporter))
+                importer = new DefaultImporter();
+            if (importer == null) continue;
+
+            string expectedHash = AssetPostprocessorPipeline.ComputePostprocessorHash(importer.GetType());
+            if (string.Equals(entry.PostprocessorHash ?? "", expectedHash, StringComparison.Ordinal))
+                continue;
+
+            if (!File.Exists(ResolveAssetAbsolutePath(entry.Path)))
+                continue;
+
+            entry.NeedsReimport = true;
+            stale.Add(entry);
+        }
+
+        if (stale.Count == 0) return 0;
+
+        stale.Sort((a, b) => string.CompareOrdinal(a.Path, b.Path));
+        var imported = new List<string>();
+        for (int i = 0; i < stale.Count; i++)
+        {
+            AssetEntry entry = stale[i];
+            if (!entry.NeedsReimport) continue;
+            if (RunImport(entry))
+                imported.Add(entry.Path);
+            ReimportDirectDependents(entry.Guid, imported);
+        }
+
+        SaveMetadataIndex();
+        if (imported.Count > 0)
+        {
+            var batch = new AssetChangeBatch();
+            batch.AddImportedRange(imported);
+            string[] dedupRelative = batch.SnapshotImportedRelative();
+            if (dedupRelative.Length > 0)
+                OnAssetsImported?.Invoke(dedupRelative);
+            batch.FlushToPostprocessors();
+            return dedupRelative.Length;
+        }
+        return 0;
     }
 
     /// <summary>★ AI tooling — Force a full asset-database refresh: rescan Assets/, import anything
@@ -2426,13 +2754,31 @@ public partial class EditorAssetBackend : AssetBackendBase
     /// AssetWatcher. Safe to call on the main loop; heavy (re-enumerates the whole Assets tree).</summary>
     public void RefreshAll()
     {
-        ScanAssets();
-        ImportDirty();
-        FlushBackgroundImports(60_000);
-        RefreshResourcesMap();
-        SaveMetadataIndex();
-        OnAssetsImported?.Invoke(_guidToEntry.Values.Select(e => e.Path).ToArray());
-        Runtime.Debug.Log($"[EditorAssetBackend] RefreshAll complete: {_guidToEntry.Count} assets.");
+        var batch = new AssetChangeBatch();
+        AssetChangeBatch? previousBatch = _activeBulkBatch;
+        bool previousSuppress = _suppressSliceNotifications;
+        _activeBulkBatch = batch;
+        _suppressSliceNotifications = true;
+        try
+        {
+            ScanAssets(batch);
+            ImportDirty();
+            FlushBackgroundImports(60_000);
+            RefreshResourcesMap();
+            SaveMetadataIndex();
+        }
+        finally
+        {
+            _activeBulkBatch = previousBatch;
+            _suppressSliceNotifications = previousSuppress;
+        }
+
+        string[] importedRel = batch.SnapshotImportedRelative();
+        string[] deletedRel = batch.SnapshotDeletedRelative();
+        if (importedRel.Length > 0) OnAssetsImported?.Invoke(importedRel);
+        if (deletedRel.Length > 0) OnAssetsDeleted?.Invoke(deletedRel);
+        batch.FlushToPostprocessors();
+        Runtime.Debug.Log($"[EditorAssetBackend] RefreshAll complete: {_guidToEntry.Count} assets ({importedRel.Length} imported, {deletedRel.Length} deleted).");
     }
 
     // ================================================================
@@ -2503,6 +2849,8 @@ public partial class EditorAssetBackend : AssetBackendBase
         echo["importerVersion"] = new EchoObject(meta.ImporterVersion);
         if (meta.Settings != null)
             echo["settings"] = CanonicalizeEcho(meta.Settings);
+        if (!string.IsNullOrEmpty(meta.UserData))
+            echo["userData"] = new EchoObject(meta.UserData);
 
         byte[] bytes = Encoding.UTF8.GetBytes(echo.WriteToString());
         ulong hash = 14695981039346656037UL;
@@ -2742,23 +3090,37 @@ public partial class EditorAssetBackend : AssetBackendBase
     private void ReimportDirectDependents(Guid changedGuid, List<string>? imported = null,
         List<AssetReimportFailure>? failures = null)
     {
-        IReadOnlySet<Guid> dependentSet = _dependencies.GetDependents(changedGuid);
-        var dependents = new Guid[dependentSet.Count];
-        int dependentIndex = 0;
-        foreach (Guid dependentGuid in dependentSet)
-            dependents[dependentIndex++] = dependentGuid;
+        // Transitive BFS closure so multi-level dependency chains (e.g. Base -> Variant1 -> Variant2
+        // or NestedPrefab -> OuterPrefab -> Scene) reimport in dependency order without missing hops.
+        var visited = new HashSet<Guid> { changedGuid };
+        var queue = new Queue<Guid>();
 
-        for (int i = 0; i < dependents.Length; i++)
+        foreach (Guid firstHop in _dependencies.GetDependents(changedGuid))
         {
-            Guid dependentGuid = dependents[i];
-            if (dependentGuid == changedGuid || !_guidToEntry.TryGetValue(dependentGuid, out AssetEntry? entry))
+            if (visited.Add(firstHop))
+                queue.Enqueue(firstHop);
+        }
+
+        while (queue.Count > 0)
+        {
+            Guid dependentGuid = queue.Dequeue();
+            if (!_guidToEntry.TryGetValue(dependentGuid, out AssetEntry? entry))
                 continue;
 
             entry.NeedsReimport = true;
             if (RunImport(entry, out string? error, out bool sourceOnly))
+            {
                 imported?.Add(entry.Path);
+                foreach (Guid nextHop in _dependencies.GetDependents(dependentGuid))
+                {
+                    if (visited.Add(nextHop))
+                        queue.Enqueue(nextHop);
+                }
+            }
             else if (!sourceOnly)
+            {
                 failures?.Add(new(entry.Guid, entry.Path, error ?? "The dependent import failed."));
+            }
         }
     }
 
@@ -2769,6 +3131,7 @@ public partial class EditorAssetBackend : AssetBackendBase
     private int _pendingFileEventIndex;
     private readonly List<string> _batchImported = new();
     private readonly List<string> _batchDeleted = new();
+    private readonly List<(string OldPath, string NewPath)> _batchMoved = new();
     private bool _batchMetadataChanged;
     private bool _batchResourcesChanged;
     private Core.Progress.ProgressHandle _batchProgress;
@@ -2988,6 +3351,13 @@ public partial class EditorAssetBackend : AssetBackendBase
 
         if (imported.Count > 0) OnAssetsImported?.Invoke(imported.ToArray());
         if (removed.Count > 0) OnAssetsDeleted?.Invoke(removed.ToArray());
+        if (imported.Count > 0 || removed.Count > 0)
+        {
+            var batch = new AssetChangeBatch();
+            batch.AddImportedRange(imported);
+            batch.AddDeletedRange(removed);
+            batch.FlushToPostprocessors();
+        }
     }
 
     private static int GetPackageImportTier(AssetEntry entry)
@@ -3036,6 +3406,7 @@ public partial class EditorAssetBackend : AssetBackendBase
             _pendingFileEventIndex = 0;
             _batchImported.Clear();
             _batchDeleted.Clear();
+            _batchMoved.Clear();
             _batchMetadataChanged = false;
             _batchResourcesChanged = false;
 
@@ -3068,7 +3439,7 @@ public partial class EditorAssetBackend : AssetBackendBase
         _batchSourcePaths = null;
         Core.Progress.EditorProgress.Finish(_batchProgress, success: true,
             message: Loc.Get("progress.import.done", new { count = _batchImported.Count }));
-        if (_batchMetadataChanged || _batchImported.Count > 0 || _batchDeleted.Count > 0 || _importDiagnosticsDirty)
+        if (_batchMetadataChanged || _batchImported.Count > 0 || _batchDeleted.Count > 0 || _batchMoved.Count > 0 || _importDiagnosticsDirty)
         {
             SaveMetadataIndex();
             // Refresh resources map if any changes involved Resources/ folders
@@ -3087,6 +3458,18 @@ public partial class EditorAssetBackend : AssetBackendBase
                 RefreshResourcesMap();
             if (_batchImported.Count > 0) OnAssetsImported?.Invoke(_batchImported.ToArray());
             if (_batchDeleted.Count > 0) OnAssetsDeleted?.Invoke(_batchDeleted.ToArray());
+            if (_batchImported.Count > 0 || _batchDeleted.Count > 0 || _batchMoved.Count > 0)
+            {
+                var batch = new AssetChangeBatch();
+                batch.AddImportedRange(_batchImported);
+                batch.AddDeletedRange(_batchDeleted);
+                for (int i = 0; i < _batchMoved.Count; i++)
+                    batch.AddMoved(_batchMoved[i].OldPath, _batchMoved[i].NewPath);
+                _batchImported.Clear();
+                _batchDeleted.Clear();
+                _batchMoved.Clear();
+                batch.FlushToPostprocessors();
+            }
         }
     }
 
@@ -3206,6 +3589,7 @@ public partial class EditorAssetBackend : AssetBackendBase
                             ScriptAssemblyManager.RequestRecompile();
 
                         OnAssetMoved?.Invoke(oldRelative, relativePath);
+                        _batchMoved.Add((oldRelative, relativePath));
                         _batchMetadataChanged = true;
                         _batchResourcesChanged |= IsResourcesPath(oldRelative) || IsResourcesPath(relativePath);
                     }

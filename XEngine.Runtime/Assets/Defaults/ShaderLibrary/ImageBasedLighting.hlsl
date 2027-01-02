@@ -26,9 +26,11 @@ TextureCube _SpecCube0 : register(XENGINE_STANDARD_SPEC_CUBE0_TEXTURE_REGISTER);
 #if !defined(XENGINE_METAL) && !defined(XENGINE_D3D11)
 SamplerState _SpecCube0Sampler : register(XENGINE_STANDARD_SPEC_CUBE0_SAMPLER_REGISTER);
 #endif
+#ifndef XENGINE_WEBGPU
 TextureCube _SpecCube1 : register(XENGINE_STANDARD_SPEC_CUBE1_TEXTURE_REGISTER);
 #if !defined(XENGINE_METAL) && !defined(XENGINE_D3D11)
 SamplerState _SpecCube1Sampler : register(XENGINE_STANDARD_SPEC_CUBE1_SAMPLER_REGISTER);
+#endif
 #endif
 Texture2D _BRDFLut : register(XENGINE_STANDARD_BRDF_LUT_TEXTURE_REGISTER);
 #if !defined(XENGINE_METAL) && !defined(XENGINE_D3D11)
@@ -98,7 +100,7 @@ float3 MixIndirectSpecular(float3 approx, float3 worldPos, float3 worldNormal, f
     float3 env = SampleIBLCube(_SpecCube0, _SpecCube0Sampler, dir0, roughness, _Probe0BoxMaxMips.w)
         * _Probe0PositionIntensity.w * _ProbeCountWeights.y;
 
-#ifndef XENGINE_WEBGL2
+#if !defined(XENGINE_WEBGL2) && !defined(XENGINE_WEBGPU)
     if (_ProbeCountWeights.x > 1.5)
     {
         float3 dir1 = R;

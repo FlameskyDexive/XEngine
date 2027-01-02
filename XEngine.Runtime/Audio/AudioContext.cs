@@ -225,6 +225,9 @@ public static class AudioContext
         Interlocked.Exchange(ref lastDeviceCallbackTimestamp, 0);
     }
 
+    private static readonly Profiling.ProfilerMarker s_audioMixerMarker = new(Profiling.ProfilerCategory.Audio, "Audio.MixerTick");
+    private static readonly Profiling.ProfilerMarker s_audioBackendMarker = new(Profiling.ProfilerCategory.Audio, "Audio.BackendUpdate");
+
     /// <summary>
     /// Used to calculate delta time and move messages from the audio thread to the main thread. Call this method from within your main thread loop.
     /// </summary>
@@ -233,7 +236,8 @@ public static class AudioContext
         // N1: pick up legacy direct mutations of AudioMixer assets (editor inspector edits,
         // hand-written code) once per frame and propagate them to registered sources. Runs even
         // without an initialized backend so editor tooling and headless flows stay live.
-        AudioMixerInstance.TickAll();
+        using (s_audioMixerMarker.Auto())
+            AudioMixerInstance.TickAll();
 
         if (!s_backend.IsInitialized)
             return;
@@ -243,7 +247,8 @@ public static class AudioContext
         deltaTime = (float)dt.TotalSeconds;
 
         lastUpdateTime = currentTime;
-        s_backend.Update();
+        using (s_audioBackendMarker.Auto())
+            s_backend.Update();
 
         DrainRetiredBuffers();
     }

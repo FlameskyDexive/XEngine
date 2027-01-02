@@ -38,13 +38,13 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
         ArgumentNullException.ThrowIfNull(toolchain);
         if (layout.OutputMode == AndroidOutputMode.ExportProject)
             throw new ArgumentException("ExportProject does not produce a package.", nameof(layout));
-        if (layout.RuntimeIdentifiers.Count != 1)
-            throw new NotSupportedException("The G0 package builder supports one ABI per package. Multi-ABI AAB lands in M1.");
+        if (layout.RuntimeIdentifiers.Count == 0)
+            throw new ArgumentException("Select at least one Android runtime identifier.", nameof(layout));
         VerifyManagedClosure(layout);
         VerifyNativeAudioLibraries(layout);
 
         IReadOnlyDictionary<string, string> environment = CreateEnvironment(toolchain);
-        string runtimeIdentifier = layout.RuntimeIdentifiers[0];
+        string runtimeIdentifier = layout.OutputRid;
         string packageFormat = layout.OutputMode == AndroidOutputMode.Aab ? "aab" : "apk";
         string[] unstrippedArguments = CreateBuildArguments(
             layout,
@@ -107,7 +107,8 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
                 sourceArtifact);
             r8Mapping = AndroidR8MappingArchive.Create(layout, configuration);
         }
-        VerifyPackagedManagedAssets(layout, configuration, runtimeIdentifier);
+        foreach (string rid in layout.RuntimeIdentifiers)
+            VerifyPackagedManagedAssets(layout, configuration, rid);
         Directory.CreateDirectory(Path.GetDirectoryName(artifactPath)!);
         File.Copy(sourceArtifact, artifactPath, overwrite: true);
         string sizeReportPath = Path.Combine(layout.RootDirectory, "verification", AndroidPackageSizeReport.FileName);
@@ -197,7 +198,7 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
         "build",
         layout.ProjectPath,
         "-c", configuration,
-        "-r", runtimeIdentifier,
+        .. (layout.RuntimeIdentifiers.Count == 1 ? new[] { "-r", runtimeIdentifier } : Array.Empty<string>()),
         "-p:JavaSdkDirectory=" + toolchain.JavaSdkRoot,
         "-p:AndroidSdkDirectory=" + toolchain.AndroidSdkRoot,
         "-p:AndroidNdkDirectory=" + toolchain.AndroidNdkRoot,
@@ -1011,7 +1012,7 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
             "obj",
             configuration,
             "net11.0-android",
-            runtimeIdentifier,
+            layout.OutputRid,
             "app_shared_libraries",
             abi,
             "libxamarin-app.so");
@@ -1020,7 +1021,7 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
             "obj",
             configuration,
             "net11.0-android",
-            runtimeIdentifier,
+            layout.OutputRid,
             "android",
             "assets",
             abi);
@@ -1064,7 +1065,13 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
         ArgumentNullException.ThrowIfNull(archive);
         ArgumentNullException.ThrowIfNull(layout);
 
-        string abi = AndroidAbiMapper.ToAbi(layout.RuntimeIdentifiers[0]);
+        foreach (string rid in layout.RuntimeIdentifiers)
+            VerifyManagedAssemblyStoreForAbi(archive, layout, configuration, AndroidAbiMapper.ToAbi(rid));
+    }
+
+    private static void VerifyManagedAssemblyStoreForAbi(
+        ZipArchive archive, AndroidPlayerProjectLayout layout, string? configuration, string abi)
+    {
         string prefix = layout.OutputMode == AndroidOutputMode.Aab ? "base/lib/" : "lib/";
         var rawAssemblyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         ZipArchiveEntry? assemblyStore = null;
@@ -1168,7 +1175,7 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
             "obj",
             configuration,
             "net11.0-android",
-            layout.RuntimeIdentifiers[0],
+            layout.OutputRid,
             "app_shared_libraries",
             abi,
             "libxamarin-app.so");

@@ -359,6 +359,9 @@ internal sealed class AndroidNativeAotPackageBuilder(IAndroidToolchainProcessRun
         string audioLib = Path.Combine(layout.RootDirectory, "NativeLibraries", layout.Abi, "libminiaudioex.so");
         if (File.Exists(audioLib))
             libs.Add(("libminiaudioex.so", audioLib));
+        string gpuLib = Path.Combine(layout.RootDirectory, "NativeLibraries", layout.Abi, "libwgpu_native.so");
+        if (File.Exists(gpuLib))
+            libs.Add(("libwgpu_native.so", gpuLib));
 
         return libs;
     }

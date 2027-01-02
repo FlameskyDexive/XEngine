@@ -5,6 +5,7 @@ package com.xengine.android;
 
 import android.app.Activity;
 import android.content.pm.ActivityInfo;
+import android.content.res.AssetFileDescriptor;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.view.Surface;
@@ -76,6 +77,45 @@ public final class XEngineNativeBridge {
     public static native void nativeAudioFocusChanged(int focusChange);
     public static native void nativeAudioRouteChanged(int deviceType, int sampleRate, int framesPerBuffer);
     public static native void nativeDestroy();
+
+    /**
+     * Invoked from libxengine_host.so to open res/raw/android_vulkan.xshaderpack as a zero-copy
+     * detached POSIX file descriptor slice { fd, startOffset, length }. Returns null when the raw
+     * resource is missing or compressed, in which case the host falls back to readShaderPackage.
+     */
+    public static long[] openShaderPackageFd(Activity activity) {
+        if (activity == null) {
+            return null;
+        }
+        Resources resources = activity.getResources();
+        int resId = resources.getIdentifier("android_vulkan", "raw", activity.getPackageName());
+        if (resId == 0) {
+            return null;
+        }
+        AssetFileDescriptor afd = null;
+        try {
+            afd = resources.openRawResourceFd(resId);
+            if (afd == null || afd.getParcelFileDescriptor() == null) {
+                return null;
+            }
+            long startOffset = afd.getStartOffset();
+            long length = afd.getLength();
+            if (startOffset < 0 || length <= 0) {
+                return null;
+            }
+            int fd = afd.getParcelFileDescriptor().detachFd();
+            return new long[] { (long) fd, startOffset, length };
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (afd != null) {
+                try {
+                    afd.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
 
     /** Invoked from libxengine_host.so to read res/raw/android_vulkan.xshaderpack without R.java. */
     public static byte[] readShaderPackage(Activity activity) {

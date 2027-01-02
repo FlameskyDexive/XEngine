@@ -18,8 +18,8 @@ public class ImportContext
     /// <summary>Absolute path to the source file.</summary>
     public string AbsolutePath { get; }
 
-    /// <summary>Importer settings from .meta file.</summary>
-    public Echo.EchoObject? Settings { get; }
+    /// <summary>Importer settings from .meta file (mutable during <see cref="AssetPostprocessor"/> preprocess hooks).</summary>
+    public Echo.EchoObject? Settings { get; internal set; }
 
     /// <summary>The primary imported object.</summary>
     public EngineObject? MainAsset { get; private set; }

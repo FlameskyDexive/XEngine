@@ -122,6 +122,7 @@ public partial class EditorApplication : Game
     private string _activeLayoutName = "Default";
     private float _autoPanelScreenshotReadyAt = -1f;
     private bool _autoPanelScreenshotDone;
+    private bool _panelCaptureArmed;
     private bool _playOnLoadTriggered;
     private bool _startupSelectionApplied;
     private bool _startupVisibilityApplied;
@@ -161,6 +162,7 @@ public partial class EditorApplication : Game
 
     // Play mode state
     private Echo.EchoObject? _savedEditorScene;
+    private EditorSceneManager.MultiSceneMemorySnapshot? _savedEditorMultiScene;
     private Runtime.Resources.SceneLoadOperation? _playLoad;
     private bool _isUnloadingPlayScene;
     private readonly EditorPlayViewState _playViewState = new();
@@ -1221,30 +1223,8 @@ public partial class EditorApplication : Game
                 .OnClick(0, (_, _) => Origami.ContextMenu(
                     (float)paper.PointerPos.X, (float)paper.PointerPos.Y, BuildLayoutMenu));
 
-            // Pending Crash Report badge (persists until the user sends or dismisses pending crashes)
-            int pendingCrashes = Core.BugReport.CrashHandler.PendingCrashCount;
-            if (pendingCrashes > 0)
-            {
-                string badgeLabel = pendingCrashes == 1
-                    ? Loc.Get("bugreport.badge.single")
-                    : Loc.Get("bugreport.badge.multi", new { count = pendingCrashes });
-                using (paper.Row("hdr_crash_badge").Width(UnitValue.Auto).Height(clH).Rounded(r)
-                    .Padding(7, 7, 0, 0).RowBetween(5)
-                    .BackgroundColor(System.Drawing.Color.FromArgb(46, 245, 158, 11))
-                    .BorderColor(EditorTheme.Amber400).BorderWidth(1)
-                    .Hovered.BackgroundColor(System.Drawing.Color.FromArgb(84, 245, 158, 11)).End()
-                    .Tooltip(Loc.Get("bugreport.badge.tooltip"))
-                    .OnClick(0, (_, _) => GUI.Popups.BugReporterDialog.Open())
-                    .Enter())
-                {
-                    paper.Box("hdr_crash_ico").Width(12).Height(clH).IsNotInteractable()
-                        .Text(EditorIcons.TriangleExclamation, font).TextColor(EditorTheme.Amber400).FontSize(11f)
-                        .Alignment(TextAlignment.MiddleCenter);
-                    paper.Box("hdr_crash_txt").Width(UnitValue.Auto).Height(clH).IsNotInteractable()
-                        .Text(badgeLabel, font).TextColor(EditorTheme.Amber400).FontSize(EditorTheme.FontSizeSmall)
-                        .Alignment(TextAlignment.MiddleLeft);
-                }
-            }
+            // Pending Crash Report red-dot system indicator (silent on project open; click to inspect)
+            DrawHeaderCrashBadge(paper, clH, r, Core.BugReport.CrashHandler.PendingCrashCount);
 
             // Help (?) quick button
             paper.Box("hdr_help").Width(24).Height(clH).Rounded(r)
@@ -1256,6 +1236,27 @@ public partial class EditorApplication : Game
                 .Tooltip("Help & Shortcuts")
                 .OnClick(0, (_, _) => Origami.ContextMenu(
                     (float)paper.PointerPos.X, (float)paper.PointerPos.Y, BuildHelpQuickMenu));
+        }
+    }
+
+    internal static void DrawHeaderCrashBadge(Paper paper, float height, float radius, int pendingCrashes)
+    {
+        if (pendingCrashes <= 0) return;
+
+        // Keep a full toolbar hit target around the dot, without formatting a count each frame.
+        using (paper.Box("hdr_crash_badge").Width(24).Height(height).Rounded(radius)
+            .Hovered.BackgroundColor(EditorTheme.Hover).End()
+            .Tooltip(Loc.Get("bugreport.badge.tooltip"))
+            .OnClick(static _ => GUI.Popups.BugReporterDialog.Open())
+            .Enter())
+        {
+            paper.Box("hdr_crash_dot")
+                .PositionType(PositionType.SelfDirected)
+                .Position(8f, (height - 8f) * .5f)
+                .Size(8f, 8f)
+                .Rounded(4f)
+                .BackgroundColor(EditorTheme.Red500)
+                .IsNotInteractable();
         }
     }
 
@@ -1723,7 +1724,7 @@ public partial class EditorApplication : Game
         // Relocate the active crash sentinel into the opened project's Logs/Crashes/.
         Core.BugReport.CrashSessionSentinel.UpdateProject(Project.Current.RootPath, Project.Current.Name);
 
-        // A crash record from the previous session prompts once the project is up.
+        // Refresh the pending crash indicator without opening a panel.
         Core.BugReport.CrashHandler.PromptUnreportedCrashes();
     }
 
@@ -1731,7 +1732,7 @@ public partial class EditorApplication : Game
     /// Begins the frame-paced project open for a <c>--project</c> launch. No launcher (its static
     /// IsOpen defaults true — close it), no intro animation: the StartupProgressScreen covers the
     /// window until the steps finish, then the completion path in <see cref="TickLauncherProjectOpen"/>
-    /// sets the title and prompts for unreported crashes.
+    /// sets the title and refreshes the pending crash indicator.
     /// </summary>
     private void BeginStartupProjectOpen()
     {
@@ -1819,7 +1820,7 @@ public partial class EditorApplication : Game
                 // Relocate the active crash sentinel into the opened project's Logs/Crashes/.
                 Core.BugReport.CrashSessionSentinel.UpdateProject(Project.Current.RootPath, Project.Current.Name);
 
-                // A crash record from the previous session prompts once the project is up.
+                // Refresh the pending crash indicator without opening a panel.
                 Core.BugReport.CrashHandler.PromptUnreportedCrashes();
             }
         }
@@ -1920,9 +1921,17 @@ public partial class EditorApplication : Game
                 // menus, inspectors, and redirects are visible on first launch rather than only
                 // after the first script recompilation.
                 ReinitializeRegistries();
-                // Asset metadata is now loaded; re-apply GraphicsSettings so DefaultPipeline and
-                // PipelineGlobalSettings resolve in Edit Mode without waiting for Play Mode.
-                try { EditorRegistries.GetSettings<GraphicsSettings>().Apply(); } catch { }
+                // Both project defaults and tier overrides can reference imported assets.
+                // Step 1 applied scalar settings before the backend had any metadata.
+                try
+                {
+                    EditorRegistries.GetSettings<GraphicsSettings>().Apply();
+                    EditorRegistries.GetSettings<QualitySettingsPanel>().ApplyPipelineOverrides();
+                }
+                catch (Exception ex)
+                {
+                    Runtime.Debug.LogError($"Failed to bind project rendering settings: {ex}");
+                }
                 return true;
             case 3:
                 ApplyPendingDockLayout();
@@ -2276,16 +2285,19 @@ public partial class EditorApplication : Game
             Selection.GetSelected(gos);
             if (gos.Count > 0) GameObjectClipboard.Copy(gos);
         }, isEnabled: () => Selection.GetActiveAs<GameObject>() != null, shortcut: "Ctrl+C");
-        MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.paste")}", () => GameObjectClipboard.Paste(),
-            isEnabled: () => GameObjectClipboard.CanPaste, shortcut: "Ctrl+V");
+        MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.paste")}", () =>
+        {
+            var pasted = GameObjectClipboard.Paste();
+            if (pasted.Count > 0) Undo.RegisterCreatedObjectGroup(pasted, "Paste");
+        }, isEnabled: () => GameObjectClipboard.CanPaste, shortcut: "Ctrl+V");
         MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.duplicate")}", () =>
         {
             var gos = new List<GameObject>();
             Selection.GetSelected(gos);
             if (gos.Count > 0)
             {
-                GameObjectClipboard.Copy(gos);
-                GameObjectClipboard.Paste();
+                var dupes = GameObjectClipboard.Duplicate(gos);
+                if (dupes.Count > 0) Undo.RegisterCreatedObjectGroup(dupes, "Duplicate");
             }
         }, isEnabled: () => Selection.GetActiveAs<GameObject>() != null, shortcut: "Ctrl+D");
         MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.select_all")}", () =>
@@ -2403,6 +2415,11 @@ public partial class EditorApplication : Game
             () => Core.BugReport.CrashHandler.OpenCrashesFolder(), icon: EditorIcons.FolderOpen);
         MenuRegistry.Register($"{help}/{Loc.Get("menu.help.diagnostics")}/{Loc.Get("menu.help.throw_test")}",
             () => Core.BugReport.CrashHandler.ThrowTestException());
+        MenuRegistry.RegisterSeparator($"{help}/{Loc.Get("menu.help.diagnostics")}");
+        MenuRegistry.Register($"{help}/{Loc.Get("menu.help.diagnostics")}/Simulate Low Memory",
+            () => Application.NotifyLowMemory());
+        MenuRegistry.Register($"{help}/{Loc.Get("menu.help.diagnostics")}/Toggle Background Pause",
+            () => Application.NotifyPauseChanged(!Application.IsBackgroundPaused));
 
         // Enforce canonical Unity 7 root menu bar order
         MenuRegistry.EnsureRootOrder(file, edit, assets, gameObject, component, tools, window, help);
@@ -2484,6 +2501,7 @@ public partial class EditorApplication : Game
 
         // 2. Play-mode leftovers (normally empty outside play mode; cleared defensively).
         _savedEditorScene = null;
+        _savedEditorMultiScene = null;
         _savedEditorTime = null;
         MenuRegistry.Clear();
 
@@ -2687,9 +2705,9 @@ public partial class EditorApplication : Game
         switch (token.Kind)
         {
             case SelKind.GameObject:
-                return Runtime.Resources.Scene.Current?.FindObjectByIdentifier<GameObject>(token.Id);
+                return Undo.FindGO(token.Id);
             case SelKind.Component:
-                return Runtime.Resources.Scene.Current?.FindObjectByIdentifier<GameObject>(token.Id)?.GetComponentByIdentifier(token.CompId);
+                return Undo.FindGO(token.Id)?.GetComponentByIdentifier(token.CompId);
             case SelKind.Asset:
                 return Runtime.AssetDatabase.Get(token.Id);
             case SelKind.Content:
@@ -2746,6 +2764,16 @@ public partial class EditorApplication : Game
     {
         try
         {
+            // Check for multi-scene restart sidecar first (written by SaveSceneForRestart when >1 scene slots are open).
+            string multiScenePath = path + ".multiscene";
+            if (Project.Current != null
+                && TryReadRestartSceneIdentity(path, Project.Current, out _, out _)
+                && File.Exists(multiScenePath))
+            {
+                if (TryRestoreAutoSavedMultiScene(multiScenePath, path))
+                    return;
+            }
+
             string text = System.IO.File.ReadAllText(path);
             var echo = Echo.EchoObject.ReadFromString(text);
             var ctx = Importers.ImportHelper.CreateTrackingContext();
@@ -2793,6 +2821,59 @@ public partial class EditorApplication : Game
         {
             Runtime.Debug.LogError($"Failed to restore auto-saved scene: {ex.Message}");
             EditorSceneManager.EnsureSceneLoaded();
+        }
+    }
+
+    private static bool TryRestoreAutoSavedMultiScene(string multiScenePath, string primaryAutoSavePath)
+    {
+        try
+        {
+            Echo.EchoObject? root = Echo.EchoObject.ReadFromString(File.ReadAllText(multiScenePath));
+            if (root == null || !root.TryGet("entries", out var entriesTag) || entriesTag.TagType != Echo.EchoType.List)
+                return false;
+
+            var snap = new EditorSceneManager.MultiSceneMemorySnapshot
+            {
+                ActiveIndex = root.TryGet("activeIndex", out var ai) ? ai.IntValue : 0,
+            };
+            foreach (var item in entriesTag.List)
+            {
+                if (item.TagType != Echo.EchoType.Compound) continue;
+                string? relPath = item.TryGet("path", out var p) && !string.IsNullOrEmpty(p.StringValue) ? p.StringValue : null;
+                string displayName = item.TryGet("displayName", out var dn) ? dn.StringValue ?? "Untitled Scene" : "Untitled Scene";
+                bool isLoaded = item.TryGet("isLoaded", out var il) && il.BoolValue;
+                bool isDirty = item.TryGet("isDirty", out var idt) && idt.BoolValue;
+                Guid guid = item.TryGet("guid", out var g) && Guid.TryParse(g.StringValue, out var parsed) ? parsed : Guid.Empty;
+                Echo.EchoObject? sceneData = item.TryGet("scene", out var sc) ? sc : null;
+                snap.Entries.Add(new EditorSceneManager.MultiSceneMemorySnapshot.Entry
+                {
+                    SerializedScene = sceneData,
+                    Path = relPath,
+                    DisplayName = displayName,
+                    IsLoaded = isLoaded && sceneData != null,
+                    IsDirty = isDirty,
+                    AssetGuid = guid,
+                });
+            }
+
+            if (!EditorSceneManager.RestoreMemorySnapshot(snap))
+                return false;
+
+            try
+            {
+                File.Delete(multiScenePath);
+                if (File.Exists(primaryAutoSavePath)) File.Delete(primaryAutoSavePath);
+                if (File.Exists(primaryAutoSavePath + ".meta")) File.Delete(primaryAutoSavePath + ".meta");
+            }
+            catch { }
+
+            Runtime.Debug.Log($"Restored auto-saved multi-scene layout ({snap.Entries.Count} scenes).");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Runtime.Debug.LogWarning($"Failed to restore multi-scene autosave: {ex.Message}");
+            return false;
         }
     }
 
@@ -3220,11 +3301,16 @@ public partial class EditorApplication : Game
         // Save active tab (to restore on stop)
         _playViewState.Capture(_workspace, typeof(GameViewPanel));
 
-        // Serialize the current editor scene
+        // Serialize all open editor scenes (including unloaded stubs, dirty flags, and ActiveScene index)
         StopAnimationAuthoringForPlayTransition();
-        _savedEditorScene = Echo.Serializer.Serialize(scene);
+        _savedEditorMultiScene = EditorSceneManager.CaptureMemorySnapshot();
+        int activeSnapIndex = _savedEditorMultiScene.ActiveIndex;
+        _savedEditorScene = activeSnapIndex >= 0 && activeSnapIndex < _savedEditorMultiScene.Entries.Count
+            ? _savedEditorMultiScene.Entries[activeSnapIndex].SerializedScene
+            : Echo.Serializer.Serialize(scene);
         if (_savedEditorScene == null)
         {
+            _savedEditorMultiScene = null;
             _bundleSimulation?.Dispose();
             _bundleSimulation = null;
             Runtime.Debug.LogError("Failed to serialize scene for play mode.");
@@ -3247,6 +3333,8 @@ public partial class EditorApplication : Game
 
         // Set play mode flags BEFORE loading so OnEnable/Start gates pass
         Runtime.Rendering.QualitySettings.ApplyPlayerDefaults();
+        Application.ResetPlaySessionLifecycleState();
+        Application.QuitHandler = _ => ExitPlayMode();
         Application.IsPlaying = true;
         try { EditorRegistries.GetSettings<GeneralSettings>().Apply(); } catch { }
         try { EditorRegistries.GetSettings<GraphicsSettings>().Apply(); } catch { }
@@ -3270,6 +3358,10 @@ public partial class EditorApplication : Game
         _playViewState.ApplyForGameViews(_workspace, GameViewPanel.CaptureRequested || _agentPlay);
         EditorAudio.Apply();
 
+        // Instantiate any additional open loaded scenes additively once the primary play scene activates.
+        var multiSnap = _savedEditorMultiScene;
+        int primaryEntryIdx = activeSnapIndex;
+
         var operation = _playLoad = _bundleSimulation != null
             ? Runtime.Resources.Scene.LoadSceneAsync(playSceneGuid)
             : Runtime.Resources.SceneLoadOperation.Start(playSceneGuid, _savedEditorScene);
@@ -3285,6 +3377,26 @@ public partial class EditorApplication : Game
                 Runtime.Debug.LogError($"Failed to load play scene: {result.Error}");
                 ExitPlayMode();
                 return;
+            }
+            if (_bundleSimulation == null && multiSnap != null)
+            {
+                Runtime.Resources.Scene? playActiveScene = Runtime.Resources.Scene.Current;
+                for (int i = 0; i < multiSnap.Entries.Count; i++)
+                {
+                    if (i == primaryEntryIdx) continue;
+                    var entry = multiSnap.Entries[i];
+                    if (!entry.IsLoaded || entry.SerializedScene == null) continue;
+                    var ctx = Importers.ImportHelper.CreateTrackingContext();
+                    var addScene = Echo.Serializer.Deserialize<Runtime.Resources.Scene>(entry.SerializedScene, ctx);
+                    if (addScene == null) continue;
+                    addScene.Name = entry.DisplayName;
+                    if (!string.IsNullOrEmpty(entry.Path)) addScene.Path = entry.Path;
+                    if (entry.AssetGuid != Guid.Empty) addScene.AssetID = entry.AssetGuid;
+                    EditorAssetBackend.Instance?.PrepareSceneAnimationAssets(addScene);
+                    Runtime.SceneManagement.SceneManager.LoadScene(addScene, Runtime.SceneManagement.LoadSceneMode.Additive);
+                }
+                if (playActiveScene != null && !playActiveScene.IsDisposed)
+                    Runtime.SceneManagement.SceneManager.SetActiveScene(playActiveScene);
             }
             ResetFixedTimeAccumulator();
             ResetDeltaClock();
@@ -3306,17 +3418,20 @@ public partial class EditorApplication : Game
         try
         {
             StopAnimationAuthoringForPlayTransition();
+            Application.NotifyQuitting();
             Selection.Clear();
             Runtime.Resources.Scene.Unload();
         }
         finally
         {
             _isUnloadingPlayScene = false;
+            Application.QuitHandler = null;
         }
 
         // Clear flags before restoring the editor scene.
         PlayerPrefs.SaveSilently();
         Application.IsPlaying = false;
+        Application.ResetPlaySessionLifecycleState();
         InputInjector.Reset();
         Application.IsPaused = false;
         Application.StepRequested = false;
@@ -3325,17 +3440,26 @@ public partial class EditorApplication : Game
         try { EditorRegistries.GetSettings<GraphicsSettings>().Apply(); } catch { }
         try { EditorRegistries.GetSettings<PlayerSettings>().Apply(); } catch { }
 
-        // Restore the editor scene WITHOUT lifecycle callbacks
+        // Restore the full editor scene layout (including additive scenes, unloaded stubs, dirty flags & ActiveScene)
         _bundleSimulation?.Dispose();
         _bundleSimulation = null;
         try { EditorRegistries.GetSettings<GraphicsSettings>().Apply(); } catch { }
-        if (_savedEditorScene != null)
+        if (_savedEditorMultiScene != null)
+        {
+            EditorSceneManager.RestoreMemorySnapshot(_savedEditorMultiScene);
+            Undo.Clear();
+            _savedEditorMultiScene = null;
+            _savedEditorScene = null;
+        }
+        else if (_savedEditorScene != null)
         {
             var ctx = Importers.ImportHelper.CreateTrackingContext();
             var restoredScene = Echo.Serializer.Deserialize<Runtime.Resources.Scene>(_savedEditorScene, ctx);
             if (restoredScene != null)
+            {
                 EditorAssetBackend.Instance?.PrepareSceneAnimationAssets(restoredScene);
                 Runtime.Resources.Scene.Load(restoredScene);
+            }
             Undo.Clear();
             _savedEditorScene = null;
         }
@@ -3481,6 +3605,7 @@ public partial class EditorApplication : Game
         GUI.ProgressDemoMenu.Tick(Time.UnscaledDeltaTime);
         GUI.ProgressDemoMenu.TryStartFromEnv();
         Inspector.MaterialEditorGUI.Tick();
+        GUI.SceneView.PrefabEditingMode.TickAutoSave((float)Time.UnscaledDeltaTime);
         TryApplyStartupSelection();
         TryApplyStartupVisibility();
         TryRunStartupMenu();
@@ -3597,13 +3722,37 @@ public partial class EditorApplication : Game
         {
             var scene = Runtime.Resources.Scene.Current;
             if (scene == null) return;
-            foreach (var go in scene.AllObjects)
+            GameObject? found = null;
+            int loadedCount = Runtime.SceneManagement.SceneManager.SceneCount;
+            for (int si = 0; si < loadedCount && found == null; si++)
             {
-                if (go.Name != Program.SelectObjectName) continue;
+                var candidateScene = Runtime.SceneManagement.SceneManager.GetSceneAt(si);
+                if (candidateScene.IsDisposed) continue;
+                foreach (var go in candidateScene.AllObjects)
+                {
+                    if (go.Name == Program.SelectObjectName)
+                    {
+                        found = go;
+                        break;
+                    }
+                }
+            }
+            if (found == null)
+            {
+                foreach (var go in scene.AllObjects)
+                {
+                    if (go.Name == Program.SelectObjectName)
+                    {
+                        found = go;
+                        break;
+                    }
+                }
+            }
+            if (found != null)
+            {
                 _startupSelectionApplied = true;
-                Selection.Select(go);
+                Selection.Select(found);
                 InvalidateSurface(EditorSurfaceDirtyReason.Selection);
-                return;
             }
             return;
         }
@@ -3711,6 +3860,17 @@ public partial class EditorApplication : Game
         if (!_startupVisibilityApplied)
             return;
 
+        // Arm before EnterPlayMode and before opening the panel. Either can
+        // emit the signal synchronously. Ignore stale records from import.
+        if (!_panelCaptureArmed && !string.IsNullOrWhiteSpace(Program.PanelScreenshotReadyPrefix))
+        {
+            _panelCaptureArmed = true;
+            int limit = int.TryParse(Environment.GetEnvironmentVariable("XENGINE_SCREENSHOT_TIMEOUT"), out int seconds)
+                && seconds > 0 ? seconds : 120;
+            EditorLog.PanelCapture = new PanelCaptureGate(Program.PanelScreenshotReadyPrefix,
+                TimeSpan.FromSeconds(limit), System.Diagnostics.Stopwatch.GetTimestamp());
+        }
+
         // --play-on-load: enter play mode before the capture window so the shot shows the
         // ANIMATED state (skinning/animation acceptance), then quit as usual.
         if (Program.PlayOnLoad && !_playOnLoadTriggered && !Application.IsPlaying)
@@ -3729,6 +3889,27 @@ public partial class EditorApplication : Game
             EditorRuntimeTools.EnsurePanelOpenForCapture(Program.PanelScreenshotType);
             InvalidateSurface(EditorSurfaceDirtyReason.ExplicitRepaint);
             return;
+        }
+        if (EditorLog.PanelCapture is { } gate)
+        {
+            var status = gate.Poll(System.Diagnostics.Stopwatch.GetTimestamp());
+            if (status == PanelCaptureGate.Status.Waiting)
+            {
+                InvalidateSurface(EditorSurfaceDirtyReason.ExplicitRepaint);
+                return;
+            }
+            EditorLog.PanelCapture = null;
+            if (status == PanelCaptureGate.Status.TimedOut)
+            {
+                _autoPanelScreenshotDone = true;
+                Runtime.Debug.LogError($"Panel screenshot timed out waiting for log prefix '{gate.Prefix}'.");
+                Environment.ExitCode = 1;
+                Game.Quit();
+                return;
+            }
+            // Let post-processing history settle after the signal, even
+            // when importing the level took longer than the usual delay.
+            _autoPanelScreenshotReadyAt = Time.UnscaledTotalTime;
         }
         float settleSeconds = 4f;
         if (float.TryParse(Environment.GetEnvironmentVariable("XENGINE_SCREENSHOT_DELAY"), out float parsed))
@@ -3752,10 +3933,25 @@ public partial class EditorApplication : Game
             captureW = 1200;
             captureH = 720;
         }
+        else if (Program.PanelScreenshotType.Contains("GameViewPanel", StringComparison.Ordinal))
+        {
+            // Match the default 16:9 game area and include the toolbar. The
+            // inspector's narrow fallback leaves most of a game capture empty.
+            captureW = GameViewPanel.CaptureWidth;
+            captureH = GameViewPanel.CapturePanelHeight;
+        }
         else if (Program.PanelScreenshotType.Contains("SceneViewPanel", StringComparison.Ordinal))
         {
             captureW = 900;
             captureH = 600;
+        }
+        else if (Program.PanelScreenshotType.Contains("FrameDebuggerPanel", StringComparison.Ordinal)
+            || Program.PanelScreenshotType.Contains("ProfilerPanel", StringComparison.Ordinal)
+            || Program.PanelScreenshotType.Contains("MemoryProfilerPanel", StringComparison.Ordinal)
+            || Program.PanelScreenshotType.Contains("BuildReportPanel", StringComparison.Ordinal))
+        {
+            captureW = 1140;
+            captureH = 720;
         }
         else if (Program.PanelScreenshotType.Contains("ProjectSettingsPanel", StringComparison.Ordinal))
         {
@@ -4120,6 +4316,8 @@ public partial class EditorApplication : Game
         }
         if (focused)
             ActivateBackgroundAnimation();
+        if (Application.IsPlaying)
+            Application.NotifyFocusChanged(IsWindowGroupActive);
     }
 
     private void OnMainPaperPostRender(float _)
@@ -4187,6 +4385,8 @@ public partial class EditorApplication : Game
 
     public override void Closing()
     {
+        if (Application.IsPlaying)
+            ExitPlayMode();
         Core.BugReport.CrashSessionSentinel.MarkClosing();
         StopIpc();
         Window.PostRender -= OnMainPaperPostRender;

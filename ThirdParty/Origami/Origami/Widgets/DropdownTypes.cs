@@ -106,6 +106,7 @@ internal static class DropdownInternal
     internal const string KeySearch = "drop_search";
     internal const string KeyHighlight = "drop_hl";
     internal const string KeyPage = "drop_page";
+    private const string KeyLastNavigation = "drop_last_navigation";
     private const string KeyMeasuredWidth = "drop_layout_width";
     private const string KeyMeasuredTop = "drop_layout_top";
     private const string KeyMeasuredHeight = "drop_layout_height";
@@ -627,6 +628,12 @@ internal static class DropdownInternal
                 }
             }
 
+            // This state belongs to the open popover. Closing it discards the snapshot,
+            // so reopening reveals the selection once without undoing manual scrolling.
+            var navigation = (hl, searchText);
+            bool revealHighlight = paper.GetElementStorage(KeyLastNavigation, (-1, string.Empty)) != navigation;
+            if (revealHighlight) paper.SetElementStorage(KeyLastNavigation, navigation);
+
             // List
             if (filtered.Count == 0)
             {
@@ -637,11 +644,12 @@ internal static class DropdownInternal
             }
             else
             {
-                // Use Origami.ScrollView so theme/transition behaviour is consistent.
+                // Keep the row under the pointer stable between press and release.
                 var list = Origami.ScrollView(paper, $"{p.Id}_list", budget.ListWidth, listH)
                     .Padding(0)
+                    .SmoothScroll(false)
                     .ContentHeight(listContentHeight);
-                if (hl >= pageStart && hl < pageEnd)
+                if (revealHighlight && hl >= pageStart && hl < pageEnd)
                     list.RevealVerticalRange(highlightTop, budget.ItemHeight);
                 list.Body(() =>
                     {

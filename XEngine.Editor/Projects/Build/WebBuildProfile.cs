@@ -2,6 +2,10 @@ using System;
 using System.Collections.Generic;
 
 using XEngine.Editor.AssetBundles.PlatformVariants;
+using XEngine.Editor.Core;
+using XEngine.Editor.GUI;
+using XEngine.OrigamiUI;
+using XEngine.PaperUI;
 using XEngine.Editor.Build;
 using XEngine.Editor.Build.Web;
 
@@ -78,6 +82,10 @@ public sealed class WebBuildProfile : PlatformBuildProfile
     public bool WasmEnableSIMD = true;
 
     public string ApplicationId = "com.xengine.game";
+
+    /// <summary>Optional BuildVariants folder for handheld browsers. Desktop
+    /// browsers keep the default package. Mini-games use their own profile.</summary>
+    public string MobileBinaryVariant = string.Empty;
 
     /// <summary>CSS selector or emscripten canvas target. Mini-game adapters assign Module.canvas.</summary>
     public string CanvasSelector = "#canvas";
@@ -184,6 +192,32 @@ public sealed class WebBuildProfile : PlatformBuildProfile
     /// <summary>Declarative engine subsystem feature stripping options (Auto / Manual / Disabled).</summary>
     public WebFeatureStripOptions FeatureStrip = new();
 
+    public override void OnGUI(Paper paper) => OnGUI(paper, null);
+
+    public override void OnGUI(Paper paper, Action? onChanged)
+    {
+        Action persist = onChanged ?? EditorRegistries.SaveSettings;
+        EditorGUI.SettingsRow(paper, "web_target", "Target", () =>
+            Origami.EnumDropdown(paper, "web_target_v", SubTarget,
+                value => { SubTarget = value; persist(); }).Show(), separator: false);
+        EditorGUI.SettingsRow(paper, "web_output", "Output", () =>
+            Origami.EnumDropdown(paper, "web_output_v", OutputMode,
+                value => { OutputMode = value; persist(); }).Show());
+        if (SubTarget == WebSubTarget.Browser)
+            EditorGUI.SettingsRow(paper, "web_mobile_variant", "Mobile Binary Variant", () =>
+                Origami.TextField(paper, "web_mobile_variant_v", MobileBinaryVariant,
+                    value => { MobileBinaryVariant = value; persist(); }).Show());
+        if (MiniGamePlatformRegistry.Get(SubTarget).AllowWebGpu)
+            EditorGUI.SettingsRow(paper, "web_graphics", "Graphics Backend", () =>
+                Origami.EnumDropdown(paper, "web_graphics_v", GraphicsMode, value =>
+                {
+                    GraphicsMode = value;
+                    if (value == WebGraphicsMode.WebGpuWithWebGL2Fallback)
+                        FeatureStrip.EnableWebGpu = true;
+                    persist();
+                }).Show());
+    }
+
     public override Type GetPipelineType() => typeof(WebBuildPipeline);
 
     public override void ToDefault()
@@ -191,6 +225,7 @@ public sealed class WebBuildProfile : PlatformBuildProfile
         SubTarget = WebSubTarget.Browser;
         WasmEnableSIMD = true;
         ApplicationId = "com.xengine.game";
+        MobileBinaryVariant = string.Empty;
         CanvasSelector = "#canvas";
         WeChatAppId = WebHostTemplates.WeChatGameTouristAppId;
         DouyinAppId = "testAppId";

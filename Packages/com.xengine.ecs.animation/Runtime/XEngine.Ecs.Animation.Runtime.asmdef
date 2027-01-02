@@ -1,0 +1,6 @@
+{
+  "name": "XEngine.Ecs.Animation.Runtime",
+  "references": ["XEngine.Runtime", "XEngine.Ecs.Runtime", "XEngine.Mathematics.Runtime"],
+  "includePlatforms": [], "excludePlatforms": [], "allowUnsafeCode": false,
+  "autoReferenced": false, "overrideReferences": false
+}

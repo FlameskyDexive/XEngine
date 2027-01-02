@@ -1,0 +1,16 @@
+{
+  "name": "com.xengine.mathematics",
+  "version": "0.1.0",
+  "displayName": "XEngine Mathematics",
+  "description": "Optional SIMD-aware mathematics facade for DOTS packages.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "dependencies": {
+    "com.xengine.collections": "0.1.0"
+  },
+  "documentationUrl": "Documentation~/index.md",
+  "license": "MIT",
+  "keywords": ["xengine", "dots", "mathematics", "simd", "vectors"]
+}

@@ -15,7 +15,7 @@ namespace XEngine.Runtime.Backends.WebGL2;
 /// reuses <see cref="OpenGLCommandExecutor"/>; browser / mini-game canvas surfaces
 /// supply an emscripten (or test) <c>getProcAddress</c> and keep <c>#version 300 es</c>.
 /// </summary>
-public sealed class WebGL2GraphicsDevice : IGraphicsDevice
+public sealed partial class WebGL2GraphicsDevice : IGraphicsDevice
 {
     private readonly GraphicsDeviceOptions _options;
     private readonly object _gate = new();
@@ -45,6 +45,8 @@ public sealed class WebGL2GraphicsDevice : IGraphicsDevice
 
     public bool IsInitialized => _initialized;
 
+    public bool IsSwapchainSrgb { get; private set; }
+
     public void Initialize(IWindowSurface? surface)
     {
         lock (_gate)
@@ -63,10 +65,11 @@ public sealed class WebGL2GraphicsDevice : IGraphicsDevice
             _surface!.MakeCurrent();
             _gl = gl;
             bool isWebGL2 = !enableDesktopSrgb;
-            _executor = new OpenGLCommandExecutor(_gl, isWebGL2: isWebGL2);
+            _executor = new OpenGLCommandExecutor(_gl, isWebGL2: isWebGL2, useSlangBlocks: true);
 
             // Match the desktop OpenGL present path: Vulkan/D3D12 swapchains are sRGB.
             // WebGL2 itself has no GL_FRAMEBUFFER_SRGB; this only applies to the desktop host.
+            IsSwapchainSrgb = enableDesktopSrgb;
             if (enableDesktopSrgb)
                 _gl.Enable((EnableCap)0x8DB9);
 

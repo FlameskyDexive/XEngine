@@ -12,6 +12,45 @@ namespace XEngine.Runtime.Backends.WebGPU;
 
 public sealed unsafe partial class WebGPUGraphicsDevice
 {
+    private readonly System.Collections.Generic.Dictionary<int, nint> _computePipelines = new();
+    internal int ComputePipelineCount => _computePipelines.Count;
+
+    internal nint GetOrCreateComputePipeline_NoLock(ShaderVariant variant, WebGPUShaderLayoutResource layout)
+    {
+        if (_computePipelines.TryGetValue(variant.Id, out nint cached))
+            return cached;
+        if (variant.Bytecode is not { Format: ShaderBytecodeFormat.Wgsl, HasCompute: true } bytecode)
+            throw new InvalidOperationException("WebGPU compute dispatch requires WGSL compute bytecode.");
+
+        string entry = WebGPUFormats.FindWgslEntryPoint(Encoding.UTF8.GetString(bytecode.ComputeBytecode), "compute");
+        byte[] utf8 = Encoding.UTF8.GetBytes(entry);
+        nint module = CreateWgslModule_NoLock(bytecode.ComputeBytecode);
+        try
+        {
+            fixed (byte* ptr = utf8)
+            {
+                WGPUComputePipelineDescriptor descriptor = new()
+                {
+                    layout = layout.PipelineLayout,
+                    compute = new WGPUComputeState
+                    {
+                        module = module,
+                        entryPoint = new WGPUStringView { data = ptr, length = (nuint)utf8.Length },
+                    },
+                };
+                nint pipeline = WebGPUNative.wgpuDeviceCreateComputePipeline(_device, &descriptor);
+                if (pipeline == 0)
+                    throw new InvalidOperationException($"WebGPU compute pipeline creation failed for '{entry}'.");
+                _computePipelines.Add(variant.Id, pipeline);
+                return pipeline;
+            }
+        }
+        finally
+        {
+            WebGPUNative.wgpuShaderModuleRelease(module);
+        }
+    }
+
     public int PipelineCacheHitCount => _pipelineCacheHitCount;
     public int PipelineCreateCount => _pipelineCreateCount;
 
@@ -99,7 +138,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice
             throw new NotSupportedException("WebGPU vertex layouts support at most eight vertex-buffer bindings.");
         WGPUVertexAttribute* attributes = stackalloc WGPUVertexAttribute[attributeCapacity];
         WGPUVertexBufferLayout* buffers = stackalloc WGPUVertexBufferLayout[bufferCapacity];
-        int bufferCount = FillVertexLayouts(vertexArray, variant.Bytecode?.VertexInputLayout, attributes, buffers);
+        int bufferCount = FillVertexLayouts(vertexArray, modules.VertexInputs, attributes, buffers);
 
         fixed (byte* vertexName = vertexNameBytes)
         fixed (byte* fragmentName = fragmentNameBytes)
@@ -162,13 +201,48 @@ public sealed unsafe partial class WebGPUGraphicsDevice
         }
     }
 
+    // Slang returns dense declaration ordinals from BindingIndex but its WGSL emitter
+    // honors explicit TEXCOORD indices. In particular, the instance stream uses 8..13
+    // even if declared before POSITION. Preserve hand-written WGSL and explicit layouts.
+    internal static ShaderVertexInputLayout? ResolveVertexInputs(string wgsl, ShaderVertexInputLayout? layout)
+    {
+        if (layout == null || layout.Inputs.Length == 0) return layout;
+        int start = wgsl.IndexOf("struct vertexInput_", StringComparison.Ordinal);
+        if (start < 0) return layout;
+        int end = wgsl.IndexOf('}', start);
+        if (end < 0) return layout;
+        var fields = wgsl.AsSpan(start, end - start);
+        ShaderVertexInputSlot[]? adjusted = null;
+        const string tag = "@location(";
+        for (int i = 0; i < layout.Inputs.Length; i++)
+        {
+            int marker = fields.IndexOf(tag, StringComparison.Ordinal);
+            if (marker < 0 || layout.Inputs[i].Location != i) return layout;
+            fields = fields[(marker + tag.Length)..];
+            int stop = fields.IndexOf(')');
+            if (stop < 0 || !uint.TryParse(fields[..stop], out uint location)) return layout;
+            if (location != i)
+            {
+                adjusted ??= (ShaderVertexInputSlot[])layout.Inputs.Clone();
+                adjusted[i] = layout.Inputs[i] with { Location = location };
+            }
+            fields = fields[(stop + 1)..];
+        }
+        if (adjusted == null || fields.Contains(tag, StringComparison.Ordinal)) return layout;
+        return new ShaderVertexInputLayout { Inputs = adjusted };
+    }
+
     private static int FillVertexLayouts(
         WebGPUVertexArrayResource? vertexArray,
         ShaderVertexInputLayout? shaderInputs,
         WGPUVertexAttribute* attributes,
         WGPUVertexBufferLayout* buffers)
     {
-        if (vertexArray == null)
+        // An empty reflected layout means the shader only uses built-ins
+        // (e.g. vertex_index) and storage buffers. A dummy per-vertex stream,
+        // even with no attributes, limits the legal Draw vertex count.
+        // A null layout still means reflection is unavailable.
+        if (vertexArray == null || shaderInputs is { Inputs.Length: 0 })
             return 0;
 
         VertexFormat format = vertexArray.Format;
@@ -226,9 +300,11 @@ public sealed unsafe partial class WebGPUGraphicsDevice
         {
             VertexFormat.Element element = elements[i];
             if (element.Stream != sourceStream) continue;
-            uint location = shaderInputs != null && shaderInputs.TryGetLocation(element.Semantic, out uint shaderLocation)
-                ? shaderLocation
-                : element.Semantic;
+            // Reflected WGSL locations are dense. A shadow pass may omit normals or UVs,
+            // leaving their semantic numbers occupied by instance transform columns.
+            uint location = element.Semantic;
+            if (shaderInputs != null && !shaderInputs.TryGetLocation(element.Semantic, out location))
+                continue;
             attributes[destination++] = new WGPUVertexAttribute
             {
                 format = WebGPUFormats.ToVertexFormat(element.Type, element.Count, element.Normalized),
@@ -264,6 +340,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice
         var resource = new WebGPUShaderModuleResource
         {
             VertexModule = CreateWgslModule_NoLock(bytecode.VertexBytecode),
+            VertexInputs = ResolveVertexInputs(vertexWgsl, bytecode.VertexInputLayout),
             FragmentModule = CreateWgslModule_NoLock(bytecode.FragmentBytecode),
             VertexEntryPoint = WebGPUFormats.FindWgslEntryPoint(vertexWgsl, "vertex"),
             FragmentEntryPoint = WebGPUFormats.FindWgslEntryPoint(fragmentWgsl, "fragment"),
@@ -317,11 +394,12 @@ public sealed unsafe partial class WebGPUGraphicsDevice
             throw new InvalidOperationException("wgpuDeviceCreatePipelineLayout returned null.");
         }
 
-        var resource = new WebGPUShaderLayoutResource
+        var resource = new WebGPUShaderLayoutResource(bindingLayout.Buffers)
         {
             BindGroupLayouts = bindGroupLayouts,
             PipelineLayout = pipelineLayout,
             Plan = plan,
+            Samplers = WebGPUSamplerSource.Build(bindingLayout.Textures, plan.BindGroups),
         };
         _shaderLayouts.Add(variant.Id, resource);
         return resource;
@@ -370,6 +448,10 @@ public sealed unsafe partial class WebGPUGraphicsDevice
 
     private void ReleasePipelines_NoLock()
     {
+        foreach (nint pipeline in _computePipelines.Values)
+            WebGPUNative.wgpuComputePipelineRelease(pipeline);
+        _computePipelines.Clear();
+
         foreach (nint pipeline in _graphicsPipelines.Values)
         {
             if (pipeline != 0)
@@ -399,14 +481,107 @@ public sealed unsafe partial class WebGPUGraphicsDevice
 
 internal sealed class WebGPUShaderModuleResource
 {
+    public ShaderVertexInputLayout? VertexInputs;
     public nint VertexModule;
     public nint FragmentModule;
     public string VertexEntryPoint = "";
     public string FragmentEntryPoint = "";
 }
 
+[Flags]
+internal enum WebGPUBuiltins
+{
+    None = 0,
+    Global = 1,
+    PerFrame = 2,
+    Object = 4,
+    Lighting = 8,
+    Shadows = 16,
+    ReflectionProbes = 32,
+    LightCookies = 64,
+    UIVertex = 128,
+    UIFragment = 256,
+}
+
+// Sampler-to-texture resolution is fixed by reflection, while texture
+// resources, their filters and all global overrides stay late-bound.
+internal readonly struct WebGPUSamplerSource
+{
+    internal readonly bool Point;
+    internal readonly string? Direct, Underscore, BySlot;
+
+    internal WebGPUSamplerSource(in ShaderBindingSlot sampler, ShaderBindingSlot[] textures)
+    {
+        string name = sampler.Name;
+        Point = WebGPUBindGroupLayouts.NeedsPointSampler(name);
+        if (Point) return;
+        if (name.EndsWith("Sampler", StringComparison.Ordinal))
+            Direct = name[..^7];
+        if (name.EndsWith("_sampler", StringComparison.OrdinalIgnoreCase))
+            Underscore = name[..^8];
+        foreach (ref readonly var texture in textures.AsSpan())
+        {
+            if (texture.Slot != sampler.Slot) continue;
+            if (texture.Name != Direct && texture.Name != Underscore)
+                BySlot = texture.Name;
+            break;
+        }
+    }
+
+    internal static WebGPUSamplerSource[][] Build(ShaderBindingSlot[] textures, ShaderBindGroupPlan[] groups)
+    {
+        var result = new WebGPUSamplerSource[groups.Length][];
+        for (int g = 0; g < groups.Length; g++)
+        {
+            var bindings = groups[g].Bindings;
+            var sources = Array.Empty<WebGPUSamplerSource>();
+            for (int i = 0; i < bindings.Length; i++)
+            {
+                ref readonly var binding = ref bindings[i];
+                if (binding.Slot.Kind != ShaderBindingKind.Sampler) continue;
+                if (sources.Length == 0) sources = new WebGPUSamplerSource[bindings.Length];
+                sources[i] = new WebGPUSamplerSource(binding.Slot, textures);
+            }
+            result[g] = sources;
+        }
+        return result;
+    }
+}
+
 internal sealed class WebGPUShaderLayoutResource
 {
+    public WebGPUSamplerSource[][] Samplers = [];
+    public readonly WebGPUBuiltins Builtins;
+    public readonly ShaderBindingSlot[] MaterialBuffers;
+
+    // Classify once for this immutable variant. Do not scan every structured
+    // buffer for each engine uniform on every draw in the browser.
+    public WebGPUShaderLayoutResource(ShaderBindingSlot[] buffers)
+    {
+        var materials = new System.Collections.Generic.List<ShaderBindingSlot>();
+        foreach (ref readonly var slot in buffers.AsSpan())
+        {
+            if (slot.Kind != ShaderBindingKind.Buffer) continue;
+            switch (slot.Name)
+            {
+                case "GlobalUniforms": Builtins |= WebGPUBuiltins.Global; break;
+                case "ObjectUniforms": Builtins |= WebGPUBuiltins.Object; break;
+                case "StandardLighting": Builtins |= WebGPUBuiltins.Lighting; break;
+                case "StandardShadows": Builtins |= WebGPUBuiltins.Shadows; break;
+                case "StandardReflectionProbes": Builtins |= WebGPUBuiltins.ReflectionProbes; break;
+                case "StandardLightCookies": Builtins |= WebGPUBuiltins.LightCookies; break;
+                case "UIVS": Builtins |= WebGPUBuiltins.UIVertex; break;
+                case "UIPS": Builtins |= WebGPUBuiltins.UIFragment; break;
+                default:
+                    // This alias also participates in generic material packing
+                    // when it carries its own reflection data.
+                    if (slot.Name == "XEnginePerFrame") Builtins |= WebGPUBuiltins.PerFrame;
+                    materials.Add(slot);
+                    break;
+            }
+        }
+        MaterialBuffers = materials.ToArray();
+    }
     public nint[] BindGroupLayouts = [];
     public nint PipelineLayout;
     public ShaderDescriptorLayoutPlan Plan = null!;

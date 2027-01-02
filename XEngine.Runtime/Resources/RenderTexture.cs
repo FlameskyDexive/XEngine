@@ -302,6 +302,8 @@ public sealed class RenderTexture : EngineObject, ISerializable
         if (renderTexture.IsDisposed)
             return;
 
+        FrameDebugger.TrySnapshotRenderTextureBeforeRelease(renderTexture);
+
         var key = new RenderTextureKey(
             renderTexture.Width,
             renderTexture.Height,
@@ -391,18 +393,17 @@ public sealed class RenderTexture : EngineObject, ISerializable
         foreach (RenderTexture renderTexture in disposableTextures)
             renderTexture.Dispose();
 
-        // Clean up empty dictionary entries to prevent unbounded key accumulation
-        List<RenderTextureKey>? emptyKeys = null;
+        // An idle target will move back to its active list in the next frame.
+        // Keep that storage while there is a counterpart. Dictionary.Remove is
+        // permitted during enumeration on the supported .NET runtimes.
         foreach (var pair in pool)
-            if (pair.Value.Count == 0)
-                (emptyKeys ??= []).Add(pair.Key);
-        if (emptyKeys != null) foreach (var k in emptyKeys) pool.Remove(k);
+            if (pair.Value.Count == 0 &&
+                (!active.TryGetValue(pair.Key, out var inUse) || inUse.Count == 0))
+                pool.Remove(pair.Key);
 
-        emptyKeys = null;
         foreach (var pair in active)
-            if (pair.Value.Count == 0)
-                (emptyKeys ??= []).Add(pair.Key);
-        if (emptyKeys != null) foreach (var k in emptyKeys) active.Remove(k);
+            if (pair.Value.Count == 0 && !pool.ContainsKey(pair.Key))
+                active.Remove(pair.Key);
     }
 
     #endregion

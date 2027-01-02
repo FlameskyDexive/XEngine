@@ -21,6 +21,13 @@ namespace XEngine.Runtime.AssetStreaming;
 /// </summary>
 public sealed class HttpAssetStreamProvider : IAssetStreamProvider
 {
+    // A response is private to one OpenReadAsync call. The page reader can
+    // adopt this array without exposing a writable buffer through the stream API.
+    internal sealed class ResponseBuffer(byte[] bytes) : MemoryStream(bytes, writable: false)
+    {
+        internal byte[] Payload { get; } = bytes;
+    }
+
     private readonly HttpClient _http;
     private readonly string _urlPrefix;
     private readonly string[] _catalog;
@@ -74,7 +81,7 @@ public sealed class HttpAssetStreamProvider : IAssetStreamProvider
             return null;
         response.EnsureSuccessStatusCode();
         byte[] bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-        return new MemoryStream(bytes, writable: false);
+        return new ResponseBuffer(bytes);
     }
 
     public IReadOnlyList<string> GetFiles(string directory, string extension)

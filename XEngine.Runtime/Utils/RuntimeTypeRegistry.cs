@@ -25,6 +25,7 @@ public static class RuntimeTypeRegistry
     private static readonly Dictionary<string, string> s_typeAliasesByName = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, Assembly> s_assembliesByName = new(StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> s_ambiguousNames = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<Type> s_typeSet = [];
     private static readonly List<Type> s_types = [];
     private static bool s_authoritative;
 
@@ -105,6 +106,7 @@ public static class RuntimeTypeRegistry
             s_typesByName.Clear();
             s_assembliesByName.Clear();
             s_ambiguousNames.Clear();
+            s_typeSet.Clear();
             s_types.Clear();
 
             for (int i = 0; i < assemblyQualifiedTypeNames.Length; i++)
@@ -128,6 +130,38 @@ public static class RuntimeTypeRegistry
         Serializer.ClearCache();
     }
 
+    /// <summary>
+    /// Installs an authoritative registry directly from compile-time <see cref="Type"/> tokens,
+    /// avoiding runtime <c>Type.GetType(string)</c> parsing and string lookup overhead on NativeAOT startup.
+    /// </summary>
+    public static void ConfigureGenerated(params Type[] types)
+    {
+        ArgumentNullException.ThrowIfNull(types);
+
+        lock (s_gate)
+        {
+            Volatile.Write(ref s_authoritative, false);
+            s_typesByName.Clear();
+            s_assembliesByName.Clear();
+            s_ambiguousNames.Clear();
+            s_typeSet.Clear();
+            s_types.Clear();
+
+            for (int i = 0; i < types.Length; i++)
+            {
+                Type type = types[i]
+                    ?? throw new ArgumentException("Generated runtime types cannot contain null entries.", nameof(types));
+                RegisterCore(type);
+            }
+
+            TypeNameRegistry.TypeResolver = Resolve;
+            TypeNameRegistry.TypeResolverIsAuthoritative = true;
+            Volatile.Write(ref s_authoritative, true);
+        }
+
+        Serializer.ClearCache();
+    }
+
     /// <summary>Hot-reload: clear cached Types so script-ALC type references are released.</summary>
     [OnAssemblyUnload]
     internal static void ClearForReload()
@@ -136,6 +170,7 @@ public static class RuntimeTypeRegistry
         {
             s_typesByName.Clear();
             s_assembliesByName.Clear();
+            s_typeSet.Clear();
             s_types.Clear();
         }
     }
@@ -259,7 +294,7 @@ public static class RuntimeTypeRegistry
 
     private static void RegisterCore(Type type)
     {
-        if (!s_types.Contains(type))
+        if (s_typeSet.Add(type))
             s_types.Add(type);
 
         Assembly assembly = type.Assembly;

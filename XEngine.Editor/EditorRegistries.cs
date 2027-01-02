@@ -141,6 +141,8 @@ public static class EditorRegistries
         _importersByExt.Clear();
         _importersByName.Clear();
         _importerRegistrationProblems.Clear();
+        AssetPostprocessorPipeline.Clear();
+        AssetModificationProcessorPipeline.Clear();
 
         _componentIcons.Clear();
         _thumbnailGenerators.Clear();
@@ -194,6 +196,8 @@ public static class EditorRegistries
                 ScanPropertyEditor(type);
                 ScanAssetEditor(type);
                 ScanImporter(type);
+                AssetPostprocessorPipeline.ScanType(type);
+                AssetModificationProcessorPipeline.ScanType(type);
                 ScanComponentIcon(type);
                 ScanThumbnailGenerator(type);
                 ScanSceneViewEditor(type);
@@ -231,6 +235,8 @@ public static class EditorRegistries
         _sceneViewEditors.Sort((a, b) => a.Priority.CompareTo(b.Priority));
         _dropHandlers.Sort((a, b) => a.Order.CompareTo(b.Order));
         _settingsEntries.Sort((a, b) => a.Order.CompareTo(b.Order));
+        AssetPostprocessorPipeline.SortDiscovered();
+        AssetModificationProcessorPipeline.SortDiscovered();
 
         foreach (var del in _sceneSavedCallbacks) EditorSceneManager.OnSceneSaved += del;
         foreach (var del in _undoRedoCallbacks) Undo.OnUndoRedo += del;

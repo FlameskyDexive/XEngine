@@ -766,6 +766,8 @@ namespace XEngine.PaperUI
             GetOrCreateStyle(elementID).SetTransitionConfig(property, duration, easing);
         }
 
+        private readonly List<int> _stylesToRemove = new();
+
         /// <summary>
         /// Clean up styles at the end of a frame.
         /// </summary>
@@ -773,14 +775,18 @@ namespace XEngine.PaperUI
         {
             // Drop styles for elements that weren't present this frame. Per-frame reset now happens
             // when the element is (re)created (ElementStyle.BeginFrame), not here.
-            List<int> elementsToRemove = new List<int>();
+            // The root is created by BeginFrame, not the user element builder.
+            // Its style is live even in a frame with no UI.
+            _stylesToRemove.Clear();
             foreach (var kvp in _activeStyles)
             {
+                if (_rootElementIndex >= 0 && _elements[_rootElementIndex].ID == kvp.Key)
+                    continue;
                 if (!createdElements.Contains(kvp.Key))
-                    elementsToRemove.Add(kvp.Key);
+                    _stylesToRemove.Add(kvp.Key);
             }
 
-            foreach (var id in elementsToRemove)
+            foreach (var id in _stylesToRemove)
                 _activeStyles.Remove(id);
         }
 

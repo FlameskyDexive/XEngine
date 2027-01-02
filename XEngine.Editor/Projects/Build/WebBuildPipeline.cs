@@ -104,15 +104,18 @@ public class WebBuildPipeline : BuildPipeline
 
             Guid defaultSceneGuid = Guid.Empty;
             string? stagedAssetPayload = null;
+            string? mobileContent = null;
             IReadOnlyList<WebManagedAssemblyInput> userAssemblies = Array.Empty<WebManagedAssemblyInput>();
             IReadOnlyList<WebManagedTypeRoot> typeRoots = Array.Empty<WebManagedTypeRoot>();
             MiniGamePlatformDescriptor targetDescriptor = MiniGamePlatformRegistry.Get(profile.SubTarget);
+            int assetCount = 0;
+            bool webGpu = targetDescriptor.ResolveEffectiveWebGpu(profile.GraphicsMode == WebGraphicsMode.WebGpuWithWebGL2Fallback);
             WebResolvedFeatureManifest resolvedFeatures = BuildFeatureDetector.DetectWebFeatures(
                 profile.FeatureStrip,
                 collectedAssets: null,
                 project: null,
                 userAssemblies: null,
-                platformAllowsWebGpu: targetDescriptor.AllowWebGpu);
+                platformAllowsWebGpu: webGpu);
 
             if (context != null && EditorAssetBackend.Instance != null)
             {
@@ -123,12 +126,13 @@ public class WebBuildPipeline : BuildPipeline
                     progress,
                     assetBundleOnly: options.PackagingMode == AssetPackagingMode.AssetBundle);
 
+                assetCount = assets.AllAssets.Count;
                 resolvedFeatures = BuildFeatureDetector.DetectWebFeatures(
                     profile.FeatureStrip,
                     assets.AllAssets,
                     context.Project,
                     userAssemblies,
-                    platformAllowsWebGpu: targetDescriptor.AllowWebGpu);
+                    platformAllowsWebGpu: webGpu);
 
                 for (int i = 0; i < options.Scenes.Count; i++)
                 {
@@ -152,7 +156,7 @@ public class WebBuildPipeline : BuildPipeline
                     mappedRoots.Add(new WebManagedTypeRoot(collectedRoots.Types[i].AssemblyName, collectedRoots.Types[i].TypeName));
                 typeRoots = mappedRoots;
 
-                stagedAssetPayload = PrepareWebAssetPayload(context, profile, assets, defaultSceneGuid, resolvedFeatures, exportRoot, progress);
+                stagedAssetPayload = PrepareWebAssetPayload(context, profile, assets, defaultSceneGuid, resolvedFeatures, exportRoot, progress, out mobileContent);
             }
 
             WebPlayerProjectLayout layout = await WebPlayerProjectGenerator.GenerateAsync(
@@ -160,17 +164,32 @@ public class WebBuildPipeline : BuildPipeline
                     CreateOptions(profile, options.PackagingMode, defaultSceneGuid, userAssemblies, typeRoots, projectPath, resolvedFeatures),
                     cancellation)
                 .ConfigureAwait(false);
+            if (ActiveBuildReport is { } webReport)
+                BuildCallbackDispatcher.RunPostGenerateWebProject(layout.RootDirectory, webReport, cancellation);
 
             progress?.Log("[Web] Player sources written to " + layout.RootDirectory, 0.45f);
 
+            // A Browser player is compiled with browser exception handling and a browser
+            // host. It cannot also be deployed to a mini-game, which uses its own host,
+            // packaging and size budgets. Include the extra templates only on source export.
             IReadOnlyList<MiniGamePlatformDescriptor> activeMiniGameTargets = targetDescriptor.IsMiniGame
                 ? [targetDescriptor]
-                : [MiniGamePlatformRegistry.WeChat, MiniGamePlatformRegistry.Douyin];
+                : profile.OutputMode == WebOutputMode.ExportProject
+                    ? [MiniGamePlatformRegistry.WeChat, MiniGamePlatformRegistry.Douyin]
+                    : [];
 
             if (profile.OutputMode == WebOutputMode.ExportProject)
             {
                 if (stagedAssetPayload != null)
                 {
+                    if (profile.SubTarget == WebSubTarget.Browser)
+                        WebAssetPackager.DistributePayload(
+                            stagedAssetPayload,
+                            Path.Combine(layout.RootDirectory, "Player", "wwwroot"),
+                            Path.Combine(layout.RootDirectory, "cdn-remote"),
+                            WebAssetDeliveryMode.SubpackageOnly,
+                            profile.CdnBaseUrl,
+                            browserMobileContent: mobileContent);
                     HashSet<string>? startScenePaths = profile.AssetDeliveryMode == WebAssetDeliveryMode.FourTierSubpackageAndCdn
                         ? WebAssetPackager.CollectStartSceneRelativePaths(stagedAssetPayload, defaultSceneGuid)
                         : null;
@@ -219,6 +238,7 @@ public class WebBuildPipeline : BuildPipeline
                 return new BuildResult
                 {
                     Success = true,
+                    AssetCount = assetCount,
                     OutputPath = layout.RootDirectory,
                     Log = "Exported Web player project to " + layout.RootDirectory + " (" + profile.SubTarget + ")",
                     Duration = stopwatch.Elapsed,
@@ -282,7 +302,7 @@ public class WebBuildPipeline : BuildPipeline
                         CdnBaseUrl: profile.CdnBaseUrl,
                         DownloadTimeoutMs: profile.DownloadTimeoutMs,
                         MaxDevicePixelRatio: profile.MaxDevicePixelRatio,
-                        Descriptor: target,
+                        Descriptor: target with { AllowWebGpu = target.AllowWebGpu && resolvedFeatures.EnableWebGpu },
                         Splash: MiniGameSplashOptions.FromProfile(profile),
                         ProjectRoot: projectPath,
                         MaxLocalCacheBytes: profile.MaxLocalCacheBytes,
@@ -306,7 +326,8 @@ public class WebBuildPipeline : BuildPipeline
                     publish.WwwRootDirectory,
                     Path.Combine(layout.RootDirectory, "cdn-remote"),
                     WebAssetDeliveryMode.SubpackageOnly,
-                    profile.CdnBaseUrl);
+                    profile.CdnBaseUrl,
+                    browserMobileContent: mobileContent);
             }
             if (targetDescriptor.IsMiniGame)
             {
@@ -321,6 +342,7 @@ public class WebBuildPipeline : BuildPipeline
             return new BuildResult
             {
                 Success = true,
+                AssetCount = assetCount,
                 OutputPath = layout.RootDirectory,
                 Log = "Published " + publish.WwwRootDirectory + " (" + profile.SubTarget + ")",
                 Duration = stopwatch.Elapsed,
@@ -510,8 +532,10 @@ public class WebBuildPipeline : BuildPipeline
         Guid defaultSceneGuid,
         WebResolvedFeatureManifest features,
         string exportRoot,
-        BuildProgress? progress)
+        BuildProgress? progress,
+        out string? mobileContent)
     {
+        mobileContent = null;
         Project project = context.Project;
         ResolvedBuildOptions options = context.Options;
         string stagedRoot = Path.Combine(project.BuildTempPath, "WebAssets-" + Guid.NewGuid().ToString("N"));
@@ -537,16 +561,33 @@ public class WebBuildPipeline : BuildPipeline
             context.CacheStore,
             context.CacheSpec);
 
-        bool compressMeshes = context.CompressMeshVertexData;
-        _ = options.PackagingMode switch
+        void WriteContent(string destination, Dictionary<Guid, byte[]> overrides, bool handheld)
         {
-            AssetPackagingMode.LooseFiles => CopyLooseAssets(assets.AllAssets, contentDir, progress, textureOverrides, compressMeshes),
-            AssetPackagingMode.XEnginePak => PackAssets(assets.AllAssets, contentDir, options.MaxPakSizeMB, progress, textureOverrides, compressMeshes),
-            AssetPackagingMode.AssetBundle => PackAssetBundles(BuildTarget.Web, contentDir, progress, textureOverrides, packedAssetGuids: null, compressMeshes),
-            _ => throw new InvalidOperationException($"Unsupported Web asset packaging mode: {options.PackagingMode}"),
-        };
+            bool compressMeshes = context.CompressMeshVertexData;
+            _ = options.PackagingMode switch
+            {
+                AssetPackagingMode.LooseFiles => CopyLooseAssets(assets.AllAssets, destination, progress, overrides, compressMeshes, handheld: handheld),
+                AssetPackagingMode.XEnginePak => PackAssets(assets.AllAssets, destination, options.MaxPakSizeMB, progress, overrides, compressMeshes, handheld: handheld),
+                AssetPackagingMode.AssetBundle => PackAssetBundles(BuildTarget.Web, destination, progress, overrides, packedAssetGuids: null, compressMeshes, handheld),
+                _ => throw new InvalidOperationException($"Unsupported Web asset packaging mode: {options.PackagingMode}"),
+            };
 
-        GenerateManifest(Path.Combine(contentDir, "asset_manifest.bin"), assets.AllAssets, assets.ResourcesMap, defaultSceneGuid);
+            GenerateManifest(Path.Combine(destination, "asset_manifest.bin"), assets.AllAssets, assets.ResourcesMap, defaultSceneGuid);
+        }
+
+        // Only binary inputs differ. Reuse the imported textures and logical
+        // addresses, and keep the additional files out of mini-game exports.
+        if (profile.SubTarget == WebSubTarget.Browser &&
+            !string.IsNullOrWhiteSpace(profile.MobileBinaryVariant))
+        {
+            mobileContent = stagedRoot + "-mobile";
+            Directory.CreateDirectory(mobileContent);
+            var handheld = new Dictionary<Guid, byte[]>(textureOverrides);
+            BuildBinaryAssetVariants.MergeNamed(project, profile.MobileBinaryVariant, assets.AllAssets, handheld, progress);
+            WriteContent(mobileContent, handheld, handheld: true);
+        }
+        BuildBinaryAssetVariants.Merge(project, context.Profile, assets.AllAssets, textureOverrides, progress);
+        WriteContent(contentDir, textureOverrides, profile.SubTarget != WebSubTarget.Browser);
         ExportSettings(context, settingsDir, progress);
 
         if (profile.TextureVariantMode == WebTextureVariantMode.MultiVariantCdn)
@@ -563,11 +604,21 @@ public class WebBuildPipeline : BuildPipeline
 
         progress?.Log("[Web] Compiling offline WebGL2 (GLSL ES 3.00) shader variants...", 0.25f);
         VulkanShaderVariantCollection variants = WebGL2ShaderVariantCollector.CollectForBuild(assets.AllAssets);
-        IReadOnlyList<ShaderArtifactBuildSelection> selections = WebGL2ShaderVariantCollector.CreateArtifactSelections(variants, features);
+        var selections = new List<ShaderArtifactBuildSelection>(WebGL2ShaderVariantCollector.CreateArtifactSelections(variants, features));
+        if (features.EnableWebGpu)
+        {
+            // Start from the full variant set: the WebGL2 filter removes compute, VG and GI.
+            progress?.Log("[Web] Compiling WebGPU WGSL variants alongside the WebGL2 fallback...", 0.27f);
+            foreach (var variant in VulkanShaderVariantCollector.CollectForBuild(
+                         assets.AllAssets, usePrimitiveFallbacks: features.Mode == WebFeatureStripMode.Auto).Descriptors)
+                selections.Add(new(variant.ShaderAssetGuid, variant.PassName,
+                    GraphicsBackend.WebGPU, variant.CanonicalKeywordSet));
+        }
         if (selections.Count > 0)
         {
+            progress?.Log($"[Web] Preparing {selections.Count} offline shader variants.", 0.28f);
             if (!ShaderImporter.CompileArtifactSelections(project, selections, allowMissingIndex: true, cancellation: progress?.CancellationToken ?? default))
-                throw new InvalidOperationException("Failed to compile collected WebGL2 shader variants.");
+                throw new InvalidOperationException("Failed to compile collected Web shader variants.");
 
             var selectedShaderGuids = new HashSet<Guid>();
             for (int i = 0; i < selections.Count; i++)
@@ -581,20 +632,16 @@ public class WebBuildPipeline : BuildPipeline
                     selectedShaderGuids,
                     rawShadersDir,
                     includeBuiltInShaders: false,
-                    targetBackend: GraphicsBackend.WebGL2,
+                    targetBackend: features.EnableWebGpu ? null : GraphicsBackend.WebGL2,
                     selections: selections);
-                // .NET browser-wasm does not ship native libbrotli (BrotliDecoder throws
-                // PlatformNotSupportedException). Write a ZIP/Deflate shaders.xshaderpack so
-                // ShaderPackArchive.OpenProvider selects ZipAssetStreamProvider on Web/MiniGame.
+                // browser-wasm lacks native Brotli. Group related variants into
+                // bounded zlib blocks so the mini-game startup package does not
+                // pay for a separate compression dictionary per shader.
                 if (Directory.Exists(shadersDir))
                     Directory.Delete(shadersDir, recursive: true);
                 Directory.CreateDirectory(shadersDir);
-                string zipPackPath = Path.Combine(shadersDir, XEngine.Runtime.RHI.Shaders.ShaderPackArchive.DefaultFileName);
-                System.IO.Compression.ZipFile.CreateFromDirectory(
-                    rawShadersDir,
-                    zipPackPath,
-                    System.IO.Compression.CompressionLevel.SmallestSize,
-                    includeBaseDirectory: false);
+                string packPath = Path.Combine(shadersDir, XEngine.Runtime.RHI.Shaders.ShaderPackArchive.DefaultFileName);
+                XEngine.Runtime.RHI.Shaders.ShaderPackArchive.WriteZLibFromDirectory(rawShadersDir, packPath);
             }
             finally
             {
@@ -628,6 +675,7 @@ public class WebBuildPipeline : BuildPipeline
                 : profile.ApplicationId,
             ApplicationLabel = productName,
             SubTarget = profile.SubTarget,
+            IncludeMiniGameTemplates = profile.OutputMode == WebOutputMode.ExportProject,
             WasmEnableSIMD = simd,
             CanvasSelector = string.IsNullOrWhiteSpace(profile.CanvasSelector)
                 ? "#canvas"

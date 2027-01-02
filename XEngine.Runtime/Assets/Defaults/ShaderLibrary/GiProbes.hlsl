@@ -37,6 +37,7 @@
 #define XENGINE_SCREEN_SPACE_IRRADIANCE_SAMPLER_REGISTER s35
 #endif
 
+#ifndef XENGINE_WEBGPU
 Texture2D _GiIrradianceAtlas : register(XENGINE_GI_IRRADIANCE_ATLAS_TEXTURE_REGISTER);
 #if !defined(XENGINE_METAL) && !defined(XENGINE_D3D11)
 SamplerState _GiIrradianceAtlasSampler : register(XENGINE_GI_IRRADIANCE_ATLAS_SAMPLER_REGISTER);
@@ -51,6 +52,7 @@ SamplerState _GiProbeMomentsSampler : register(XENGINE_GI_PROBE_MOMENTS_SAMPLER_
 Texture2D _GiProbeData : register(XENGINE_GI_PROBE_DATA_TEXTURE_REGISTER);
 #if !defined(XENGINE_METAL) && !defined(XENGINE_D3D11)
 SamplerState _GiProbeDataSampler : register(XENGINE_GI_PROBE_DATA_SAMPLER_REGISTER);
+#endif
 #endif
 Texture2D _ScreenSpaceIrradianceTexture : register(XENGINE_SCREEN_SPACE_IRRADIANCE_TEXTURE_REGISTER);
 #if !defined(XENGINE_METAL) && !defined(XENGINE_D3D11)
@@ -76,7 +78,7 @@ float3 SampleScreenSpaceIrradiance(float2 screenPosition)
 // True while the dynamic irradiance volume is bound and sampling (data-texture flag).
 bool GiProbesActive()
 {
-#ifdef XENGINE_WEBGL2
+#if defined(XENGINE_WEBGL2) || defined(XENGINE_WEBGPU)
     return false;
 #else
     return _GiProbeData.Load(int3(1, 0, 0)).w > 0.5;
@@ -105,7 +107,7 @@ float3 GiOctDecode(float2 e)
 float3 GiSampleProbe(int3 probeCell, float3 probeWorld, float3 worldPos, float3 worldNormal,
                      float3 counts, float tilesPerRow, float tileUV)
 {
-#ifdef XENGINE_WEBGL2
+#if defined(XENGINE_WEBGL2) || defined(XENGINE_WEBGPU)
     return 0.0.xxx;
 #else
     uint probeIndex = (uint)(probeCell.x + probeCell.y * (int)counts.x + probeCell.z * (int)counts.x * (int)counts.y);
@@ -119,7 +121,7 @@ float3 GiSampleProbe(int3 probeCell, float3 probeWorld, float3 worldPos, float3 
 
 float3 SampleGiProbes(float3 worldPos, float3 worldNormal)
 {
-#ifdef XENGINE_WEBGL2
+#if defined(XENGINE_WEBGL2) || defined(XENGINE_WEBGPU)
     return 0.0.xxx;
 #else
     float4 t0 = _GiProbeData.Load(int3(0, 0, 0));

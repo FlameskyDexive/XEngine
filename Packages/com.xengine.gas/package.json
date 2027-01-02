@@ -1,0 +1,24 @@
+{
+  "name": "com.xengine.gas",
+  "version": "0.3.0",
+  "displayName": "Game Ability System (GAS)",
+  "description": "Data-driven combat and gameplay ability framework for XEngine: hierarchical ref-counted GameplayTags, deterministic AttributeSets & Aggregators, GameplayEffects with MMC/GEEC/Stacking/Expiration, XTask-powered Abilities & TimelineAbilities, GameplayCues, and native OrigamiUI editor tools. Official optional package: listed in Package Manager, not mounted until installed.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "documentationUrl": "Documentation~/index.md",
+  "changelogUrl": "CHANGELOG.md",
+  "licensesUrl": "LICENSE.md",
+  "supportedPlatforms": ["Windows", "Linux", "MacOS", "Android", "HarmonyOS", "iOS", "Web"],
+  "license": "MIT",
+  "keywords": ["xengine", "gas", "gameplay-ability-system", "combat", "abilities", "attributes", "gameplay-tags", "buffs", "rpg"],
+  "dependencies": {},
+  "samples": [
+    {
+      "displayName": "Arena Combat Demo",
+      "description": "Playable 3D combat arena demonstrating combo TimelineAbilities, XTask charged slam, stacking burn with overflow explosion, GEEC damage formula, dispel/immunity buffs, expiration bombs, and passive GameplayEvent triggers.",
+      "path": "Samples~/ArenaCombat"
+    }
+  ]
+}

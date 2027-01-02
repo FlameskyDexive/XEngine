@@ -16,7 +16,7 @@ internal static class WebGPUFormats
     public static int BytesPerPixel(TextureImageFormat format) => format switch
     {
         TextureImageFormat.Color4b or TextureImageFormat.Color4bSrgb => 4,
-        TextureImageFormat.Byte => 1,
+        TextureImageFormat.Byte or TextureImageFormat.R8Unorm => 1,
         TextureImageFormat.Short => 2,
         TextureImageFormat.Short2 => 4,
         TextureImageFormat.Short3 => 6,
@@ -54,6 +54,48 @@ internal static class WebGPUFormats
         return XEngine.Runtime.Resources.Texture.GetDataSize(format, width, height);
     }
 
+    // Queue writes consume tightly packed texel rows or block rows. Encoder
+    // readback additionally aligns the pitch, but copies the same extent.
+    internal readonly record struct CopyLayout(uint Width, uint Height, uint RowBytes, uint Rows)
+    {
+        internal int Size(uint layers = 1) => checked((int)((ulong)RowBytes * Rows * layers));
+    }
+
+    internal static CopyLayout GetCopyLayout(TextureImageFormat format, uint width, uint height,
+        uint x = 0, uint y = 0)
+    {
+        if (width == 0 || height == 0)
+            throw new ArgumentOutOfRangeException(width == 0 ? nameof(width) : nameof(height));
+        if (!IsCompressed(format))
+            return new(width, height, checked(width * (uint)BytesPerPixel(format)), height);
+
+        var (bw, bh) = Resources.Texture.GetCompressedBlockDimensions(format);
+        if (x % bw != 0 || y % bh != 0)
+            throw new ArgumentException("Compressed copy origins must be block-aligned.");
+        // The last 2x2 and 1x1 levels of an ETC2 chain each occupy one
+        // entire block. ASTC 6x6 must not use a power-of-two align helper.
+        uint columns = (width - 1) / bw + 1;
+        uint rows = (height - 1) / bh + 1;
+        return new(checked(columns * bw), checked(rows * bh),
+            checked(columns * (uint)CompressedBlockBytes(format)), rows);
+    }
+
+    internal static void CheckStorage(TextureImageFormat format, uint width, uint height, uint levels,
+        bool supportsEtc2, bool supportsAstc)
+    {
+        if (width == 0 || height == 0 ||
+            levels == 0 || levels > 1 + System.Numerics.BitOperations.Log2(Math.Max(width, height)))
+            throw new ArgumentException("Invalid WebGPU texture dimensions or mip count.");
+        if (!IsCompressed(format)) return;
+        bool etc2 = format is TextureImageFormat.Etc2Rgb8 or TextureImageFormat.Etc2Rgba8
+            or TextureImageFormat.Etc2Rgb8Srgb or TextureImageFormat.Etc2Rgba8Srgb;
+        if (!(etc2 ? supportsEtc2 : supportsAstc))
+            throw new NotSupportedException($"WebGPU device did not enable {format} texture compression.");
+        var (bw, bh) = Resources.Texture.GetCompressedBlockDimensions(format);
+        if (width % bw != 0 || height % bh != 0)
+            throw new ArgumentException($"WebGPU {format} base dimensions must be multiples of {bw}x{bh}.");
+    }
+
     public static bool IsDepth(TextureImageFormat format) =>
         format is TextureImageFormat.Depth16f
             or TextureImageFormat.Depth24f
@@ -74,7 +116,7 @@ internal static class WebGPUFormats
     {
         TextureImageFormat.Color4b => WGPUTextureFormat.RGBA8Unorm,
         TextureImageFormat.Color4bSrgb => WGPUTextureFormat.RGBA8UnormSrgb,
-        TextureImageFormat.Byte => WGPUTextureFormat.R8Unorm,
+        TextureImageFormat.Byte or TextureImageFormat.R8Unorm => WGPUTextureFormat.R8Unorm,
         TextureImageFormat.Float => WGPUTextureFormat.R32Float,
         TextureImageFormat.Float2 => WGPUTextureFormat.RG32Float,
         TextureImageFormat.Float4 => WGPUTextureFormat.RGBA32Float,

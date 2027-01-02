@@ -258,6 +258,20 @@ public sealed class AnimationClip : EngineObject, ISerializable
 
     public void Deserialize(EchoObject value, SerializationContext ctx)
     {
+        EnsureNotDisposed();
+
+        // Clear all existing collections and optional flags so DeserializeInto cleanly replaces
+        // state on an existing clip (e.g., Undo/Redo) instead of appending duplicate tracks.
+        _bones.Clear();
+        _boneMap.Clear();
+        _isHumanoid = false;
+        _humanoidSourceLegLength = 0f;
+        _muscleCurves.Clear();
+        _blendShapes.Clear();
+        _genericCurves.Clear();
+        _spriteTracks.Clear();
+        _events.Clear();
+
         Name = value.Get("Name")?.StringValue ?? "Animation";
         Duration = value.Get("Duration")?.FloatValue ?? 0;
         TicksPerSecond = value.Get("TicksPerSecond")?.FloatValue ?? 1;

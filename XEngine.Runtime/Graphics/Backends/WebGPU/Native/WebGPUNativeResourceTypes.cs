@@ -5,6 +5,25 @@ using System.Runtime.InteropServices;
 
 namespace XEngine.Runtime.Backends.WebGPU.Native;
 
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct WGPUComputeState
+{
+    public WGPUChainedStruct* nextInChain;
+    public nint module;
+    public WGPUStringView entryPoint;
+    public nuint constantCount;
+    public nint constants;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct WGPUComputePipelineDescriptor
+{
+    public WGPUChainedStruct* nextInChain;
+    public WGPUStringView label;
+    public nint layout;
+    public WGPUComputeState compute;
+}
+
 /// <summary>
 /// Blittable resource / pipeline structs from unified <c>webgpu.h</c> (wgpu-native v29.0.1.1).
 /// Layout must match the vendored header; tests lock the win-x64 sizes.

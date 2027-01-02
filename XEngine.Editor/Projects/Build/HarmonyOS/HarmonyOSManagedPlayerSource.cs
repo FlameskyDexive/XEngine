@@ -260,6 +260,25 @@ internal static class HarmonyOSManagedPlayerSource
                     }
                 }
 
+                [UnmanagedCallersOnly(EntryPoint = "xengine_player_set_safe_area_insets", CallConvs = [typeof(CallConvCdecl)])]
+                internal static void SetSafeAreaInsets(
+                    void* player,
+                    int left,
+                    int top,
+                    int right,
+                    int bottom,
+                    int viewWidth,
+                    int viewHeight)
+                {
+                    if (!TryGetState(player, out PlayerState? state))
+                        return;
+                    try { state.Host.UpdateSafeAreaInsets(left, top, right, bottom, viewWidth, viewHeight); }
+                    catch (Exception exception)
+                    {
+                        state.ReportFailure("safe area update", exception);
+                    }
+                }
+
                 // Soft keyboard bridge (ABI v9). ArkTS owns a 1px TextInput that gives the system IME an
                 // editor; the engine keeps drawing its own field on the XComponent.
                 [UnmanagedCallersOnly(EntryPoint = "xengine_player_set_text_input", CallConvs = [typeof(CallConvCdecl)])]

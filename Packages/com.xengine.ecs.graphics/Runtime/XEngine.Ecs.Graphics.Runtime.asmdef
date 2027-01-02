@@ -1,0 +1,15 @@
+{
+  "name": "XEngine.Ecs.Graphics.Runtime",
+  "references": [
+    "XEngine.Runtime",
+    "XEngine.Collections.Runtime",
+    "XEngine.Jobs.Runtime",
+    "XEngine.Ecs.Runtime",
+    "XEngine.Mathematics.Runtime"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": true,
+  "autoReferenced": false,
+  "overrideReferences": false
+}

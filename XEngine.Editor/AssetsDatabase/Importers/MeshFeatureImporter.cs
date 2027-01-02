@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Generic;
 
 using XEngine.Echo;
 using XEngine.Runtime;
 using XEngine.Runtime.MeshFeatures;
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.VirtualGeometry;
 
 namespace XEngine.Editor.Importers;
 
@@ -20,9 +22,15 @@ public static class MeshFeatureImporter
     /// across reimports.
     /// </summary>
     public static void GenerateAll(Mesh mesh, EchoObject? settings, ImportContext ctx)
+        => Generate(mesh, settings, ctx, null, allowVirtualGeometry: true);
+
+    internal static VirtualGeometryData? Generate(Mesh mesh, EchoObject? settings, ImportContext ctx,
+        HashSet<string>? modelIds, bool allowVirtualGeometry)
     {
+        VirtualGeometryData? geometry = null;
         foreach (var spec in MeshFeatureRegistry.Specs)
         {
+            if (spec.FeatureType == typeof(VirtualGeometryData) && !allowVirtualGeometry) continue;
             EngineObject? feature;
             try
             {
@@ -37,7 +45,20 @@ public static class MeshFeatureImporter
             if (feature == null) continue;
 
             string meshName = string.IsNullOrEmpty(mesh.Name) ? "Mesh" : mesh.Name;
-            ctx.AddSubAsset($"{meshName}_{spec.Key}", feature);
+            string displayName = $"{meshName}_{spec.Key}";
+            string id = displayName;
+            if (modelIds != null)
+            {
+                // A mesh is a sibling of its features in an imported model. Authored mesh
+                // names can repeat or even match the name of another mesh's feature.
+                string preferred = $"{ctx.GetStableSourceId(mesh)}_{spec.Key}";
+                id = preferred;
+                int suffix = 1;
+                while (!modelIds.Add(id)) id = $"{preferred}_{suffix++}";
+            }
+            ctx.AddSubAsset(id, displayName, feature);
+            if (feature is VirtualGeometryData baked) geometry = baked;
         }
+        return geometry;
     }
 }

@@ -8,13 +8,13 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Release](https://img.shields.io/badge/release-V1.2.7f1-blue?style=flat-square)](#-项目状态)
+[![Release](https://img.shields.io/badge/release-V1.3.0f1-blue?style=flat-square)](#-项目状态)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-11.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
 [![Language](https://img.shields.io/badge/language-C%23-239120?style=flat-square)](https://learn.microsoft.com/dotnet/csharp/)
 [![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20D3D11%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-图形与渲染)
 
-🎉 **V1.2.7f1（XHub 0.1.6）—— MIT 协议正式开源，完整支持微信 / 抖音小游戏实机链路、CLI/MCP 实时场景编辑与 XHub 安装续传 / 游戏库。**
+🎉 **V1.3.0f1（XHub 0.1.6）—— 正式上线对标虚幻引擎 Nanite / Lumen 的下一代世界渲染管线（Virtual Geometry 分页流送 + Surface Cache GI）、完整 DOTS 数据导向技术栈（14 个公开包），以及 58 个公开第一方包生态。**
 
 </div>
 
@@ -38,9 +38,31 @@
 
 ---
 
+### 🎬 实机渲染演示（Paris Streets）
+
+<img src="docs/readme/paris-streets-preview.gif" width="100%" alt="XEngine Paris Streets 实机渲染预览 —— 实时全局光照、几何簇与高细节材质" />
+
+<div align="center"><sub>XEngine Paris Streets 实机演示预览 · 1920×1080 超清关键帧（30 帧 · 192 色） · 实时全局光照、几何簇与高细节材质</sub></div>
+
+> 📺 **[前往 Bilibili 观看完整 1080p60 实机演示视频（BV1Ky2SzJEVA）](https://www.bilibili.com/video/BV1Ky2SzJEVA/)**
+>
+> <sub>说明：GitHub README 会过滤外部 <code>&lt;iframe&gt;</code>，Bilibili 外链无法直接在 GitHub 主页内嵌播放；以上高清 GIF 为全片预览，点击链接观看完整 1080p60 原画视频。</sub>
+
+---
+
 <img src="docs/readme/xengine-lvbu.gif" width="100%" alt="XEngine 吕布实机演示 —— 高清 3D 渲染与战斗表现" />
 
 <div align="center"><sub>XEngine 实机演示 · 高清 3D 渲染与角色战斗表现</sub></div>
+
+---
+
+### 🧊 DOTS 大世界体素演示（[`com.xengine.dots.voxelworld`](Packages/com.xengine.dots.voxelworld/)）
+
+<img src="docs/readme/dots-voxelworld-demo.gif" width="100%" alt="XEngine DOTS 大世界体素演示 —— 20 生物群系滑翔飞行、昼夜光照切换与海量 ECS 实体" />
+
+<div align="center"><sub>XEngine DOTS 大世界体素压测演示（Vulkan · 20 生物群系滑翔 · 昼夜 / 点光 / 熔岩切换） · 无托管 <code>VoxelSlabPool</code>（99.6%+ 复用）、AVX2 地形生成与双层视锥剔除、并行 Greedy Meshing 与 4 角 AO · R=32 最高 105M+ 体素 / 85k+ ECS 实体 / <code>0 B/帧</code> 稳态分配</sub></div>
+
+> 📦 **[查看 `com.xengine.dots.voxelworld` 包说明与运行模式](Packages/com.xengine.dots.voxelworld/README.md)** · **[全部 DOTS 14 包清单 → `docs/packages.md`](docs/packages.md)**
 
 ---
 
@@ -96,8 +118,8 @@ public class Spinner : MonoBehaviour
 }
 ```
 
-**规模：** 约 63 万行第一方 C#（含内置 `ThirdParty/` 共约 95 万行）、4,200 个 C# 文件与 38 个内置包。
-完整模块清单见 **[docs/features.zh-CN.md](docs/features.zh-CN.md)**。
+**规模：** 约 63 万行第一方 C#（含内置 `ThirdParty/` 共约 95 万行）、4,200 个 C# 文件与 58 个内置/公开可选包（4 个默认内置 + 54 个按需安装）。
+完整模块清单见 **[docs/features.zh-CN.md](docs/features.zh-CN.md)**，全部包介绍与 Unity 生态映射见 **[docs/packages.md](docs/packages.md)**。
 
 ## ✨ 核心亮点
 
@@ -114,23 +136,6 @@ public class Spinner : MonoBehaviour
   （PR0001–PR0011）、性能基准工程、字节级截图回归。
 - 🧱 **自包含的第三方依赖** —— 配套库以源码内置 `ThirdParty/`；NuGet 依赖仅来自
   nuget.org，无私有包源。
-
-## 📸 画廊
-
-| 帧调试器 | Game 视图 + 渲染统计 |
-|:-:|:-:|
-| <img src="docs/readme/frame-debugger.png" width="100%" alt="帧调试器" /> | <img src="docs/readme/game-view-stats.png" width="100%" alt="带渲染统计的 Game 视图" /> |
-| 事件树、渲染目标通道预览、逐事件渲染状态。 | 全高清 Game 视图，含 draws / batches / tris / 灯光 / 阴影 Pass 分解。 |
-
-| Spine 运行时 | Timeline · 包管理器 |
-|:-:|:-:|
-| <img src="docs/readme/spine-demo.png" width="100%" alt="编辑器中运行的 Spine 骨骼动画" /> | <img src="docs/readme/timeline-packages.jpg" width="100%" alt="Timeline 与包管理器窗口" /> |
-| 编辑器中播放的 Spine 骨骼 2D 动画。 | 带信号的多轨过场编辑，旁边是包管理器。 |
-
-| Animator + 动画工作流 | 设备模拟器 · 后端切换 |
-|:-:|:-:|
-| <img src="docs/readme/animator-window.jpg" width="100%" alt="Animator 窗口与场景、Game、Inspector 停靠" /> | <img src="docs/readme/device-simulator.png" width="100%" alt="编辑器内设备模拟器" /> |
-| Animator 状态机与 Scene、Game、Hierarchy、Inspector 停靠。 | 真机分辨率预览带安全区；在偏好设置或 `--graphics=vulkan\|d3d12\|d3d11\|opengl` 切换后端。 |
 
 ## 🌍 平台支持
 
@@ -150,10 +155,6 @@ Linux 使用 Vulkan，macOS 可选 Metal 或 Vulkan。选择 **自动检测** �
 使用 Metal，其余情况使用 Vulkan。如果既找不到匹配的预编译运行库，也找不到引擎源码，构建日志会提示
 播放器将使用编辑器的完整运行库，可能包含额外的图形后端。
 
-| 鸿蒙 6.1 真机 | Android arm64 | 微信开发者工具（早期基线） |
-|:-:|:-:|:-:|
-| <img src="docs/readme/harmonyos-device.jpg" width="100%" alt="XEngine 应用运行于鸿蒙 6.1 设备" /> | <img src="docs/readme/android-run.png" width="100%" alt="XEngine 运行于 Android（Vulkan + 实时阴影）" /> | <img src="docs/readme/wechat-cube.png" width="100%" alt="微信开发者工具中的 XEngine 渲染" /> |
-
 ## 🧱 架构
 
 ```
@@ -164,7 +165,7 @@ XEngine.sln                            # 缩略图 —— 打开可见完整工�
 ├── Installer/                         # Windows 安装器脚本
 ├── Tools/                             # Analyzers · Ai.Host (MCP CLI) · Ai.Server · Ai.Gateway ·
 │                                      # Data.Provenance · PackageRegistry · Benchmarks · ffmpeg · 平台工具链
-├── Packages/                          # 38 个第一方包（com.xengine.*）
+├── Packages/                          # 58 个内置与公开可选包（详见 docs/packages.md）
 ├── ThirdParty/                        # 内置源码：Echo · Vector · Paper/Origami · Quill/Scribe ·
 │                                      # Clay · Photonic/Unwrapper · Jitter2 · Slang · Rosetta · DotRecast
 ├── Libraries/                         # 按 RID 的原生库（FFmpeg、miniaudio）
@@ -195,10 +196,7 @@ NuGet 依赖来自 nuget.org，配套库以源码形式内置 `ThirdParty/`。
 
 ## 📌 项目状态
 
-**V1.2.7f1（XHub 0.1.6）—— 正式开源版本。** 运行时、编辑器、渲染器（含 D3D11 兼容回退与硬件光追管线）、
-微信 / 抖音小游戏（M1–M8 全链路）、物理、音频、动画、UI、资产管线、独立打包、崩溃上报与 AI 工具链均已开源
-（测试工程暂不随公开源码快照分发）。XHub 0.1.5 新增「游戏库」展示页、免 API 限流在线发行列表拉取、
-自更新蓝点提示以及对齐 Unity Hub 的项目引擎版本切换（红/黄感叹号提示）。
+**V1.3.0f1（XHub 0.1.6）—— 正式开源版本（Stable）。** 重点落地**Virtual Geometry 虚拟几何体分页流送 + Surface Cache GI 实时全局光照**（对标虚幻引擎 Nanite / Lumen，见 **[docs/world-rendering.md](docs/world-rendering.md)**）以及**完整 DOTS 数据导向技术栈（14 个公开包 + 零开销 `EcsLoopHooks` + 零分配 `delegate*` Job 调度器）**；同步新增 Profiler 2.0、Memory Profiler、多场景 `SceneManager`、Prefab Variants、无头 CLI 截图与 `localsql` / `savesystem` / `tile3d` / `xtween` / `gas` 等共 58 个公开包（见 **[docs/packages.md](docs/packages.md)**）。
 
 ## 🧭 路线图
 
@@ -206,21 +204,25 @@ NuGet 依赖来自 nuget.org，配套库以源码形式内置 `ThirdParty/`。
 |---|---|
 | **渲&nbsp;染** | Metal 播放器（macOS / iOS 真机矩阵）、动态分辨率与热适配、FSR 超分着色器、GLES3 移动端调优；AAA 级实时渲染见下表 |
 | **平&nbsp;台** | 鸿蒙 Beta 验收、更多厂商快游戏（OPPO / vivo / 小米 / 华为 / 荣耀）真机验收、iOS 签名安装与真机生命周期矩阵（待 Mac 实机验证） |
-| **玩&nbsp;法** | 已上线运行时 IK / 重定向、AvatarMask、行为树与可视化脚本（NodePlay 包）；下一步：GPU 实例化群体动画 |
-| **网&nbsp;络** | 多人运行时（`NetworkManager` / `NetworkBehaviour`、可插拔传输层）—— 设计阶段 |
-| **数&nbsp;据** | 编址内容加载（目录 / 地址解析）—— 设计阶段；分组收集与远程 CDN 下载已上线 |
-| **工&nbsp;具** | Project Auditor、Recorder、编辑器内版本控制（暂存 / 提交 / 差异视图） |
-| **性&nbsp;能** | ECS 评估、NativeAOT + 内建函数作为 Burst 等价物；面向数据并行的 Job 系统已上线 |
+| **玩&nbsp;法** | 已上线运行时 IK / 重定向、AvatarMask、行为树与可视化脚本（NodePlay 0.2.0）、GAS 0.3.0、GPU 实例化群体动画包 |
+| **网&nbsp;络** | 公共 WebSocket / TCP / UDP 游戏网络 API 已上线；XEngine 版 ET 服务器框架见 **[ET-XEngine](https://github.com/FlameskyDexive/ET-XEngine)**；多人运行时（`NetworkManager` / `NetworkBehaviour`）—— 设计阶段 |
+| **数&nbsp;据** | 编址内容加载（目录 / 地址解析）—— 设计阶段；分组收集、远程 CDN 下载、Excel 导表、本地化与 LocalSQL / SaveSystem 已上线 |
+| **工&nbsp;具** | Profiler 2.0、Memory Profiler、Frame Debugger 与 Build Report 已上线；下一步：Project Auditor、Recorder、编辑器内版本控制 |
+| **性&nbsp;能** | DOTS 14 个核心/示例包、零分配 Job 调度器与 `DOTS0001–0005` 分析器已上线；下一步：深度 NativeAOT / SIMD 调优 |
 
 ### 🔜 AAA 级实时渲染 —— 对标虚幻引擎 Nanite / Lumen
 
 | | Virtual Geometry（对标 Nanite） | 实时全局光照（对标 Lumen） |
 |---|---|---|
-| **已有** | 导入期聚类 + 自动渐进 LOD（免手工 LOD 链）、按视图 / 实例的屏幕空间误差选择、GPU 计算剔除 + 间接绘制（全后端 CPU 回退）、粗簇阴影 | 免烘焙动态 GI（SSGI + 探针体，六个后端）、硬件光追（阴影 / AO / 反射 / RTGI / 路径追踪，计算回退） |
-| **即&nbsp;将&nbsp;支&nbsp;持** | Metal 上的 GPU 驱动渲染路径 | 世界空间辐射率缓存（SurfaceCache GI 收尾） |
-| **规&nbsp;划&nbsp;中** | 多绘制间接、按簇分块流送、蒙皮网格虚拟化、Hi-Z 遮挡剔除 | 多 bounce GI、半透明受光 |
+| **已有** | 层次化网格簇烘焙与属性感知简化、`XVBATCH1`/`XVBATCH2` 区域化批次、`Content/WorldPages` 分页流送、预通深度剔除、桌面/移动端/WebGPU `WorldBudget` 自适应预算、可选 ETC2 图集分页 | 视口无关追踪网格与 `GiMethod.SurfaceCache` 世界空间表面缓存 GI（含 Environment 面板控制与间接光调试视图）、硬件光追（DXR 1.1 / VK_KHR_ray_query / Metal 2.4+）与全后端计算 BVH 回退、WebGPU 3D 光照体 |
+| **即&nbsp;将&nbsp;支&nbsp;持** | Metal 桌面端 GPU 驱动路径与真机回归矩阵 | 多 bounce 间接光持续调优 |
+| **规&nbsp;划&nbsp;中** | 蒙皮网格虚拟化、Hi-Z 层次遮挡进一步加速 | 半透明受光与更多动态光照场景 |
 
 明确不做：XR/AR/VR、云游戏服务、遗留废弃技术栈。
+
+## 🌐 服务器框架生态
+
+- **[FlameskyDexive/ET-XEngine](https://github.com/FlameskyDexive/ET-XEngine)** —— 基于 XEngine 与 `.NET 11` 的 **ET11 完整迁移版服务器/网络框架**，支持状态同步与帧同步，适合联网游戏与前后端一体开发。
 
 ## 🤝 参与贡献
 
@@ -261,6 +263,14 @@ Mark Saba · Chandler Cox · EJTP · Paolo · Kouame Benoit Junior Augustin
 XEngine 以 **MIT 协议**发布 —— 见 [LICENSE](LICENSE)。它衍生自 Prowl Game Engine（MIT），并内置其
 Anthology 配套库与 Slang 编译器原生库（MIT）；上游声明完整保留于
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+## 💬 交流群
+
+欢迎加入 XEngine QQ 交流群（群号：**`1106962336`**）：
+
+<div align="center">
+  <img src="docs/readme/qq-group.png" width="230" alt="XEngine QQ 交流群 1106962336" />
+</div>
 
 ---
 

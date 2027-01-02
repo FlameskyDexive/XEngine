@@ -37,6 +37,31 @@ public class GraphicsBuffer : IDisposable
         SizeInBytes = (uint)initialData.Length;
         Handle = 0;
 
+        // WASM shares its linear heap with both the command payload and the
+        // mapped range returned by WebGPU. A large initial buffer can otherwise
+        // occupy three times its size, exceeding WASM32 during scene startup.
+        const int batchBytes = 4 << 20;
+        if (OperatingSystem.IsBrowser() && initialData.Length > batchBytes &&
+            Graphics.BackendDevice?.Backend == RHI.GraphicsBackend.WebGPU)
+        {
+            using (var create = Graphics.GetCommandBuffer("GraphicsBuffer.Allocate"))
+            {
+                create.EncodeCreateBuffer(this, dynamic, ReadOnlySpan<byte>.Empty);
+                Graphics.SubmitAndWait(create);
+            }
+            // Separate submissions let every block reuse the same transient
+            // page. Only the final block needs queue-write alignment padding.
+            for (int offset = 0; offset < initialData.Length;)
+            {
+                int count = Math.Min(batchBytes, initialData.Length - offset);
+                using var upload = Graphics.GetCommandBuffer("GraphicsBuffer.Upload");
+                upload.UpdateBuffer<byte>(this, initialData.Slice(offset, count), (uint)offset);
+                Graphics.SubmitAndWait(upload);
+                offset += count;
+            }
+            return;
+        }
+
         using var cmd = Graphics.GetCommandBuffer("GraphicsBuffer.Create");
         cmd.EncodeCreateBuffer(this, dynamic, initialData);
         Graphics.Submit(cmd);

@@ -1,0 +1,24 @@
+{
+  "name": "com.xengine.xtween",
+  "version": "0.1.0",
+  "displayName": "XTween",
+  "description": "Zero-allocation, XTask-aware tweening engine for XEngine. Animate Transforms, GameObjects, Material properties, Camera, Light, AudioSource, CanvasGroup, RectTransform, and arbitrary numeric/vector/color/string values with easing curves, sequences, loops, punch/shake effects, playback controls, and automatic disposal linking. Official optional package.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "documentationUrl": "Documentation~/index.md",
+  "changelogUrl": "CHANGELOG.md",
+  "licensesUrl": "LICENSE.md",
+  "supportedPlatforms": ["Windows", "Linux", "MacOS", "Android", "HarmonyOS", "iOS", "Web"],
+  "license": "MIT",
+  "keywords": ["xengine", "xtween", "tween", "animation", "easing", "sequence", "xtask"],
+  "dependencies": {},
+  "samples": [
+    {
+      "displayName": "Basic Showcase",
+      "description": "Demonstrates moving a Transform while fading a Material color in parallel, then scaling up on arrival with automatic GameObject lifecycle linking.",
+      "path": "Samples~/BasicDemo"
+    }
+  ]
+}

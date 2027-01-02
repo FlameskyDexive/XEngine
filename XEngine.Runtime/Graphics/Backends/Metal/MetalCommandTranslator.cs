@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 using XEngine.Runtime.Backends.Metal.Native;
+using XEngine.Runtime.Rendering;
 using XEngine.Runtime.RHI;
 using XEngine.Runtime.RHI.Shaders;
 using XEngine.Vector;
@@ -107,6 +108,7 @@ internal sealed unsafe partial class MetalCommandTranslator
         ReadOnlySpan<byte> stream = recorded._stream.AsSpan(0, recorded._streamPos);
         var objects = recorded._objects;
         TransientStore store = recorded._store;
+        FrameDebuggerScopeKind fdScope = recorded._fdScopeKind;
         int pos = 0;
         try
         {
@@ -229,6 +231,7 @@ internal sealed unsafe partial class MetalCommandTranslator
                     case CommandOpcode.SetRenderTarget:
                     {
                         var target = objects[ReadU16(stream, ref pos)] as GraphicsFrameBuffer;
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         BindPendingRenderTarget(target);
                         _pass.PendingReadTarget = target;
                         break;
@@ -237,6 +240,7 @@ internal sealed unsafe partial class MetalCommandTranslator
                     {
                         var drawTarget = objects[ReadU16(stream, ref pos)] as GraphicsFrameBuffer;
                         var readTarget = objects[ReadU16(stream, ref pos)] as GraphicsFrameBuffer;
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         BindPendingRenderTarget(drawTarget);
                         _pass.PendingReadTarget = readTarget;
                         break;
@@ -274,6 +278,7 @@ internal sealed unsafe partial class MetalCommandTranslator
                         float a = ReadF32(stream, ref pos);
                         float depth = ReadF32(stream, ref pos);
                         int stencil = ReadI32(stream, ref pos);
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         if (_renderEncoder != 0)
                             EndPass();
                         _pass.RecordClear(flags, r, g, b, a, depth, stencil);
@@ -291,6 +296,7 @@ internal sealed unsafe partial class MetalCommandTranslator
                         int dstH = ReadI32(stream, ref pos);
                         var mask = (ClearFlags)ReadU8(stream, ref pos);
                         _ = ReadU8(stream, ref pos);
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         BlitFramebuffer(srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH, mask);
                         break;
                     }
@@ -315,12 +321,14 @@ internal sealed unsafe partial class MetalCommandTranslator
                         uint x = ReadU32(stream, ref pos);
                         uint y = ReadU32(stream, ref pos);
                         uint z = ReadU32(stream, ref pos);
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         DispatchCompute(x, y, z);
                         break;
                     }
                     case CommandOpcode.ResourceBarrier:
                         _ = ReadU8(stream, ref pos);
                         _ = objects[ReadU16(stream, ref pos)];
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         EndCompute();
                         break;
                     case CommandOpcode.CreateAccelerationStructure:
@@ -351,6 +359,7 @@ internal sealed unsafe partial class MetalCommandTranslator
                         var blas = (GraphicsAccelerationStructure)objects[ReadU16(stream, ref pos)]!;
                         var geometries = (RayTracingTriangleGeometryDesc[])objects[ReadU16(stream, ref pos)]!;
                         bool isUpdate = ReadU8(stream, ref pos) != 0;
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         EndPass();
                         EndCompute();
                         MetalRayTracing.BuildBottomLevel(_device, _commandBuffer, blas, geometries, isUpdate, _rtTransientBuffers);
@@ -362,6 +371,7 @@ internal sealed unsafe partial class MetalCommandTranslator
                         var instances = (RayTracingInstanceDesc[])objects[ReadU16(stream, ref pos)]!;
                         var blasRefs = objects[ReadU16(stream, ref pos)] as GraphicsAccelerationStructure[];
                         bool isUpdate = ReadU8(stream, ref pos) != 0;
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         RayTracingCommandLayout.ResolveInstanceBlasHandles(instances, blasRefs);
                         EndPass();
                         EndCompute();
@@ -412,6 +422,7 @@ internal sealed unsafe partial class MetalCommandTranslator
                         Topology topology = (Topology)ReadU8(stream, ref pos);
                         int first = ReadI32(stream, ref pos);
                         uint count = ReadU32(stream, ref pos);
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         Draw(vao, topology, indexed: false, index32Bit: false, count, 1, 0, 0, first);
                         break;
                     }
@@ -423,6 +434,7 @@ internal sealed unsafe partial class MetalCommandTranslator
                         uint startIndex = ReadU32(stream, ref pos);
                         int baseVertex = ReadI32(stream, ref pos);
                         bool index32Bit = ReadU8(stream, ref pos) != 0;
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         Draw(vao, topology, indexed: true, index32Bit, indexCount, 1, startIndex, baseVertex, 0);
                         break;
                     }
@@ -436,6 +448,7 @@ internal sealed unsafe partial class MetalCommandTranslator
                         int baseVertex = ReadI32(stream, ref pos);
                         bool index32Bit = ReadU8(stream, ref pos) != 0;
                         uint firstInstance = ReadU32(stream, ref pos);
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         Draw(vao, topology, indexed: true, index32Bit, indexCount, instanceCount, startIndex, baseVertex, 0, firstInstance);
                         break;
                     }
@@ -457,6 +470,7 @@ internal sealed unsafe partial class MetalCommandTranslator
                         // clamps MSAA to 1x and never records this opcode.
                         _ = ReadU16(stream, ref pos);
                         _ = ReadU16(stream, ref pos);
+                        if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                         throw new NotSupportedException(
                             "Metal multisample resolve is not implemented; this device reports single-sample targets only.");
                     case CommandOpcode.BeginSample:

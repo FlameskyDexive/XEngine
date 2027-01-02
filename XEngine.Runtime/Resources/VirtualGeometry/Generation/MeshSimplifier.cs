@@ -28,7 +28,7 @@ public sealed class SimplifiedMesh
 /// Quadric error metric (Garland-Heckbert) edge-collapse simplifier for small patches
 /// (cluster groups). Boundary vertices are locked in place so sibling groups that share
 /// an edge never pull apart, and collapses that flip a face normal are rejected. Errors are
-/// accumulated as squared quadric costs and square-rooted once at output. Import time only —
+/// accumulated as mean squared surface distances and square-rooted at output. Import time only —
 /// allocation discipline is not required here.
 /// </summary>
 public static class MeshSimplifier
@@ -41,10 +41,15 @@ public static class MeshSimplifier
     /// <param name="maxErrorSq">Squared cost cutoff: candidates beyond it are dropped instead of
     /// executed, so the patch under-simplifies rather than baking a huge geometric error.
     /// Pass float.MaxValue to disable.</param>
-    /// <summary>Per-call diagnostics (temp: bake investigation).</summary>
+    public static SimplifiedMesh Simplify(ReadOnlySpan<Float3> positions, ReadOnlySpan<int> triangles,
+        int targetTriangles, ReadOnlySpan<float> initialErrors = default, float maxErrorSq = float.MaxValue)
+        => SimplifyRegion(positions, triangles, targetTriangles, initialErrors, maxErrorSq, null, null);
 
-    public static SimplifiedMesh Simplify(ReadOnlySpan<Float3> positions, ReadOnlySpan<int> triangles, int targetTriangles, ReadOnlySpan<float> initialErrors = default, float maxErrorSq = float.MaxValue)
+    internal static SimplifiedMesh SimplifyRegion(ReadOnlySpan<Float3> positions, ReadOnlySpan<int> triangles,
+        int targetTriangles, ReadOnlySpan<float> initialErrors, float maxErrorSq,
+        int[]? origins, VirtualGeometrySamples? samples)
     {
+        bool endpoints = samples?.Present == true;
         if (triangles.Length % 3 != 0)
             throw new ArgumentException("Triangle count must be a multiple of 3.", nameof(triangles));
 
@@ -95,16 +100,18 @@ public static class MeshSimplifier
 
             Float3 n = Cross(pos[b] - pos[a], pos[c] - pos[a]);
             float area2 = Float3.Length(n);
-            if (area2 <= 1e-16f) continue; // degenerate: no quadric, but keep adjacency consistent
-
-            // Area-weighted plane quadric distributed to the three corners.
-            float w = area2 * 0.5f;
-            Float3 nN = n * (1f / area2);
-            float d = -Float3.Dot(nN, pos[a]);
-            var q = Quadric.FromPlane(nN.X, nN.Y, nN.Z, d, w);
-            quadrics[a].Add(in q);
-            quadrics[b].Add(in q);
-            quadrics[c].Add(in q);
+            // Keep distinct, collinear corners in the edge graph. They do not
+            // define a plane but may form part of a neighbor's locked contour.
+            if (area2 > 1e-16f)
+            {
+                float w = area2 * 0.5f;
+                Float3 nN = n * (1f / area2);
+                float d = -Float3.Dot(nN, pos[a]);
+                var q = Quadric.FromPlane(nN.X, nN.Y, nN.Z, d, w);
+                quadrics[a].Add(in q);
+                quadrics[b].Add(in q);
+                quadrics[c].Add(in q);
+            }
 
             vertexTris[a].Add(t);
             vertexTris[b].Add(t);
@@ -116,56 +123,47 @@ public static class MeshSimplifier
             aliveTriangles++;
         }
 
-        // Boundary vertices (touched by an edge used by exactly one triangle) never move
-        // and never disappear, which keeps adjacent groups crack-free at shared borders.
+        // Only two opposite incidences form a collapsible interior edge.
+        // Lock open, inconsistently wound and non-manifold borders.
         bool[] boundary = new bool[vertexCount];
         foreach (var kv in edgeCount)
         {
-            if (kv.Value != 1) continue;
+            if (kv.Value == 0) continue;
             boundary[UnpackLow(kv.Key)] = true;
             boundary[UnpackHigh(kv.Key)] = true;
         }
 
-        var heap = new CollapseHeap(triangles.Length * 3 + vertexCount * 4);
-        foreach (var kv in edgeCount)
+        // Never queue locked borders or impossible candidates. Simplifying
+        // thin foliage can otherwise spend most of its time draining the heap.
+        var heap = new CollapseHeap(edgeCount.Count);
+        void QueueCandidate(int a, int b)
         {
-            int v1 = UnpackLow(kv.Key), v2 = UnpackHigh(kv.Key);
-            heap.Push(EvaluateCollapse(pos, quadrics, boundary, v1, v2).Cost, v1, v2);
+            if (boundary[a] && boundary[b]) return;
+            float cost = EvaluateCollapse(pos, quadrics, boundary, a, b, endpoints).Cost;
+            if (float.IsFinite(cost) && cost <= maxErrorSq)
+                heap.Push(cost, a, b);
         }
+        foreach (var kv in edgeCount)
+            QueueCandidate(UnpackLow(kv.Key), UnpackHigh(kv.Key));
 
         while (aliveTriangles > targetTriangles && heap.TryPop(out float cost, out int v1, out int v2))
         {
             if (!alive[v1] || !alive[v2]) continue;
 
-            // Quadrics changed since this entry was pushed — reinsert with the fresh cost.
-            var fresh = EvaluateCollapse(pos, quadrics, boundary, v1, v2);
+            // A vertex quadric may have changed since the candidate was queued.
+            var fresh = EvaluateCollapse(pos, quadrics, boundary, v1, v2, endpoints);
+            if (!float.IsFinite(fresh.Cost) || fresh.Cost > maxErrorSq)
+                continue;
             if (fresh.Cost > cost * 1.000001 + 1e-20)
             {
-                
                 heap.Push(fresh.Cost, v1, v2);
                 continue;
             }
 
-            // Beyond the caller's error budget: drop the candidate entirely (under-simplify
-            // rather than bake a huge deviation) and let the loop drain the heap.
-            if (fresh.Cost > maxErrorSq)
-            {
-                
-                continue;
-            }
-
-            // Keep the boundary endpoint on boundary-interior collapses; skip border-border edges.
-            if (boundary[v1] && boundary[v2]) continue;
-            if (boundary[v2]) (v1, v2) = (v2, v1);
-            // v1 survives, v2 collapses into v1.
-
+            // Keep the source id of the winning endpoint, including pinned borders.
+            if (boundary[v2] || (!boundary[v1] && fresh.Target.Equals(pos[v2]))) (v1, v2) = (v2, v1);
             if (CollapseFlipsNormal(pos, vertexTris, triVertexA, triVertexB, triVertexC, triAlive, v1, v2, in fresh.Target))
-            {
-                
                 continue;
-            }
-
-            
 
             quadrics[v1].Add(in quadrics[v2]);
             vertError[v1] = Math.Max(vertError[v1], Math.Max(vertError[v2], fresh.Cost));
@@ -191,7 +189,14 @@ public static class MeshSimplifier
             }
             vertexTris[v2].Clear();
 
-            // Re-key v2's edges around v1 and queue any brand-new adjacencies.
+            // Attribute error affects screen selection, not the geometric
+            // cutoff. A textured plane may still be simplified in the distance.
+            if (endpoints)
+                vertError[v1] = Math.Max(vertError[v1], samples!.DeviationSquared(v2, v1, pos, origins!,
+                    vertexTris[v1], triVertexA, triVertexB, triVertexC, triAlive));
+
+            // Re-key the outgoing edges first. AddEdge also updates v1's
+            // neighbors, so the loop below will visit each new edge once.
             for (int ni = 0; ni < neighbors[v2].Count; ni++)
             {
                 int other = neighbors[v2][ni];
@@ -199,7 +204,6 @@ public static class MeshSimplifier
                 if (edgeCount.Remove(EdgeKey(v2, other)))
                     neighbors[other].Remove(v2);
                 AddEdge(edgeCount, neighbors, v1, other);
-                heap.Push(EvaluateCollapse(pos, quadrics, boundary, v1, other).Cost, v1, other);
             }
             neighbors[v2].Clear();
 
@@ -208,7 +212,7 @@ public static class MeshSimplifier
             {
                 int other = neighbors[v1][ni];
                 if (!alive[other] || !edgeCount.ContainsKey(EdgeKey(v1, other))) continue;
-                heap.Push(EvaluateCollapse(pos, quadrics, boundary, v1, other).Cost, v1, other);
+                QueueCandidate(v1, other);
             }
         }
 
@@ -254,10 +258,18 @@ public static class MeshSimplifier
     {
         public readonly float Cost;
         public readonly Float3 Target;
-        public EvalResult(float cost, Float3 target) { Cost = cost; Target = target; }
+        public EvalResult(float cost, Float3 target)
+        {
+            // The quadric is positive semidefinite, but the pinned-boundary evaluation
+            // can round below zero. An unchanged negative key always looks more expensive
+            // than key * 1.000001, causing the lazy heap to requeue it forever.
+            Cost = float.IsFinite(cost) ? Math.Max(0f, cost) : float.PositiveInfinity;
+            Target = target;
+        }
     }
 
-    private static EvalResult EvaluateCollapse(Float3[] pos, Quadric[] quadrics, bool[] boundary, int v1, int v2)
+    private static EvalResult EvaluateCollapse(Float3[] pos, Quadric[] quadrics, bool[] boundary,
+        int v1, int v2, bool endpoints)
     {
         Quadric q = quadrics[v1];
         q.Add(in quadrics[v2]);
@@ -268,6 +280,13 @@ public static class MeshSimplifier
         if (boundary[v2] && !boundary[v1]) { Float3 t = pos[v2]; return new((float)q.ErrorAt(t), t); }
 
         Float3 a = pos[v1], b = pos[v2];
+        // Packed attributes are fetched from the surviving source vertex.
+        // Moving a position independently of its UVs would slide the material.
+        if (endpoints)
+        {
+            double ca = q.ErrorAt(a), cb = q.ErrorAt(b);
+            return ca <= cb ? new((float)ca, a) : new((float)cb, b);
+        }
         float edgeLenSq = Float3.LengthSquared(b - a);
 
         // Near-singular quadrics "solve" to positions arbitrarily far outside the patch;
@@ -319,15 +338,14 @@ public static class MeshSimplifier
                     continue; // dies in this collapse anyway
 
                 Float3 before = Cross(pos[b] - pos[a], pos[c] - pos[a]);
-                Float3 pa = a == remove ? target : pos[a];
-                Float3 pb = b == remove ? target : pos[b];
-                Float3 pc = c == remove ? target : pos[c];
+                // When the optimum moves the survivor, both one-rings move.
+                // A collapsed or inverted surviving face is a topology error
+                // even if the old edge happens to be nearly coplanar.
+                Float3 pa = a == remove || a == keep ? target : pos[a];
+                Float3 pb = b == remove || b == keep ? target : pos[b];
+                Float3 pc = c == remove || c == keep ? target : pos[c];
                 Float3 after = Cross(pb - pa, pc - pa);
-                // Reject only genuine folds. Late-stage slivers wobble through zero area,
-                // and rejecting those stalls simplification long before the target.
-                float dot = Float3.Dot(before, after);
-                float lenSq = Float3.LengthSquared(before) * Float3.LengthSquared(after);
-                if (dot < 0f && dot * dot > 0.04f * lenSq) // angle change beyond ~101°
+                if (Float3.Dot(before, after) <= 0f && Float3.LengthSquared(before) > 0f)
                     return true;
             }
         }
@@ -344,13 +362,16 @@ public static class MeshSimplifier
     private static void AddEdge(Dictionary<long, int> edgeCount, List<int>[] neighbors, int a, int b)
     {
         long key = EdgeKey(a, b);
-        if (edgeCount.TryGetValue(key, out int count))
+        int direction = a < b ? 1 : -1;
+        if (edgeCount.TryGetValue(key, out int prior))
         {
-            edgeCount[key] = count + 1;
+            // +/-1 for a single incidence, zero for a consistent pair, 2 for
+            // any other combination. The latter remains locked permanently.
+            edgeCount[key] = prior == -direction ? 0 : 2;
             return;
         }
 
-        edgeCount[key] = 1;
+        edgeCount[key] = direction;
         neighbors[a].Add(b);
         neighbors[b].Add(a);
     }
@@ -377,11 +398,14 @@ public static class MeshSimplifier
 
         public static Quadric FromPlane(float a, float b, float c, float d, float w)
         {
+            // Form the products in double. Rounding each coefficient before
+            // evaluating a plane near its origin can dominate small distances.
+            double wa = (double)w * a, wb = (double)w * b, wc = (double)w * c;
             Quadric q;
-            q.A11 = w * a * a; q.A12 = w * a * b; q.A13 = w * a * c; q.A14 = w * a * d;
-            q.A22 = w * b * b; q.A23 = w * b * c; q.A24 = w * b * d;
-            q.A33 = w * c * c; q.A34 = w * c * d;
-            q.A44 = w * d * d;
+            q.A11 = wa * a; q.A12 = wa * b; q.A13 = wa * c; q.A14 = wa * d;
+            q.A22 = wb * b; q.A23 = wb * c; q.A24 = wb * d;
+            q.A33 = wc * c; q.A34 = wc * d;
+            q.A44 = (double)w * d * d;
             return q;
         }
 
@@ -396,10 +420,16 @@ public static class MeshSimplifier
         public double ErrorAt(in Float3 v)
         {
             double x = v.X, y = v.Y, z = v.Z;
-            return A11 * x * x + 2 * A12 * x * y + 2 * A13 * x * z + 2 * A14 * x
+            // The trace is the summed area weight because the input plane
+            // normals have unit length. Divide it out so the error has units
+            // of squared distance and scales correctly on reimport.
+            double weight = A11 + A22 + A33;
+            if (!(weight > 0)) return 0;
+            double value = A11 * x * x + 2 * A12 * x * y + 2 * A13 * x * z + 2 * A14 * x
                  + A22 * y * y + 2 * A23 * y * z + 2 * A24 * y
                  + A33 * z * z + 2 * A34 * z
                  + A44;
+            return Math.Max(0, value / weight);
         }
 
         /// <summary>Solve the 3x3 normal equations for the quadric minimum via Cramer's rule.</summary>
@@ -409,7 +439,8 @@ public static class MeshSimplifier
             double det = A11 * (A22 * A33 - A23 * A23)
                        - A12 * (A12 * A33 - A23 * A13)
                        + A13 * (A12 * A23 - A22 * A13);
-            if (Math.Abs(det) < 1e-12)
+            double scale = A11 + A22 + A33;
+            if (scale <= 0 || Math.Abs(det) < 1e-12 * scale * scale * scale)
             {
                 p = default;
                 return false;

@@ -1,9 +1,10 @@
-﻿// This file is part of the XEngine Game Engine
+// This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
 using System.Runtime.InteropServices;
 using System.Threading;
+using XEngine.Vector;
 
 using Silk.NET.Input;
 using Silk.NET.Maths;
@@ -128,6 +129,7 @@ public static class Window
     }
 
     private static WindowSafeAreaInsets s_safeAreaInsets;
+    private static Rect[] s_cutouts = Array.Empty<Rect>();
 
     // --- Per-monitor DPI awareness on Windows ----------------------------------------------
     // [DllImport("user32.dll")]
@@ -189,13 +191,13 @@ public static class Window
     public static void RenderOnce(float delta)
     {
         if (InternalWindow == null || InternalWindow.IsClosing) return;
-        if (InPumpRender) return; // a deeper pump is already rendering this batch
+        if (InPumpRender || Graphics.ReportDeviceLoss()) return;
         InPumpRender = true;
         try
         {
             Graphics.BeginFrame();
-            Render?.Invoke(delta);
-            PostRender?.Invoke(delta);
+            if (!Graphics.DeviceLossReported) Render?.Invoke(delta);
+            if (!Graphics.DeviceLossReported) PostRender?.Invoke(delta);
             Graphics.EndFrameAndWait();
         }
         finally
@@ -230,6 +232,11 @@ public static class Window
 
     /// <summary>Insets reserved by system UI, in physical framebuffer pixels.</summary>
     public static WindowSafeAreaInsets SafeAreaInsets => s_safeAreaInsets;
+
+    /// <summary>Display cutout rectangles (notches, punch-holes, islands) in bottom-left +Y up framebuffer pixels.</summary>
+    public static Rect[] Cutouts => s_cutouts.Length == 0 ? Array.Empty<Rect>() : (Rect[])s_cutouts.Clone();
+
+    internal static ReadOnlySpan<Rect> CutoutsSpan => s_cutouts;
 
     /// <summary>The visible, unobscured rectangle in physical framebuffer pixels.</summary>
     public static WindowSafeArea SafeArea
@@ -350,12 +357,15 @@ public static class Window
     }
 
     private static bool isFocused = true;
+    private static bool s_isMinimized;
     internal static DefaultInputHandler? WindowInputHandler { get; private set; }
 
     public static bool IsFocused
     {
         get { return isFocused; }
     }
+
+    public static bool IsMinimized => s_isMinimized;
 
     public static void InitWindow(string title, int width, int height, WindowState startState = WindowState.Normal, bool VSync = true)
         => InitWindow(title, width, height, startState, VSync, startHidden: false);
@@ -384,7 +394,11 @@ public static class Window
         InternalWindow.Resize += OnResize;
         InternalWindow.FramebufferResize += OnFramebufferResize;
         InternalWindow.Move += OnMove;
-        InternalWindow.StateChanged += (state) => StateChanged?.Invoke(state);
+        InternalWindow.StateChanged += (state) =>
+        {
+            s_isMinimized = state == WindowState.Minimized;
+            StateChanged?.Invoke(state);
+        };
         InternalWindow.FileDrop += (files) => FileDrop?.Invoke(files);
         InternalWindow.FocusChanged += (focused) =>
         {
@@ -483,7 +497,7 @@ public static class Window
     public static void Start()
     {
         PresentCount = 0;
-        // D3D12, Vulkan and macOS Metal can translate and submit on a render thread so the main
+        // D3D11/12, Vulkan, macOS Metal and Windows WebGPU can submit on a render thread so the main
         // thread only encodes byte-stream command buffers. Must be decided before the window's
         // Load event runs Graphics.Initialize (which creates the device). --render-thread=off
         // restores the historical synchronous path for A/B measurement and bisecting.
@@ -497,9 +511,9 @@ public static class Window
         // Load runs as a warmup frame so SubmitAndWait (shader compiles, FBO checks)
         // has a live render thread to drain its CBs; otherwise it would deadlock.
         Graphics.BeginFrame();
-        Load?.Invoke();
+        if (!Graphics.DeviceLossReported) Load?.Invoke();
         Graphics.EndFrameAndWait();
-        PostPresent?.Invoke(0f);
+        if (!Graphics.DeviceLossReported) PostPresent?.Invoke(0f);
 
         try { MainLoop(); }
         finally
@@ -523,7 +537,17 @@ public static class Window
             TimeSpan gcStart = slowThreshold > 0 ? GC.GetTotalPauseDuration() : default;
             long allocatedStart = slowThreshold > 0 ? GC.GetAllocatedBytesForCurrentThread() : 0;
             InternalWindow.DoEvents();
+            if (InternalWindow.IsClosing && !Application.IsEditor && !Application.TryRequestQuit())
+                InternalWindow.IsClosing = false;
+            if (Graphics.DeviceLossReported)
+            {
+                // A lost editor still needs a responsive OS close button.
+                // No update, command recording, resize or present callbacks.
+                PumpIdleWait(33);
+                continue;
+            }
             Update?.Invoke(delta);
+            if (Graphics.DeviceLossReported) continue;
             WindowInputHandler?.LateUpdate();
 
             if (ShouldRenderCurrentFrame())
@@ -533,9 +557,9 @@ public static class Window
                 bool rendered = false;
                 try
                 {
-                    Render?.Invoke(delta);
-                    PostRender?.Invoke(delta);
-                    rendered = true;
+                    if (!Graphics.DeviceLossReported) Render?.Invoke(delta);
+                    if (!Graphics.DeviceLossReported) PostRender?.Invoke(delta);
+                    rendered = !Graphics.DeviceLossReported;
                 }
                 finally
                 {
@@ -544,7 +568,7 @@ public static class Window
                     long encodeDoneTick = System.Diagnostics.Stopwatch.GetTimestamp();
                     try { Graphics.EndFrameAndWait(); }
                     catch when (!rendered) { /* preserve the original render exception */ }
-                    if (rendered)
+                    if (rendered && !Graphics.DeviceLossReported)
                     {
                         PresentCount++;
                         double stopFreq = System.Diagnostics.Stopwatch.Frequency;
@@ -574,6 +598,7 @@ public static class Window
                 IdleStatsTick();
             }
 
+            if (Graphics.DeviceLossReported) continue;
             PostPresent?.Invoke(delta);
             int playerWaitMs = CalculatePlayerFrameWaitMilliseconds(Application.IsEditor,
                 Application.TargetFrameRate,
@@ -815,6 +840,19 @@ public static class Window
         if (s_safeAreaInsets == insets)
             return;
         s_safeAreaInsets = insets;
+        SafeAreaChanged?.Invoke(SafeArea);
+    }
+
+    internal static void NotifySafeAreaAndCutoutsChanged(WindowSafeAreaInsets insets, Rect[]? cutouts)
+    {
+        Rect[] normalized = cutouts is { Length: > 0 } ? (Rect[])cutouts.Clone() : Array.Empty<Rect>();
+        bool cutoutsEqual = s_cutouts.Length == normalized.Length;
+        for (int i = 0; cutoutsEqual && i < normalized.Length; i++)
+            cutoutsEqual = s_cutouts[i].Equals(normalized[i]);
+        if (s_safeAreaInsets == insets && cutoutsEqual)
+            return;
+        s_safeAreaInsets = insets;
+        s_cutouts = normalized;
         SafeAreaChanged?.Invoke(SafeArea);
     }
 

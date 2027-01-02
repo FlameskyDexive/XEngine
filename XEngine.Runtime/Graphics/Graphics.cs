@@ -39,7 +39,7 @@ public static unsafe class Graphics
 
     /// <summary>
     /// Opt-in for the backend-neutral render thread (P7 stage A). Enabled by the windowed host
-    /// (<see cref="Window.Start"/>) for D3D12, Vulkan and macOS Metal; left off for tests, headless tools and
+    /// (<see cref="Window.Start"/>) for Windows WebGPU, D3D11/12, Vulkan and macOS Metal; left off for tests, headless tools and
     /// mobile hosts so they keep the historical synchronous submit. Must be set before the first
     /// <see cref="EnsureDevice"/> call — after the device exists it has no effect.
     /// </summary>
@@ -65,7 +65,7 @@ public static unsafe class Graphics
     /// </summary>
     internal static int ResolveMaxQueuedFrames()
     {
-        if (FrameDebugger.IsCapturing)
+        if (FrameDebugger.IsEnabled)
             return 0;
         if (MaxQueuedFrames >= 0)
             return MaxQueuedFrames;
@@ -145,7 +145,7 @@ public static unsafe class Graphics
     }
 
     /// <summary>Whether the active backend exposes the opt-in multi-surface lifecycle.</summary>
-    public static bool SupportsPresentationSurfaces => Device is IPresentationSurfaceLifecycle;
+    public static bool SupportsPresentationSurfaces => BackendDevice is IPresentationSurfaceLifecycle;
 
     /// <summary>Gets the surface supplied when the active device was initialized, when it has one.</summary>
     public static bool TryGetPrimaryPresentationSurface(out PresentationSurfaceId surface)
@@ -243,6 +243,22 @@ public static unsafe class Graphics
 
     public static bool IsDeviceLost => Device?.IsDeviceLost == true;
 
+    // A driver callback can arrive on a worker at any time. Only the host
+    // thread may notify the game, stop its window or update an editor title.
+    internal static Action<Exception>? DeviceLostHandler { get; set; }
+    internal static bool DeviceLossReported { get; private set; }
+
+    internal static bool ReportDeviceLoss(InvalidOperationException? failure = null)
+    {
+        if (DeviceLossReported) return true;
+        if (DeviceLostHandler is not { } handler) return false;
+        if (!IsDeviceLost && (failure == null || !GraphicsDeviceLossState.IsDeviceLoss(failure)))
+            return false;
+        DeviceLossReported = true;
+        handler(failure ?? new InvalidOperationException($"{Device?.Backend} device lost before frame completion."));
+        return true;
+    }
+
     /// <summary>
     /// True when there is no graphics device (no window / render thread) - a dedicated server or a
     /// build launched with --headless. GPU command submission becomes a no-op so gameplay code that
@@ -266,7 +282,18 @@ public static unsafe class Graphics
     }
 
     /// <summary>Enqueue a CB for the render thread to execute. Fire-and-forget.</summary>
-    public static void Submit(CommandBuffer cmd)
+    public static void Submit(CommandBuffer cmd) => SubmitCore(cmd, wait: false);
+
+    /// <summary>Enqueue a command buffer and wait for completion. Use for read-backs,
+    /// shader compilation and other operations requiring a device fence.</summary>
+    public static void SubmitAndWait(CommandBuffer cmd) => SubmitCore(cmd, wait: true);
+
+    // WebGPU validates attachments and copies writeTexture sources on the CPU.
+    // Wait for translation (including errors), without draining the device queue.
+    internal static void SubmitResourceCommand(CommandBuffer cmd) =>
+        SubmitCore(cmd, wait: true, resource: true);
+
+    private static void SubmitCore(CommandBuffer cmd, bool wait, bool resource = false)
     {
         if (cmd == null) return;
         if (cmd._inPool)
@@ -274,13 +301,22 @@ public static unsafe class Graphics
         cmd._fdScopeKind = FrameDebugger.CurrentSubmitScope;
         if (FrameDebugger.IsCapturing)
         {
+            if (cmd._fdScopeKind != FrameDebuggerScopeKind.None && Device is { SupportsGpuCommandTimings: true })
+                cmd.CaptureGpuTiming = true;
             if (!string.IsNullOrEmpty(cmd.Name))
                 cmd.EndSample();
             cmd.CaptureSubmissionState();
             FrameDebugger.Ingest(cmd);
         }
-        else if (!string.IsNullOrEmpty(cmd.Name))
-            cmd.EndSample();
+        else
+        {
+            if (Profiling.ProfilerFrames.CaptureGpuPassTimings
+                && !string.IsNullOrEmpty(cmd.Name)
+                && Device is { SupportsGpuCommandTimings: true })
+                cmd.CaptureGpuTiming = true;
+            if (!string.IsNullOrEmpty(cmd.Name))
+                cmd.EndSample();
+        }
         // No graphics device: drop GPU work and recycle the buffer instead of queueing it for a
         // render thread that will never drain it (which would leak the buffer).
         if (IsHeadless || IsDeviceLost)
@@ -293,49 +329,32 @@ public static unsafe class Graphics
             cmd.CaptureSubmissionState();
         RenderStats.RecordCommandBufferSubmission(cmd.Name);
         CommandBufferPool.ReleaseOwner(cmd);
-        Device!.Execute(cmd, wait: false);
-    }
-
-    /// <summary>Enqueue and block until the render thread has finished the CB.
-    /// Use for read-backs, shader compile error propagation, and FBO completeness
-    /// checks. Render-thread exceptions rethrow on the caller's thread.</summary>
-    public static void SubmitAndWait(CommandBuffer cmd)
-    {
-        if (cmd == null) return;
-        if (cmd._inPool)
-            throw new InvalidOperationException("CommandBuffer has already been submitted (it's in the pool).");
-        cmd._fdScopeKind = FrameDebugger.CurrentSubmitScope;
-        if (FrameDebugger.IsCapturing)
+        if (resource && Device!.Backend == GraphicsBackend.WebGPU)
         {
-            if (!string.IsNullOrEmpty(cmd.Name))
-                cmd.EndSample();
-            cmd.CaptureSubmissionState();
-            FrameDebugger.Ingest(cmd);
-        }
-        else if (!string.IsNullOrEmpty(cmd.Name))
-            cmd.EndSample();
-        // No graphics device: nothing executes, so don't block waiting on a render thread. Any
-        // read-back this would have filled keeps its default (zeroed) contents.
-        if (IsHeadless || IsDeviceLost)
-        {
-            cmd._ownerReleased = true;
-            CommandBufferPool.Return(cmd);
+            if (Device is RenderThreadGraphicsDevice threaded)
+                threaded.ExecuteResourceCommand(cmd);
+            else
+                Device.Execute(cmd, wait: false);
             return;
         }
-        if (!FrameDebugger.IsCapturing)
-            cmd.CaptureSubmissionState();
-        RenderStats.RecordCommandBufferSubmission(cmd.Name);
-        CommandBufferPool.ReleaseOwner(cmd);
-        Device!.Execute(cmd, wait: true);
+        Device!.Execute(cmd, wait);
     }
 
     internal static void BeginFrame()
     {
         Rendering.RenderStats.AdvanceFrameIndex();
         FrameDebugger.OnBeginFrame();
-        if (IsDeviceLost)
+        if (DeviceLossReported || IsDeviceLost)
+        {
+            ReportDeviceLoss();
             return;
-        Device?.BeginFrame();
+        }
+        try { Device?.BeginFrame(); }
+        catch (InvalidOperationException error) when (DeviceLostHandler != null &&
+            (IsDeviceLost || GraphicsDeviceLossState.IsDeviceLoss(error)))
+        {
+            ReportDeviceLoss(error);
+        }
     }
 
     /// <summary>Time the main thread spent blocked in <see cref="EndFrameAndWait"/>
@@ -347,26 +366,49 @@ public static unsafe class Graphics
 
     internal static void EndFrameAndWait()
     {
-        if (Device == null || IsDeviceLost)
+        try
         {
-            FrameDebugger.OnEndFrame();
-            return;
-        }
-        if (Device is RenderThreadGraphicsDevice pipelined)
-            pipelined.MaxQueuedFrames = ResolveMaxQueuedFrames();
-        Device.EndFrame();
-        if (Device.TryGetCompletedGpuTimestampFrame(out GpuTimestampFrame timestamp))
-            LastGpuTimestampFrame = timestamp;
-        if (Device is RenderThreadGraphicsDevice threaded)
-            LastFrameWaitMs = threaded.LastFrameWaitMs;
+            if (Device == null || DeviceLossReported) return;
+            if (IsDeviceLost)
+            {
+                ReportDeviceLoss();
+                return;
+            }
+            if (Device is RenderThreadGraphicsDevice pipelined)
+                pipelined.MaxQueuedFrames = ResolveMaxQueuedFrames();
+            Device.EndFrame();
+            if (IsDeviceLost)
+            {
+                ReportDeviceLoss();
+                return;
+            }
+            if (Device.TryGetCompletedGpuTimestampFrame(out GpuTimestampFrame timestamp))
+                LastGpuTimestampFrame = timestamp;
+            if (Device is RenderThreadGraphicsDevice threaded)
+                LastFrameWaitMs = threaded.LastFrameWaitMs;
 #if !XENGINE_MOBILE && XENGINE_BACKEND_OPENGL
-        else if (Device is OpenGLGraphicsDevice gl)
-            LastFrameWaitMs = gl.LastFrameWaitMs;
+            else if (Device is OpenGLGraphicsDevice gl)
+                LastFrameWaitMs = gl.LastFrameWaitMs;
 #endif
-        FrameDebugger.OnEndFrame();
+        }
+        catch (InvalidOperationException error) when (DeviceLostHandler != null &&
+            (IsDeviceLost || GraphicsDeviceLossState.IsDeviceLoss(error)))
+        {
+            ReportDeviceLoss(error);
+        }
+        finally { FrameDebugger.OnEndFrame(); }
     }
 
-    internal static void Resize(int width, int height) => ResizePrimarySurface(Device, width, height);
+    internal static void Resize(int width, int height)
+    {
+        if (DeviceLossReported || IsDeviceLost) return;
+        try { ResizePrimarySurface(Device, width, height); }
+        catch (InvalidOperationException error) when (DeviceLostHandler != null &&
+            (IsDeviceLost || GraphicsDeviceLossState.IsDeviceLoss(error)))
+        {
+            ReportDeviceLoss(error);
+        }
+    }
 
     internal static void ResizePrimarySurface(IGraphicsDevice? device, int width, int height)
     {
@@ -405,7 +447,22 @@ public static unsafe class Graphics
 #else
         IWindowSurface? surface = Window.PlatformSurface;
 #endif
-        Device.Initialize(surface);
+        try
+        {
+            Device.Initialize(surface);
+        }
+        catch (Exception ex) when (Device?.Backend == GraphicsBackend.WebGPU &&
+            GraphicsBackendSelection.AutoCandidatesOverride is [GraphicsBackend.WebGPU, GraphicsBackend.Vulkan] &&
+            GraphicsBackendSelection.Parse(Environment.GetCommandLineArgs()) == GraphicsBackend.Auto)
+        {
+            // A usable adapter does not guarantee the presentation surface is supported.
+            Debug.LogWarning($"WebGPU presentation unavailable, falling back to Vulkan: {ex.Message}");
+            Device?.Dispose();
+            Device = null;
+            GraphicsBackendSelection.AutoCandidatesOverride = [GraphicsBackend.Vulkan];
+            EnsureDevice(debug);
+            Device!.Initialize(surface);
+        }
 
         GraphicsDeviceCapabilities caps = Device.Capabilities;
         MaxTextureSize = caps.MaxTextureSize;
@@ -518,6 +575,10 @@ public static unsafe class Graphics
     {
         if (!UseDedicatedRenderThread)
             return false;
+        // Native WebGPU has a single window. Its acquire, encoder and
+        // presentation are serialized by the same worker as scene submits.
+        if (OperatingSystem.IsWindows() && device.Backend == GraphicsBackend.WebGPU)
+            return true;
         if (device is not IPresentationSurfaceLifecycle)
             return false;
         return device.Backend is GraphicsBackend.Direct3D12 or GraphicsBackend.Direct3D11 or GraphicsBackend.Vulkan
@@ -540,10 +601,21 @@ public static unsafe class Graphics
         // Finalized GPU textures can arrive between the last rendered frame and shutdown.
         // Retire them on this thread while their owning device still exists.
         FlushDeferredDisposes();
-        Device?.WaitIdle();
+        // Waiting on a terminal queue can itself throw or hang during
+        // teardown. The backend still owns its pending commands and handles.
+        if (!IsDeviceLost)
+        {
+            try { Device?.WaitIdle(); }
+            catch (InvalidOperationException error) when (IsDeviceLost)
+            {
+                ReportDeviceLoss(error);
+            }
+        }
         Device?.Shutdown();
         Device?.Dispose();
         Device = null;
+        DeviceLostHandler = null;
+        DeviceLossReported = false;
         LastGpuTimestampFrame = null;
     }
 
@@ -613,25 +685,28 @@ public static unsafe class Graphics
 
     // Resources replaced mid-frame (e.g. an instance buffer that grows) can't be
     // disposed immediately because earlier encoded CBs still reference the old
-    // handle. DeferDispose queues them FlushDeferredDisposes runs once per frame
-    // after all CBs have executed.
+    // handle. FlushDeferredDisposes runs after the last submit of the frame.
+    // Both lists exchange roles, so lock a stable object even on the finalizer thread.
+    private static readonly object s_disposeGate = new();
+    private static bool s_draining;
     private static System.Collections.Generic.List<System.IDisposable> s_deferredDisposes = new();
     private static System.Collections.Generic.List<System.IDisposable> s_flushingDisposes = new();
 
     public static void DeferDispose(System.IDisposable resource)
     {
         if (resource == null) return;
-        lock (s_deferredDisposes)
+        lock (s_disposeGate)
             s_deferredDisposes.Add(resource);
     }
 
     public static void FlushDeferredDisposes()
     {
         System.Collections.Generic.List<System.IDisposable> batch;
-        lock (s_deferredDisposes)
+        lock (s_disposeGate)
         {
-            if (s_deferredDisposes.Count == 0)
+            if (s_draining || s_deferredDisposes.Count == 0)
                 return;
+            s_draining = true;
             batch = s_deferredDisposes;
             s_deferredDisposes = s_flushingDisposes;
             s_flushingDisposes = batch;
@@ -642,8 +717,17 @@ public static unsafe class Graphics
         // abort the frame or shutdown drain.
         try
         {
+            // A draw can still be translating a global texture binding from
+            // a replaced attachment. FIFO ordering of native deletes alone
+            // cannot prevent a read of an already disposed managed owner.
+            var worker = Device as RenderThreadGraphicsDevice;
             for (int i = 0; i < batch.Count; i++)
             {
+                if (worker != null && batch[i] is Resources.RenderTexture or Resources.Texture)
+                {
+                    worker.DrainSubmittedCommands();
+                    worker = null;
+                }
                 try { batch[i].Dispose(); }
                 catch { /* Best-effort retirement on drain; never abort remaining disposes. */ }
             }
@@ -651,6 +735,8 @@ public static unsafe class Graphics
         finally
         {
             batch.Clear();
+            lock (s_disposeGate)
+                s_draining = false;
         }
     }
 
@@ -694,8 +780,28 @@ public static unsafe class Graphics
     public static unsafe void TexSubImage2D(GraphicsTexture texture, int mip, int x, int y, uint width, uint height, void* data)
     {
         if (data == null) return;
-        int size = (int)(width * height * BytesPerPixel(texture));
+        int rowBytes = checked((int)width * BytesPerPixel(texture));
+        int size = checked(rowBytes * (int)height);
         var span = new ReadOnlySpan<byte>(data, size);
+        // WASM32 shares its linear heap with the package, decoder and managed
+        // command stream. A 4096-square RGBA surface plus the command header
+        // alone rents a 128 MiB pool bucket. Submit whole rows in sequence,
+        // leaving headroom for the header in a reusable 4 MiB bucket.
+        const int batchBytes = (4 << 20) - 4096;
+        if (OperatingSystem.IsBrowser() && size > batchBytes &&
+            texture.Type == TextureType.Texture2D && BackendDevice?.Backend == RHI.GraphicsBackend.WebGPU)
+        {
+            int rows = Math.Max(1, batchBytes / rowBytes);
+            for (int row = 0; row < (int)height; row += rows)
+            {
+                int count = Math.Min((int)height - row, rows);
+                using var strip = GetCommandBuffer("Texture.TexSubImage2D.Rows");
+                strip.EncodeUpdateTexture2D(texture, mip, x, checked(y + row), width, (uint)count,
+                    span.Slice(row * rowBytes, count * rowBytes));
+                SubmitResourceCommand(strip);
+            }
+            return;
+        }
         using var cmd = GetCommandBuffer("Texture.TexSubImage2D");
         cmd.EncodeUpdateTexture2D(texture, mip, x, y, width, height, span);
         // Metal copies the source into command storage and orders its blit, mip
@@ -717,15 +823,10 @@ public static unsafe class Graphics
             Submit(cmd);
             return;
         }
-        // Large uploads (initial asset texture data) must complete synchronously: the render
-        // thread's async retire can free the staging buffer before the GPU executes the copy,
-        // silently zeroing the image (the "characters render as black silhouettes" root cause).
-        // Other backends remain synchronous: per-frame dynamic uploads (SkinnedMeshRenderer's bone matrix
-        // texture, ~7KB) raced the draw submission — two submissions on one queue have no
-        // implicit memory dependency, so the vertex shader sampled half-written/wrong-layout
-        // texels and skinned meshes shredded. The 1MB async threshold exempted exactly the
-        // small per-frame uploads that need ordering the most.
-        SubmitAndWait(cmd);
+        // Backends without ordered queue writes must still wait. Premature
+        // staging retirement can lose initial texture data, and small dynamic
+        // uploads such as bone matrices can race the next draw.
+        SubmitResourceCommand(cmd);
     }
 
     /// <summary>
@@ -757,7 +858,7 @@ public static unsafe class Graphics
 
     public static unsafe void TexImage3D(GraphicsTexture texture, int level, uint width, uint height, uint depth, void* data)
     {
-        int size = data != null ? (int)(width * height * depth * BytesPerPixel(texture)) : 0;
+        int size = data != null ? checked((int)((long)width * height * depth * BytesPerPixel(texture))) : 0;
         ReadOnlySpan<byte> span = data != null ? new ReadOnlySpan<byte>(data, size) : ReadOnlySpan<byte>.Empty;
         using var cmd = GetCommandBuffer("Texture.TexImage3D");
         cmd.EncodeAllocateTexture3D(texture, level, width, height, depth, span);
@@ -767,7 +868,7 @@ public static unsafe class Graphics
     public static unsafe void TexSubImage3D(GraphicsTexture texture, int level, int x, int y, int z, uint width, uint height, uint depth, void* data)
     {
         if (data == null) return;
-        int size = (int)(width * height * depth * BytesPerPixel(texture));
+        int size = checked((int)((long)width * height * depth * BytesPerPixel(texture)));
         var span = new ReadOnlySpan<byte>(data, size);
         using var cmd = GetCommandBuffer("Texture.TexSubImage3D");
         cmd.EncodeUpdateTexture3D(texture, level, x, y, z, width, height, depth, span);

@@ -98,11 +98,17 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
     private ulong _fenceValue;
     private readonly ulong[] _frameFenceValues = new ulong[MaxFramesInFlight];
 
+    private const int MaxGpuCommandTimingsPerFrame = 32;
+    private const int TimestampQueriesPerFrame = 2 + MaxGpuCommandTimingsPerFrame * 2;
     private ID3D12QueryHeap? _timestampQueryHeap;
     private readonly ID3D12Resource?[] _timestampReadbacks = new ID3D12Resource?[MaxFramesInFlight];
     private ulong _timestampFrequency;
     private readonly bool[] _timestampFrameSubmitted = new bool[MaxFramesInFlight];
     private readonly ulong[] _timestampFrameIds = new ulong[MaxFramesInFlight];
+    private readonly int[] _gpuCommandTimingCounts = new int[MaxFramesInFlight];
+    private readonly string?[,] _gpuCommandTimingNames = new string?[MaxFramesInFlight, MaxGpuCommandTimingsPerFrame];
+    private readonly PresentationSurfaceId[] _gpuCommandTimingSurfaces = new PresentationSurfaceId[MaxFramesInFlight];
+    private readonly GpuCommandTimingBuffer _gpuCommandTimings = new();
     private ulong _nextTimestampFrameId;
     private GpuTimestampFrame _lastGpuTimestampFrame;
     private bool _hasGpuTimestampFrame;
@@ -1163,12 +1169,16 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
                         "A command buffer presentation target must be the surface active in BeginFrame(surface).");
                 if (_frameBegun && CurrentFrameList != null)
                 {
+                    int timingSlot = BeginGpuCommandTiming(commandBuffer, CurrentFrameList);
                     _translator!.Translate(commandBuffer, CurrentFrameList, _frameTransientResources[_frameIndex], preserveUniformArena: true);
+                    EndGpuCommandTiming(timingSlot, CurrentFrameList);
                     if (wait)
                         FlushCurrentFrameAndWait();
                 }
                 else
                 {
+                    if (commandBuffer.CaptureGpuTiming && _timestampQueryHeap != null)
+                        _gpuCommandTimings.RecordDropped(1);
                     ExecuteImmediate(commandBuffer, wait);
                 }
             }
@@ -1205,6 +1215,155 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
     {
         frame = _lastGpuTimestampFrame;
         return _hasGpuTimestampFrame;
+    }
+
+    public bool SupportsGpuCommandTimings => _timestampQueryHeap != null;
+    public long DroppedGpuCommandTimings => _gpuCommandTimings.Dropped;
+    public bool TryDequeueGpuCommandTiming(out GpuCommandTiming timing) => _gpuCommandTimings.TryRead(out timing);
+
+    public bool TryCaptureMemorySnapshot(out RhiMemorySnapshot snapshot)
+    {
+        snapshot = default;
+        if (!_initialized || _shutdown)
+            return false;
+
+        lock (_gate)
+        {
+            if (!_initialized || _shutdown)
+                return false;
+
+            var rtTexIds = new HashSet<uint>();
+            foreach (var fb in _framebuffers.Values)
+            {
+                if (fb.ColorHandle != 0) rtTexIds.Add(fb.ColorHandle);
+                if (fb.ColorHandles != null)
+                    for (int i = 0; i < fb.ColorHandles.Length; i++)
+                        if (fb.ColorHandles[i] != 0) rtTexIds.Add(fb.ColorHandles[i]);
+                if (fb.DepthHandle != 0)
+                    rtTexIds.Add(fb.DepthHandle);
+            }
+
+            var entries = new List<RhiResourceEntry>(_textures.Count + _buffers.Count + _accelerationStructures.Count);
+            long texBytes = 0, rtBytes = 0, bufBytes = 0, asBytes = 0;
+            int texCount = 0, rtCount = 0, bufCount = 0, asCount = 0;
+
+            foreach (var kv in _textures)
+            {
+                D3D12TextureResource tex = kv.Value;
+                long bytes = RhiMemoryHelper.EstimateImageBytes(
+                    tex.EngineFormat, tex.Type, tex.Width, tex.Height, tex.Depth, tex.MipLevels, tex.SampleCount);
+                bool isRt = rtTexIds.Contains(kv.Key);
+                if (isRt) { rtBytes += bytes; rtCount++; }
+                else { texBytes += bytes; texCount++; }
+
+                entries.Add(new RhiResourceEntry(
+                    kv.Key,
+                    isRt ? $"RT #{kv.Key} ({tex.Width}x{tex.Height})" : $"Texture #{kv.Key} ({tex.Type})",
+                    isRt ? RhiResourceCategory.RenderTexture : RhiResourceCategory.Texture,
+                    bytes,
+                    (int)tex.Width, (int)tex.Height, (int)tex.Depth, (int)tex.MipLevels, (int)tex.SampleCount,
+                    tex.EngineFormat.ToString()));
+            }
+
+            foreach (var kv in _buffers)
+            {
+                D3D12BufferResource buf = kv.Value;
+                long bytes = (long)buf.Size;
+                bufBytes += bytes;
+                bufCount++;
+                entries.Add(new RhiResourceEntry(
+                    kv.Key,
+                    $"Buffer #{kv.Key} ({buf.Type})",
+                    RhiResourceCategory.Buffer,
+                    bytes,
+                    0, 0, 0, 0, 1,
+                    buf.Dynamic ? $"{buf.Type} (Dynamic)" : buf.Type.ToString()));
+            }
+
+            foreach (var kv in _accelerationStructures)
+            {
+                D3D12AccelerationStructureResource accel = kv.Value;
+                long bytes = (long)(accel.ResultSizeBytes + accel.ScratchSizeBytes);
+                asBytes += bytes;
+                asCount++;
+                entries.Add(new RhiResourceEntry(
+                    kv.Key,
+                    $"AccelStruct #{kv.Key} ({accel.Level})",
+                    RhiResourceCategory.AccelerationStructure,
+                    bytes,
+                    0, 0, 0, 0, 1,
+                    accel.Level.ToString()));
+            }
+
+            long budgetBytes = 0;
+            long usageBytes = 0;
+            string adapterName = _capabilities.BackendName;
+            if (_adapter != null)
+            {
+                try
+                {
+                    adapterName = _adapter.Description1.Description;
+                    using IDXGIAdapter3? adapter3 = _adapter.QueryInterfaceOrNull<IDXGIAdapter3>();
+                    if (adapter3 != null)
+                    {
+                        QueryVideoMemoryInfo info = adapter3.QueryVideoMemoryInfo(0, MemorySegmentGroup.Local);
+                        budgetBytes = (long)info.Budget;
+                        usageBytes = (long)info.CurrentUsage;
+                    }
+                    else
+                    {
+                        budgetBytes = (long)_adapter.Description1.DedicatedVideoMemory;
+                    }
+                }
+                catch
+                {
+                    // Fallback to tracked bytes only.
+                }
+            }
+
+            int pipelineCount = _graphicsPipelines.Count + _computePipelines.Count + _rayTracingPipelines.Count;
+            snapshot = new RhiMemorySnapshot(
+                GraphicsBackend.Direct3D12,
+                adapterName,
+                texBytes + rtBytes + bufBytes + asBytes,
+                budgetBytes,
+                usageBytes,
+                texBytes,
+                rtBytes,
+                bufBytes,
+                asBytes,
+                texCount,
+                rtCount,
+                bufCount,
+                pipelineCount,
+                asCount,
+                entries.ToArray());
+            return true;
+        }
+    }
+
+    private int BeginGpuCommandTiming(CommandBuffer buffer, ID3D12GraphicsCommandList list)
+    {
+        if (!buffer.CaptureGpuTiming || _timestampQueryHeap == null || !_timestampFrameSubmitted[_frameIndex])
+            return -1;
+        int slot = _gpuCommandTimingCounts[_frameIndex];
+        if (slot >= MaxGpuCommandTimingsPerFrame)
+        {
+            _gpuCommandTimings.RecordDropped(1);
+            return -1;
+        }
+        _gpuCommandTimingCounts[_frameIndex] = slot + 1;
+        _gpuCommandTimingNames[_frameIndex, slot] = buffer.Name ?? string.Empty;
+        uint q = (uint)(_frameIndex * TimestampQueriesPerFrame + 2 + slot * 2);
+        list.EndQuery(_timestampQueryHeap, QueryType.Timestamp, q);
+        return slot;
+    }
+
+    private void EndGpuCommandTiming(int slot, ID3D12GraphicsCommandList list)
+    {
+        if (slot < 0 || _timestampQueryHeap == null) return;
+        uint q = (uint)(_frameIndex * TimestampQueriesPerFrame + 2 + slot * 2 + 1);
+        list.EndQuery(_timestampQueryHeap, QueryType.Timestamp, q);
     }
 
     public void WaitFence(ulong fenceValue)
@@ -2639,12 +2798,14 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
         string rawAdapterName = "Unknown";
         uint vendorId = 0;
         uint deviceId = 0;
+        long localMemory = 0;
         bool isSoftware = false;
         if (_adapter != null)
         {
             try
             {
                 AdapterDescription1 desc = _adapter.Description1;
+                localMemory = (long)(nuint)desc.DedicatedVideoMemory;
                 if (!string.IsNullOrWhiteSpace(desc.Description))
                     rawAdapterName = desc.Description.TrimEnd('\0', ' ');
                 vendorId = unchecked((uint)desc.VendorId);
@@ -2659,6 +2820,7 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
 
         _capabilities = new GraphicsDeviceCapabilities
         {
+            LocalMemoryBytes = localMemory,
             SupportedColorSampleCounts = SampleCountMask(colorSamples),
             SupportedDepthSampleCounts = SampleCountMask(depthSamples),
             MaxTextureSize = 16384,
@@ -2700,9 +2862,11 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
         try
         {
             _timestampQueryHeap = _device.CreateQueryHeap<ID3D12QueryHeap>(new QueryHeapDescription(
-                QueryHeapType.Timestamp, (uint)(MaxFramesInFlight * 2)));
+                QueryHeapType.Timestamp, (uint)(MaxFramesInFlight * TimestampQueriesPerFrame)));
             for (int i = 0; i < _timestampReadbacks.Length; i++)
-                _timestampReadbacks[i] = CreateCommittedBuffer(2 * sizeof(ulong), HeapType.Readback,
+                _timestampReadbacks[i] = CreateCommittedBuffer(
+                    (ulong)(TimestampQueriesPerFrame * sizeof(ulong)),
+                    HeapType.Readback,
                     ResourceStates.CopyDest);
             _timestampFrequency = frequency;
         }
@@ -2724,7 +2888,9 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
         if (_timestampQueryHeap == null)
             return;
 
-        uint query = (uint)(frameIndex * 2);
+        _gpuCommandTimingCounts[frameIndex] = 0;
+        _gpuCommandTimingSurfaces[frameIndex] = _activePresentationSurface;
+        uint query = (uint)(frameIndex * TimestampQueriesPerFrame);
         list.EndQuery(_timestampQueryHeap, QueryType.Timestamp, query);
         _timestampFrameSubmitted[frameIndex] = true;
         _timestampFrameIds[frameIndex] = ++_nextTimestampFrameId;
@@ -2735,9 +2901,10 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
         if (_timestampQueryHeap == null || !_timestampFrameSubmitted[frameIndex])
             return;
 
-        uint query = (uint)(frameIndex * 2 + 1);
-        list.EndQuery(_timestampQueryHeap, QueryType.Timestamp, query);
-        list.ResolveQueryData(_timestampQueryHeap, QueryType.Timestamp, (uint)(frameIndex * 2), 2,
+        uint first = (uint)(frameIndex * TimestampQueriesPerFrame);
+        uint count = (uint)(2 + _gpuCommandTimingCounts[frameIndex] * 2);
+        list.EndQuery(_timestampQueryHeap, QueryType.Timestamp, first + 1);
+        list.ResolveQueryData(_timestampQueryHeap, QueryType.Timestamp, first, count,
             _timestampReadbacks[frameIndex]!, 0);
     }
 
@@ -2747,6 +2914,9 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
             return;
 
         ID3D12Resource readback = _timestampReadbacks[frameIndex]!;
+        int cbCount = _gpuCommandTimingCounts[frameIndex];
+        ulong frameId = _timestampFrameIds[frameIndex];
+        PresentationSurfaceId surface = _gpuCommandTimingSurfaces[frameIndex];
         unsafe
         {
             ulong* values = readback.Map<ulong>(0);
@@ -2755,8 +2925,25 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
                 if (values[1] >= values[0])
                 {
                     float durationMs = (values[1] - values[0]) * 1000f / _timestampFrequency;
-                    _lastGpuTimestampFrame = new GpuTimestampFrame(_timestampFrameIds[frameIndex], durationMs);
+                    _lastGpuTimestampFrame = new GpuTimestampFrame(frameId, durationMs);
                     _hasGpuTimestampFrame = true;
+                }
+
+                for (int i = 0; i < cbCount; i++)
+                {
+                    ulong start = values[2 + i * 2];
+                    ulong end = values[2 + i * 2 + 1];
+                    string name = _gpuCommandTimingNames[frameIndex, i] ?? string.Empty;
+                    _gpuCommandTimingNames[frameIndex, i] = null;
+                    if (end >= start && _timestampFrequency > 0)
+                    {
+                        float ms = (end - start) * 1000f / _timestampFrequency;
+                        _gpuCommandTimings.Publish(new GpuCommandTiming(frameId, surface, name, ms));
+                    }
+                    else
+                    {
+                        _gpuCommandTimings.RecordDropped(1);
+                    }
                 }
             }
             finally
@@ -2764,6 +2951,7 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
                 readback.Unmap(0);
             }
         }
+        _gpuCommandTimingCounts[frameIndex] = 0;
         _timestampFrameSubmitted[frameIndex] = false;
     }
 

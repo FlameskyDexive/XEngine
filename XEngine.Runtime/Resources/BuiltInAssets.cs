@@ -293,7 +293,21 @@ public static class BuiltInAssets
     /// </summary>
     public static Guid GuidFor(DefaultMaterial material) => DeterministicGuid($"$Default:Material/{material}");
 
-    public static Guid GuidFor(DefaultTexture tex) => DeterministicGuid($"$Default:Texture/{tex}");
+    // Default textures are resolved from several hot rendering passes. Their
+    // identifiers are independent of the loaded assets and the graphics device.
+    private static class TextureKeys
+    {
+        internal static readonly Dictionary<DefaultTexture, Guid> Ids = new();
+
+        static TextureKeys()
+        {
+            foreach (DefaultTexture tex in Enum.GetValues<DefaultTexture>())
+                Ids[tex] = DeterministicGuid($"$Default:Texture/{tex}");
+        }
+    }
+
+    public static Guid GuidFor(DefaultTexture tex) => TextureKeys.Ids.TryGetValue(tex, out Guid id)
+        ? id : DeterministicGuid($"$Default:Texture/{tex}");
 
     /// <summary>Get the deterministic GUID for a specific default sprite.</summary>
     public static Guid GuidFor(DefaultSprite sprite) => DeterministicGuid($"$Default:Sprite/{sprite}");

@@ -154,6 +154,30 @@ public static class Debug
         GizmoFilter = null;
     }
 
+    private static readonly Profiling.TelemetryConsole s_telemetry = new();
+
+    /// <summary>Write a noncritical performance sample. A redirected Windows
+    /// player can block for many frames writing to a slow pipe. Queue samples
+    /// there, in order relative to each other. Overflow emits a loss count.
+    /// Editor and other log subscribers retain synchronous delivery. Use
+    /// Log, LogWarning or LogError for ordinary messages and diagnostics.</summary>
+    public static void LogTelemetry(string message)
+    {
+#if !XENGINE_WEB && !XENGINE_ANDROID
+        if (OperatingSystem.IsWindows() && OnLog == null && Console.IsOutputRedirected)
+        {
+            s_telemetry.Write(message);
+            return;
+        }
+#endif
+        Log(message);
+    }
+
+    /// <summary>Wait for pending redirected samples at shutdown, outside
+    /// the frame loop. Returns false if the writer did not finish in time.</summary>
+    public static bool FlushTelemetry(int timeoutMilliseconds = 2000)
+        => s_telemetry.Flush(timeoutMilliseconds);
+
     public static void Log(object message)
         => Log(message.ToString(), LogSeverity.Normal);
 
@@ -305,13 +329,11 @@ public static class Debug
         }
 #endif
 
-        if (customTrace != null)
-            OnLog?.Invoke(message, customTrace, logSeverity);
-        else
-        {
-            StackTrace trace = new(2, true);
-            OnLog?.Invoke(message, (DebugStackTrace)trace, logSeverity);
-        }
+        // The console already has the message. Symbol lookup only benefits
+        // a subscriber and can stall even a redirected player.
+        var handler = OnLog;
+        if (handler != null)
+            handler(message, customTrace ?? (DebugStackTrace)new StackTrace(2, true), logSeverity);
     }
 
 #if XENGINE_ANDROID

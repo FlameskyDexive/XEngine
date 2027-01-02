@@ -30,6 +30,7 @@ public sealed unsafe class D3D11GraphicsDevice : IGraphicsDevice, IPresentationS
 {
     public const int MaxFramesInFlight = 2;
     private const int TimestampRingSize = 4;
+    private const int MaxGpuCommandTimingsPerFrame = 32;
     private const uint FrameUniformRingBytes = 2 * 1024 * 1024;
     private const uint DynamicCbMaxSize = 65536;
 
@@ -67,6 +68,12 @@ public sealed unsafe class D3D11GraphicsDevice : IGraphicsDevice, IPresentationS
     private GpuTimestampFrame _lastGpuTimestampFrame;
     private bool _hasGpuTimestampFrame;
     private bool _timestampActive;
+    private ID3D11Query?[,]? _tsCmdBegin;
+    private ID3D11Query?[,]? _tsCmdEnd;
+    private readonly int[] _tsCmdCounts = new int[TimestampRingSize];
+    private readonly string?[,] _tsCmdNames = new string?[TimestampRingSize, MaxGpuCommandTimingsPerFrame];
+    private readonly PresentationSurfaceId[] _tsCmdSurfaces = new PresentationSurfaceId[TimestampRingSize];
+    private readonly GpuCommandTimingBuffer _gpuCommandTimings = new();
 
     // Occlusion queries (B7b).
     private readonly Stack<ID3D11Query> _freeOcclusionQueries = new();
@@ -378,7 +385,17 @@ public sealed unsafe class D3D11GraphicsDevice : IGraphicsDevice, IPresentationS
                 _tsDisjoint[i]?.Dispose(); _tsDisjoint[i] = null;
                 _tsBegin[i]?.Dispose(); _tsBegin[i] = null;
                 _tsEnd[i]?.Dispose(); _tsEnd[i] = null;
+                if (_tsCmdBegin != null && _tsCmdEnd != null)
+                {
+                    for (int s = 0; s < MaxGpuCommandTimingsPerFrame; s++)
+                    {
+                        _tsCmdBegin[i, s]?.Dispose(); _tsCmdBegin[i, s] = null;
+                        _tsCmdEnd[i, s]?.Dispose(); _tsCmdEnd[i, s] = null;
+                    }
+                }
             }
+            _tsCmdBegin = null;
+            _tsCmdEnd = null;
 
             foreach (var kv in _activeOcclusionQueries) kv.Value.Dispose();
             _activeOcclusionQueries.Clear();
@@ -448,7 +465,9 @@ public sealed unsafe class D3D11GraphicsDevice : IGraphicsDevice, IPresentationS
                 if (_deviceLost)
                     return;
 
+                int timingSlot = BeginGpuCommandTimingLocked(commandBuffer);
                 _translator!.Translate(commandBuffer, _context!, preserveUniformArena: _frameBegun);
+                EndGpuCommandTimingLocked(timingSlot);
                 _fenceValue++;
 
                 if (wait)
@@ -507,6 +526,127 @@ public sealed unsafe class D3D11GraphicsDevice : IGraphicsDevice, IPresentationS
             frame = default;
             return false;
         }
+    }
+
+    public bool SupportsGpuCommandTimings => _tsDisjoint[0] != null;
+    public long DroppedGpuCommandTimings => _gpuCommandTimings.Dropped;
+    public bool TryDequeueGpuCommandTiming(out GpuCommandTiming timing) => _gpuCommandTimings.TryRead(out timing);
+
+    public bool TryCaptureMemorySnapshot(out RhiMemorySnapshot snapshot)
+    {
+        snapshot = default;
+        if (!_initialized || _shutdown)
+            return false;
+
+        lock (_gate)
+        {
+            if (!_initialized || _shutdown)
+                return false;
+
+            var entries = new List<RhiResourceEntry>(_textures.Count + _buffers.Count);
+            long texBytes = 0, bufBytes = 0;
+            int texCount = 0, bufCount = 0;
+
+            foreach (var kv in _textures)
+            {
+                D3D11TextureResource tex = kv.Value;
+                long bytes = RhiMemoryHelper.EstimateImageBytes(
+                    tex.EngineFormat, tex.Type, tex.Width, tex.Height, tex.Depth, tex.MipLevels, tex.SampleCount);
+                texBytes += bytes;
+                texCount++;
+                entries.Add(new RhiResourceEntry(
+                    kv.Key,
+                    $"Texture #{kv.Key} ({tex.Type})",
+                    RhiResourceCategory.Texture,
+                    bytes,
+                    (int)tex.Width, (int)tex.Height, (int)tex.Depth, (int)tex.MipLevels, (int)tex.SampleCount,
+                    tex.EngineFormat.ToString()));
+            }
+
+            foreach (var kv in _buffers)
+            {
+                D3D11BufferResource buf = kv.Value;
+                long bytes = buf.Size;
+                bufBytes += bytes;
+                bufCount++;
+                entries.Add(new RhiResourceEntry(
+                    kv.Key,
+                    $"Buffer #{kv.Key} ({buf.Type})",
+                    RhiResourceCategory.Buffer,
+                    bytes,
+                    0, 0, 0, 0, 1,
+                    buf.Dynamic ? $"{buf.Type} (Dynamic)" : buf.Type.ToString()));
+            }
+
+            long budgetBytes = 0;
+            long usageBytes = 0;
+            string adapterName = _capabilities.BackendName;
+            if (_adapter != null)
+            {
+                try
+                {
+                    adapterName = _adapter.Description1.Description;
+                    using IDXGIAdapter3? adapter3 = _adapter.QueryInterfaceOrNull<IDXGIAdapter3>();
+                    if (adapter3 != null)
+                    {
+                        QueryVideoMemoryInfo info = adapter3.QueryVideoMemoryInfo(0, MemorySegmentGroup.Local);
+                        budgetBytes = (long)info.Budget;
+                        usageBytes = (long)info.CurrentUsage;
+                    }
+                    else
+                    {
+                        budgetBytes = (long)_adapter.Description1.DedicatedVideoMemory;
+                    }
+                }
+                catch { }
+            }
+
+            snapshot = new RhiMemorySnapshot(
+                GraphicsBackend.Direct3D11,
+                adapterName,
+                texBytes + bufBytes,
+                budgetBytes,
+                usageBytes,
+                texBytes,
+                0,
+                bufBytes,
+                0,
+                texCount,
+                0,
+                bufCount,
+                _shaders.Count,
+                0,
+                entries.ToArray());
+            return true;
+        }
+    }
+
+    private int BeginGpuCommandTimingLocked(CommandBuffer buffer)
+    {
+        if (!buffer.CaptureGpuTiming || !_timestampActive || _device == null || _context == null)
+            return -1;
+        int slot = _tsCmdCounts[_tsWriteSlot];
+        if (slot >= MaxGpuCommandTimingsPerFrame)
+        {
+            _gpuCommandTimings.RecordDropped(1);
+            return -1;
+        }
+        _tsCmdBegin ??= new ID3D11Query?[TimestampRingSize, MaxGpuCommandTimingsPerFrame];
+        _tsCmdEnd ??= new ID3D11Query?[TimestampRingSize, MaxGpuCommandTimingsPerFrame];
+        _tsCmdBegin[_tsWriteSlot, slot] ??= _device.CreateQuery(new QueryDescription(QueryType.Timestamp));
+        _tsCmdEnd[_tsWriteSlot, slot] ??= _device.CreateQuery(new QueryDescription(QueryType.Timestamp));
+        _tsCmdCounts[_tsWriteSlot] = slot + 1;
+        _tsCmdNames[_tsWriteSlot, slot] = buffer.Name ?? string.Empty;
+        _context.End(_tsCmdBegin[_tsWriteSlot, slot]!);
+        return slot;
+    }
+
+    private void EndGpuCommandTimingLocked(int slot)
+    {
+        if (slot < 0 || _context == null || _tsCmdEnd == null) return;
+        ID3D11Query? endQuery = _tsCmdEnd[_tsWriteSlot, slot];
+        if (endQuery != null)
+            _context.End(endQuery);
     }
 
     public bool TryGetOcclusionQueryResult(ulong queryId, out bool visible)
@@ -712,6 +852,8 @@ public sealed unsafe class D3D11GraphicsDevice : IGraphicsDevice, IPresentationS
         // Begin GPU timestamp frame bracket on the primary surface.
         if (_activePresentationSurface == _primaryPresentationSurface && _tsDisjoint[_tsWriteSlot] != null)
         {
+            _tsCmdCounts[_tsWriteSlot] = 0;
+            _tsCmdSurfaces[_tsWriteSlot] = _activePresentationSurface;
             _context!.Begin(_tsDisjoint[_tsWriteSlot]!);
             _context.End(_tsBegin[_tsWriteSlot]!);
             _timestampActive = true;
@@ -1421,7 +1563,17 @@ public sealed unsafe class D3D11GraphicsDevice : IGraphicsDevice, IPresentationS
                 _tsDisjoint[i]?.Dispose(); _tsDisjoint[i] = null;
                 _tsBegin[i]?.Dispose(); _tsBegin[i] = null;
                 _tsEnd[i]?.Dispose(); _tsEnd[i] = null;
+                if (_tsCmdBegin != null && _tsCmdEnd != null)
+                {
+                    for (int s = 0; s < MaxGpuCommandTimingsPerFrame; s++)
+                    {
+                        _tsCmdBegin[i, s]?.Dispose(); _tsCmdBegin[i, s] = null;
+                        _tsCmdEnd[i, s]?.Dispose(); _tsCmdEnd[i, s] = null;
+                    }
+                }
             }
+            _tsCmdBegin = null;
+            _tsCmdEnd = null;
         }
     }
 
@@ -1439,11 +1591,42 @@ public sealed unsafe class D3D11GraphicsDevice : IGraphicsDevice, IPresentationS
                 continue;
 
             _tsSubmitted[i] = false;
+            int cmdCount = _tsCmdCounts[i];
+            _tsCmdCounts[i] = 0;
             if (!disjoint.Disjoint && disjoint.Frequency > 0 && end >= start)
             {
                 double ms = (end - start) * 1000.0 / disjoint.Frequency;
                 _lastGpuTimestampFrame = new GpuTimestampFrame(_tsFrameIds[i], (float)ms);
                 _hasGpuTimestampFrame = true;
+
+                if (cmdCount > 0 && _tsCmdBegin != null && _tsCmdEnd != null)
+                {
+                    for (int s = 0; s < cmdCount; s++)
+                    {
+                        string name = _tsCmdNames[i, s] ?? string.Empty;
+                        _tsCmdNames[i, s] = null;
+                        ID3D11Query? qBegin = _tsCmdBegin[i, s];
+                        ID3D11Query? qEnd = _tsCmdEnd[i, s];
+                        if (qBegin != null && qEnd != null
+                            && _context.GetData(qBegin, AsyncGetDataFlags.DoNotFlush, out ulong cStart)
+                            && _context.GetData(qEnd, AsyncGetDataFlags.DoNotFlush, out ulong cEnd)
+                            && cEnd >= cStart)
+                        {
+                            float cms = (float)((cEnd - cStart) * 1000.0 / disjoint.Frequency);
+                            _gpuCommandTimings.Publish(new GpuCommandTiming(_tsFrameIds[i], _tsCmdSurfaces[i], name, cms));
+                        }
+                        else
+                        {
+                            _gpuCommandTimings.RecordDropped(1);
+                        }
+                    }
+                }
+            }
+            else if (cmdCount > 0)
+            {
+                for (int s = 0; s < cmdCount; s++)
+                    _tsCmdNames[i, s] = null;
+                _gpuCommandTimings.RecordDropped(cmdCount);
             }
         }
     }
@@ -1477,11 +1660,13 @@ public sealed unsafe class D3D11GraphicsDevice : IGraphicsDevice, IPresentationS
         string rawAdapterName = _isWarp ? "WARP" : "Direct3D 11";
         uint vendorId = 0;
         uint deviceId = 0;
+        long localMemory = 0;
         if (_adapter != null)
         {
             try
             {
                 AdapterDescription1 ad = _adapter.Description1;
+                localMemory = (long)(nuint)ad.DedicatedVideoMemory;
                 string desc = ad.Description.TrimEnd('\0').Trim();
                 if (!string.IsNullOrEmpty(desc))
                     rawAdapterName = desc;
@@ -1495,6 +1680,7 @@ public sealed unsafe class D3D11GraphicsDevice : IGraphicsDevice, IPresentationS
 
         _capabilities = new GraphicsDeviceCapabilities
         {
+            LocalMemoryBytes = localMemory,
             BackendName = adapterName,
             MaxTextureSize = 16384,
             MaxCubeMapTextureSize = 16384,

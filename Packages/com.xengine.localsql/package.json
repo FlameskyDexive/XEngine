@@ -1,0 +1,17 @@
+{
+  "name": "com.xengine.localsql",
+  "version": "0.1.0",
+  "displayName": "Local SQL Storage",
+  "description": "Self-contained cross-platform SQLite3 local storage package backed by SQLite3MultipleCiphers (MIT, zero OpenSSL dependency): whole-database encryption (ChaCha20-Poly1305 / AES-256-CBC / SQLCipher compat / Ascon-128 / AEGIS / AES-256-GCM), .bytes template deployment, typed attribute ORM with NativeAOT mapper support, zero-LINQ TableQuery, FTS5/R-Tree/JSON, BLOBs, ATTACH DATABASE, schema migrations, typed KV store, XTask async APIs, and an OrigamiUI database browser.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "documentationUrl": "Documentation~/index.md",
+  "changelogUrl": "CHANGELOG.md",
+  "licensesUrl": "LICENSE.md",
+  "supportedPlatforms": ["Windows", "Linux", "macOS", "Android", "HarmonyOS", "iOS"],
+  "license": "MIT",
+  "keywords": ["xengine", "localsql", "sqlite", "sqlite3", "database", "storage", "encryption", "orm", "kv", "fts5", "savegame", "xtask"],
+  "dependencies": {}
+}

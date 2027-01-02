@@ -116,8 +116,10 @@ SamplerState _DynamicLightNodesSampler : register(XENGINE_STANDARD_DYNAMIC_LIGHT
 Texture2D _ShadowAtlas : register(XENGINE_STANDARD_SHADOW_ATLAS_TEXTURE_REGISTER);
 SamplerState _ShadowAtlasSampler : register(XENGINE_STANDARD_SHADOW_ATLAS_SAMPLER_REGISTER);
 
+#ifndef XENGINE_WEBGPU
 Texture2D _ScreenSpaceShadowmap : register(XENGINE_STANDARD_SCREEN_SPACE_SHADOW_TEXTURE_REGISTER);
 SamplerState _ScreenSpaceShadowmapSampler : register(XENGINE_STANDARD_SCREEN_SPACE_SHADOW_SAMPLER_REGISTER);
+#endif
 
 // Per-object baked lightmap (only sampled when _GIMode == 1). RGBM-encoded or linear HDR baked irradiance;
 // optional directional lightmap (t30) and shadowmask (t31) share _LightmapSampler so Metal's 16-sampler limit
@@ -130,8 +132,10 @@ SamplerState _LightmapSampler : register(XENGINE_STANDARD_LIGHTMAP_SAMPLER_REGIS
 #ifndef XENGINE_STANDARD_SHADOWMASK_TEXTURE_REGISTER
 #define XENGINE_STANDARD_SHADOWMASK_TEXTURE_REGISTER t31
 #endif
+#ifndef XENGINE_WEBGPU
 Texture2D _LightmapDir : register(XENGINE_STANDARD_LIGHTMAP_DIR_TEXTURE_REGISTER);
 Texture2D _ShadowMask : register(XENGINE_STANDARD_SHADOWMASK_TEXTURE_REGISTER);
+#endif
 
 int StandardSoftShadowTapCount()
 {
@@ -145,7 +149,7 @@ int StandardSoftShadowTapCount()
 
 float StandardApplyScreenSpaceShadows(float shadowFactor, float2 screenPosition)
 {
-#ifdef XENGINE_WEBGL2
+#if defined(XENGINE_WEBGL2) || defined(XENGINE_WEBGPU)
     return shadowFactor;
 #else
     if (_ReceiveShadows < 0.5 || _ShadowAtlasSizePad.z == 0.0)
@@ -1206,7 +1210,7 @@ float2 StandardResolveLightmapUV(float2 lightmapUV2, float2 uv0, float4 instance
 
 float StandardSampleBakedShadowMask(float2 lightmapUV2, float2 uv0, float4 instanceLightmapScaleOffset)
 {
-#ifdef XENGINE_WEBGL2
+#if defined(XENGINE_WEBGL2) || defined(XENGINE_WEBGPU)
     return 1.0;
 #else
     if (_GIMode != 1 || !XEngineHasShadowMask(_BakedLightingFlags))
@@ -1224,7 +1228,7 @@ float3 StandardCalculateGI(float3 worldPos, float3 worldNormal, float2 lightmapU
         float2 lmUV = StandardResolveLightmapUV(lightmapUV2, uv0, instanceLightmapScaleOffset);
         float4 sample = _Lightmap.Sample(_LightmapSampler, lmUV);
         float3 bakedGI = (_LightmapUV < 0) ? sample.rgb : StandardDecodeRGBM(sample);
-#ifndef XENGINE_WEBGL2
+#if !defined(XENGINE_WEBGL2) && !defined(XENGINE_WEBGPU)
         if (XEngineHasDirectionalLightmap(_BakedLightingFlags))
         {
             float4 dirTex = _LightmapDir.Sample(_LightmapSampler, lmUV);

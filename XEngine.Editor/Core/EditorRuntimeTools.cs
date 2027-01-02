@@ -484,6 +484,289 @@ public static partial class EditorRuntimeTools
                 snap.PassEvents, snap.Features, snap.VolumeStack, volumes, rt);
         });
 
+    [McpServerTool(Name = "build_report_inspect", UseStructuredContent = true)]
+    [Description("Inspects the unified JSON BuildReport (Library/LastBuild.buildreport or a custom .buildreport path), returning build outcome, output size by role, timed build steps, top output files and packed assets, EditorOnly/shader/assembly stripping stats, messages, and optional A/B diff against comparePath. Panel: XEngine.Editor.GUI.Panels.BuildReportPanel.")]
+    public static Task<BuildReportInspectResult> InspectBuildReport(
+        MainThreadDispatcher dispatcher,
+        [Description("Optional .buildreport file path (defaults to Project Library/LastBuild.buildreport)")] string? path = null,
+        [Description("Optional baseline .buildreport file path to compute A/B size and duration deltas")] string? comparePath = null)
+        => dispatcher.InvokeOnMainThreadAsync(() =>
+        {
+            string resolvedPath = string.IsNullOrWhiteSpace(path)
+                ? Build.BuildReport.GetDefaultLibraryPath(Project.Current?.RootPath ?? Directory.GetCurrentDirectory())
+                : path!;
+
+            Build.BuildReport? report = Build.BuildReport.TryLoad(resolvedPath) ?? Build.ProjectBuilder.LastBuildReport;
+            if (report == null)
+                return new BuildReportInspectResult(false, resolvedPath, "", "", "", 0, 0, 0, 0, 0, null, null, null, null, null, null, $"BuildReport not found at '{resolvedPath}'.");
+
+            var steps = new List<BuildReportStepStat>(report.Steps.Count);
+            for (int i = 0; i < report.Steps.Count; i++)
+                steps.Add(new BuildReportStepStat(report.Steps[i].Name, report.Steps[i].Depth, report.Steps[i].DurationMs));
+
+            var roleList = report.GetRoleBreakdown();
+            var roles = new List<BuildReportRoleStat>(roleList.Count);
+            for (int i = 0; i < roleList.Count; i++)
+                roles.Add(new BuildReportRoleStat(roleList[i].Role, roleList[i].SizeBytes, roleList[i].FileCount));
+
+            var topFiles = new List<BuildReportFileStat>(Math.Min(30, report.Files.Count));
+            for (int i = 0; i < report.Files.Count && i < 30; i++)
+                topFiles.Add(new BuildReportFileStat(report.Files[i].RelativePath, report.Files[i].Role, report.Files[i].SizeBytes));
+
+            var topAssets = new List<BuildReportAssetStat>(Math.Min(30, report.PackedAssets.Count));
+            for (int i = 0; i < report.PackedAssets.Count && i < 30; i++)
+                topAssets.Add(new BuildReportAssetStat(report.PackedAssets[i].SourceAssetPath, report.PackedAssets[i].AssetType, report.PackedAssets[i].PackedSizeBytes));
+
+            var stripping = new BuildReportStrippingStat(
+                report.Stripping.ProcessedSceneCount,
+                report.Stripping.StrippedEditorOnlyGameObjects,
+                report.Stripping.StrippedEditorOnlyComponents,
+                report.Stripping.ShaderVariantsCollected,
+                report.Stripping.ShaderVariantsStripped,
+                report.Stripping.FilteredAssembliesCount);
+
+            BuildReportDiffStat? diffStat = null;
+            if (!string.IsNullOrWhiteSpace(comparePath))
+            {
+                Build.BuildReport? baseline = Build.BuildReport.TryLoad(comparePath!);
+                if (baseline != null)
+                {
+                    var diff = Build.BuildReportDiff.Compare(baseline, report);
+                    diffStat = new BuildReportDiffStat(
+                        diff.BaselineLabel, diff.CurrentLabel,
+                        diff.DeltaTotalBytes, diff.DeltaTotalSeconds,
+                        diff.DeltaAssetCount, diff.DeltaShaderVariantsStripped,
+                        diff.FileDeltas.Length, diff.AssetDeltas.Length);
+                }
+            }
+
+            return new BuildReportInspectResult(
+                true, resolvedPath,
+                report.Summary.Target.ToString(),
+                report.Summary.ProfileName,
+                report.Summary.Result.ToString(),
+                report.Summary.TotalSizeBytes,
+                report.Summary.TotalTimeSeconds,
+                report.Summary.AssetCount,
+                report.Summary.TotalWarnings,
+                report.Summary.TotalErrors,
+                steps, roles, topFiles, topAssets, stripping, diffStat, null);
+        });
+
+    [McpServerTool(Name = "runtime_memory_snapshot", UseStructuredContent = true)]
+    [Description("CoreCLR + RHI VRAM Memory Profiler snapshot and live allocation tracking. action=capture|save|load|start_alloc|stop_alloc. Returns OS working set, CoreCLR GC Gen0-POH stats, live RHI VRAM usage/budget, top Dominator-retained managed types with GC root paths, EngineObjects/zombies, and automated audit findings. Requires --serve. Panel: XEngine.Editor.GUI.Panels.MemoryProfilerPanel.")]
+    public static Task<MemorySnapshotResult> MemorySnapshotOp(
+        MainThreadDispatcher dispatcher,
+        [Description("capture | save | load | start_alloc | stop_alloc")] string action = "capture",
+        [Description("Optional snapshot label or .xmem file path for save/load")] string? pathOrLabel = null,
+        [Description("Force a blocking GC before capturing")] bool forceGc = false)
+        => dispatcher.InvokeOnMainThreadAsync(() =>
+        {
+            string act = (action ?? "capture").Trim().ToLowerInvariant();
+            if (act == "start_alloc")
+            {
+                Runtime.Profiling.CoreClrMemoryCollector.AllocationTracker.Start(captureCallStacks: true);
+                return new MemorySnapshotResult(true, "Alloc tracking started", 0, 0, 0, 0, 0, 0, 0, 0, 0, null, null, null, null);
+            }
+            if (act == "stop_alloc")
+            {
+                Runtime.Profiling.CoreClrMemoryCollector.AllocationTracker.Stop();
+                return new MemorySnapshotResult(true, "Alloc tracking stopped", 0, 0, 0, 0, 0, 0, 0, 0, 0, null, null, null, null);
+            }
+
+            Runtime.Profiling.MemorySnapshot snap;
+            if (act == "load")
+            {
+                if (string.IsNullOrWhiteSpace(pathOrLabel) || !File.Exists(pathOrLabel))
+                    return new MemorySnapshotResult(false, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, null, null, null, $"Snapshot not found: '{pathOrLabel}'.");
+                snap = Runtime.Profiling.MemorySnapshotArchive.Load(pathOrLabel!);
+            }
+            else
+            {
+                snap = Runtime.Profiling.CoreClrMemoryCollector.CaptureLiveSnapshot(
+                    string.IsNullOrWhiteSpace(pathOrLabel) ? "MCP Snapshot" : pathOrLabel!,
+                    includeManagedGraph: true,
+                    forceGcBeforeCapture: forceGc);
+                if (act == "save")
+                {
+                    string outPath = string.IsNullOrWhiteSpace(pathOrLabel)
+                        ? Path.Combine(Project.Current?.RootPath ?? Directory.GetCurrentDirectory(), "Temp", "MemorySnapshot.xmem")
+                        : pathOrLabel!;
+                    Runtime.Profiling.MemorySnapshotArchive.Save(outPath, snap);
+                }
+            }
+
+            var topManaged = new List<MemoryManagedTypeStat>(Math.Min(24, snap.ManagedTypes.Length));
+            for (int i = 0; i < snap.ManagedTypes.Length && i < 24; i++)
+            {
+                var m = snap.ManagedTypes[i];
+                topManaged.Add(new MemoryManagedTypeStat(m.TypeName, m.InstanceCount, m.ShallowBytes, m.RetainedBytes, m.SampleRootPath));
+            }
+
+            var audits = new List<MemoryAuditStat>(snap.AuditFindings.Length);
+            for (int i = 0; i < snap.AuditFindings.Length; i++)
+            {
+                var f = snap.AuditFindings[i];
+                audits.Add(new MemoryAuditStat(f.Severity.ToString(), f.Category, f.Title, f.EstimatedWasteBytes, f.AffectedCount));
+            }
+
+            var topRhi = new List<MemoryRhiResourceStat>();
+            if (snap.HasRhiSnapshot && snap.Rhi.Resources != null)
+            {
+                var sorted = new List<Runtime.RHI.RhiResourceEntry>(snap.Rhi.Resources);
+                sorted.Sort(static (a, b) => b.SizeBytes.CompareTo(a.SizeBytes));
+                for (int i = 0; i < sorted.Count && i < 20; i++)
+                {
+                    var r = sorted[i];
+                    topRhi.Add(new MemoryRhiResourceStat(r.Name, r.Category.ToString(), r.SizeBytes, r.Width, r.Height, r.Format));
+                }
+            }
+
+            return new MemorySnapshotResult(
+                true,
+                snap.Label,
+                snap.WorkingSetBytes,
+                snap.ManagedHeapBytes,
+                snap.ManagedFragmentedBytes,
+                snap.LohSizeBytes,
+                snap.HasRhiSnapshot ? snap.Rhi.TotalAllocatedBytes : 0,
+                snap.HasRhiSnapshot ? snap.Rhi.AdapterBudgetBytes : 0,
+                snap.HasRhiSnapshot ? snap.Rhi.AdapterCurrentUsageBytes : 0,
+                snap.EngineObjects.Length,
+                snap.DisposedZombieCount,
+                topManaged,
+                topRhi,
+                audits,
+                null);
+        });
+
+    [McpServerTool(Name = "runtime_profiler", UseStructuredContent = true)]
+    [Description("Profiler 2.0 control + snapshot. action=status|snapshot|counters|save|load. Returns CPU/GPU frame timing, per-category breakdown, top CPU scopes with GC Alloc, per-pass GPU timings, thread list, and live counter values. Requires --serve. Panel: XEngine.Editor.GUI.Panels.ProfilerPanel.")]
+    public static Task<ProfilerSnapshotResult> ProfilerOp(
+        MainThreadDispatcher dispatcher,
+        [Description("status | snapshot | counters | save | load")] string action = "snapshot",
+        [Description("File path for action=save|load (.xprof)")] string? path = null,
+        [Description("Enable or disable per-pass GPU timing capture when specified")] bool? gpuPassTimings = null)
+        => dispatcher.InvokeOnMainThreadAsync(() =>
+        {
+            if (gpuPassTimings.HasValue)
+                Runtime.Profiling.ProfilerFrames.CaptureGpuPassTimings = gpuPassTimings.Value;
+
+            string act = (action ?? "snapshot").Trim().ToLowerInvariant();
+            if (act == "save")
+            {
+                string outPath = string.IsNullOrWhiteSpace(path)
+                    ? Path.Combine(Project.Current?.RootPath ?? Directory.GetCurrentDirectory(), "Temp", "ProfilerCapture.xprof")
+                    : path!;
+                var panel = EditorApplication.Instance?.FindOpenPanel(typeof(GUI.Panels.ProfilerPanel)) as GUI.Panels.ProfilerPanel;
+                if (panel == null || panel.HistoryCount == 0)
+                    return new ProfilerSnapshotResult(false, 0, 0f, -1f, 0, 0, 0, 0, null, null, null, null, null, "No recorded profiler history to save.");
+                Runtime.Profiling.ProfilerCaptureArchive.Save(outPath, panel.BuildArchiveSession());
+                return new ProfilerSnapshotResult(true, panel.HistoryCount, 0f, -1f, 0, 0, 0, 0, null, null, null, null, null, null, outPath);
+            }
+            if (act == "load")
+            {
+                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                    return new ProfilerSnapshotResult(false, 0, 0f, -1f, 0, 0, 0, 0, null, null, null, null, null, $"Capture file not found: '{path}'.");
+                var loaded = Runtime.Profiling.ProfilerCaptureArchive.Load(path!);
+                var panel = EditorApplication.Instance?.FindOpenPanel(typeof(GUI.Panels.ProfilerPanel)) as GUI.Panels.ProfilerPanel;
+                panel?.LoadArchiveSession(loaded);
+                return new ProfilerSnapshotResult(true, loaded.Frames.Count, 0f, -1f, 0, 0, 0, 0, null, null, null, null, null, null, path);
+            }
+
+            var summary = Runtime.Profiling.ProfilerFrames.CompletedSummary;
+            float cpuMs = summary.EndTicks > summary.StartTicks
+                ? (float)((summary.EndTicks - summary.StartTicks) * Runtime.Profiling.ProfilerFrames.MsPerTick)
+                : RenderStats.Last.FrameTimeMs;
+
+            var catMap = new Dictionary<string, float>();
+            Span<float> catMs = stackalloc float[Runtime.Profiling.ProfilerCategory.MaxCategories];
+            Runtime.Profiling.ProfilerFrames.CopyCompletedCategoryMs(catMs);
+            for (byte c = 0; c < Runtime.Profiling.ProfilerCategory.MaxCategories; c++)
+            {
+                if (catMs[c] > 0.0001f)
+                    catMap[Runtime.Profiling.ProfilerCategory.NameOf(c)] = MathF.Round(catMs[c], 3);
+            }
+
+            var threads = new List<Runtime.Profiling.ProfilerThreadInfo>();
+            Runtime.Profiling.ProfilerFrames.CopyThreads(threads);
+            var threadNames = new List<string>(threads.Count);
+            for (int i = 0; i < threads.Count; i++)
+                threadNames.Add($"{threads[i].Name} (#{threads[i].ThreadId})");
+
+            var gpuList = new List<ProfilerGpuPassStat>();
+            if (summary.GpuPassCount > 0)
+            {
+                var gpuBuf = new Runtime.Profiling.ProfilerGpuPassTiming[summary.GpuPassCount];
+                int gc = Runtime.Profiling.ProfilerFrames.CopyCompletedGpuTimings(gpuBuf);
+                for (int i = 0; i < gc; i++)
+                    gpuList.Add(new ProfilerGpuPassStat(gpuBuf[i].Name, gpuBuf[i].DurationMs));
+            }
+
+            List<ProfilerScopeStat>? scopeStats = null;
+            if (act is "snapshot" or "status")
+            {
+                var raw = new Runtime.Profiling.ProfilerFrames.Entry[Math.Max(1, summary.TotalScopeCount)];
+                int sc = Runtime.Profiling.ProfilerFrames.CopyCompletedFrameAllThreads(raw, out _, out _);
+                var agg = new Dictionary<int, (long Ticks, long Alloc, int Calls, byte Cat)>();
+                for (int i = 0; i < sc; i++)
+                {
+                    ref readonly var e = ref raw[i];
+                    long span = Math.Max(0, e.EndTicks - e.StartTicks);
+                    if (agg.TryGetValue(e.Id, out var cur))
+                        agg[e.Id] = (cur.Ticks + span, cur.Alloc + e.GcAllocBytes, cur.Calls + 1, cur.Cat);
+                    else
+                        agg[e.Id] = (span, e.GcAllocBytes, 1, e.CategoryId);
+                }
+                scopeStats = new List<ProfilerScopeStat>(agg.Count);
+                foreach (var kv in agg)
+                {
+                    scopeStats.Add(new ProfilerScopeStat(
+                        Runtime.Profiling.ProfilerFrames.NameOf(kv.Key),
+                        Runtime.Profiling.ProfilerCategory.NameOf(kv.Value.Cat),
+                        MathF.Round((float)(kv.Value.Ticks * Runtime.Profiling.ProfilerFrames.MsPerTick), 3),
+                        kv.Value.Calls,
+                        kv.Value.Alloc));
+                }
+                scopeStats.Sort(static (a, b) => b.TotalMs.CompareTo(a.TotalMs));
+                if (scopeStats.Count > 32)
+                    scopeStats.RemoveRange(32, scopeStats.Count - 32);
+            }
+
+            List<ProfilerCounterStat>? counterStats = null;
+            if (act is "counters" or "snapshot")
+            {
+                int cc = Runtime.Profiling.ProfilerCounters.Count;
+                counterStats = new List<ProfilerCounterStat>(cc);
+                for (int i = 0; i < cc; i++)
+                {
+                    if (Runtime.Profiling.ProfilerCounters.TryGetDescriptor(i, out var desc))
+                    {
+                        double val = desc.IsFloatingPoint
+                            ? Runtime.Profiling.ProfilerCounters.GetCurrentDouble(i)
+                            : Runtime.Profiling.ProfilerCounters.GetCurrentLong(i);
+                        counterStats.Add(new ProfilerCounterStat(desc.Name, desc.Category.Name, desc.Unit.ToString(), val));
+                    }
+                }
+            }
+
+            return new ProfilerSnapshotResult(
+                true,
+                summary.FrameIndex,
+                MathF.Round(cpuMs, 3),
+                summary.GpuFrameTimeMs,
+                summary.MainThreadAllocBytes,
+                summary.Gen0Collections,
+                summary.Gen1Collections,
+                summary.Gen2Collections,
+                catMap,
+                threadNames,
+                scopeStats,
+                gpuList,
+                counterStats,
+                null);
+        });
+
     [McpServerTool(Name = "runtime_frame_debug", UseStructuredContent = true)]
     [Description("Frame Debugger control + snapshot. action=status|enable|disable|refresh|select|set_scope. select requires eventIndex; set_scope requires scope=game|full (game = game-view rendering only, full = whole frame incl. editor UI). Returns event tree summary and selected event GPU state. Requires --serve. Panel: XEngine.Editor.GUI.Panels.FrameDebuggerPanel.")]
     public static Task<FrameDebugResult> FrameDebug(
@@ -536,20 +819,38 @@ public static partial class EditorRuntimeTools
                 {
                     FrameEvent e = capture.LeafEvents[i];
                     events[i] = new FrameDebugEvent(
-                        e.Index, e.Kind.ToString(), e.Label, e.CommandBufferName, e.Scope.ToString());
+                        e.Index, e.Kind.ToString(), e.Label, e.CommandBufferName, e.Scope.ToString(),
+                        e.GpuTimeMs >= 0f ? e.GpuTimeMs : null);
                 }
 
                 if (capture.LeafEvents.Count > 0)
                 {
                     int sel = Math.Clamp(FrameDebugger.SelectedEventIndex, 0, capture.LeafEvents.Count - 1);
+                    FrameEvent ev = capture.LeafEvents[sel];
                     GpuStateSnapshot snap = GpuStateRebuilder.Rebuild(capture, sel);
                     string[] textures = SummarizeTextures(snap);
+                    DrawAnnotation? ann = snap.Annotation ?? ev.Annotation;
+                    string? scissorStr = snap.ScissorEnabled
+                        ? $"({snap.ScissorX},{snap.ScissorY},{snap.ScissorW},{snap.ScissorH})"
+                        : null;
                     selected = new FrameDebugSelected(
                         sel, snap.EventKind.ToString(), snap.EventLabel, snap.CommandBufferName,
                         snap.RenderTarget.Name, (int)snap.RenderTarget.Width, (int)snap.RenderTarget.Height,
                         snap.RenderTarget.ColorFormat, snap.ShaderLabel, snap.ShaderAssetName,
-                        snap.Annotation?.MeshName, snap.Annotation?.MaterialName,
-                        snap.Topology.ToString(), (int)snap.IndexCount, textures);
+                        ann?.MeshName, ann?.MaterialName,
+                        snap.Topology.ToString(), (int)snap.IndexCount, textures,
+                        BatchKind: ann?.BatchKind,
+                        BatchBreakReason: ann?.BatchBreakReason,
+                        GpuTimeMs: ev.GpuTimeMs >= 0f ? ev.GpuTimeMs : null,
+                        SubMeshIndex: ann?.SubMeshIndex ?? -1,
+                        VertexCount: ann?.VertexCount ?? 0,
+                        TriangleCount: ann?.TriangleCount ?? (int)(snap.IndexCount / 3),
+                        VertexLayout: ann?.VertexLayout,
+                        ScissorRect: scissorStr,
+                        Keywords: ann?.Keywords,
+                        GlobalKeywords: ann?.GlobalKeywords,
+                        ColorMask: snap.Raster.ColorMask.ToString(),
+                        FillMode: snap.Raster.FillMode.ToString());
                 }
             }
 
@@ -561,6 +862,7 @@ public static partial class EditorRuntimeTools
                 {
                     RenderTargetInfo info = capture.RenderTargets[i].Info;
                     renderTargets[i] = $"{info.Name} {info.Width}x{info.Height} {info.ColorFormat}"
+                        + (info.SampleCount > 1 ? $" {info.SampleCount}x" : "")
                         + (info.IsTransient ? " (transient)" : "");
                 }
             }
@@ -577,7 +879,9 @@ public static partial class EditorRuntimeTools
                 FrameDebugger.CaptureScope.ToString(),
                 FrameDebugger.IsCaptureStale,
                 capture?.IndexMappingReliable ?? true,
-                renderTargets);
+                renderTargets,
+                TotalGpuTimeMs: capture != null && capture.TotalGpuTimeMs >= 0f ? capture.TotalGpuTimeMs : null,
+                HasEventSnapshot: FrameDebugger.ActiveSnapshotEventIndex == FrameDebugger.SelectedEventIndex);
         });
 
     private static string[] SummarizeTextures(GpuStateSnapshot snap)
@@ -769,6 +1073,30 @@ public static partial class EditorRuntimeTools
                 // The scene viewport is retained: without an invalidation signal a repeat capture at
                 // the same size replays the previously cached render texture.
                 (panel as GUI.Panels.SceneViewPanel)?.InvalidateRender();
+                if (panel is GUI.Panels.ProfilerPanel profPanel && profPanel.HistoryCount > 0 && profPanel.SelectedOffset < 0)
+                {
+                    profPanel.SelectedOffset = 0;
+                    profPanel.ScopeView = panelType.EndsWith(":hierarchy", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+                }
+                if (panel is GUI.Panels.MemoryProfilerPanel memPanel && memPanel.SnapshotCount == 0)
+                {
+                    memPanel.CaptureSnapshotNow(forceGc: false);
+                }
+                if (panel is GUI.Panels.BuildReportPanel buildReportPanel)
+                {
+                    buildReportPanel.EnsureDisplayReportForCapture();
+                }
+                if (panel is GUI.Panels.GameViewPanel gvPanel && !string.IsNullOrEmpty(page))
+                {
+                    if (page.Equals("sim_portrait", StringComparison.OrdinalIgnoreCase))
+                        gvPanel.ConfigureSimulator(0, ScreenOrientation.Portrait, showSafeArea: true);
+                    else if (page.Equals("sim_landscape", StringComparison.OrdinalIgnoreCase))
+                        gvPanel.ConfigureSimulator(0, ScreenOrientation.LandscapeLeft, showSafeArea: true);
+                    else if (page.Equals("sim_landscape_right", StringComparison.OrdinalIgnoreCase))
+                        gvPanel.ConfigureSimulator(0, ScreenOrientation.LandscapeRight, showSafeArea: true);
+                    else if (page.Equals("sim_punch", StringComparison.OrdinalIgnoreCase))
+                        gvPanel.ConfigureSimulator(2, ScreenOrientation.LandscapeLeft, showSafeArea: true);
+                }
 
                 // The editor's Origami theme is only pushed around its own draw, so a tool handler sees
                 // the default theme — which carries no font, and every font-dependent Origami widget
@@ -888,6 +1216,10 @@ public static partial class EditorRuntimeTools
         Type? type = ResolvePanelType(bare);
         if (type != null && typeof(DockPanel).IsAssignableFrom(type) && app.FindOpenPanel(type) == null)
             app.OpenPanel(type);
+        if (type == typeof(FrameDebuggerPanel) && !FrameDebugger.IsEnabled)
+            FrameDebugger.Enable();
+        if (type == typeof(GUI.Panels.ProfilerPanel))
+            Runtime.Profiling.ProfilerFrames.CaptureGpuPassTimings = true;
     }
 
     private static Type? ResolvePanelType(string panelType)
@@ -1461,6 +1793,48 @@ public static partial class EditorRuntimeTools
 
     public sealed record RenderDebugVolume(string Name, bool IsGlobal, float Weight, int Priority, bool Enabled);
 
+    public sealed record MemorySnapshotResult(
+        bool Succeeded,
+        string Label,
+        long WorkingSetBytes,
+        long ManagedHeapBytes,
+        long ManagedFragmentedBytes,
+        long LohSizeBytes,
+        long RhiTrackedBytes,
+        long RhiAdapterBudgetBytes,
+        long RhiAdapterUsageBytes,
+        int LiveEngineObjectCount,
+        int DisposedZombieCount,
+        IReadOnlyList<MemoryManagedTypeStat>? TopManagedTypes,
+        IReadOnlyList<MemoryRhiResourceStat>? TopRhiResources,
+        IReadOnlyList<MemoryAuditStat>? Audits,
+        string? Error);
+
+    public sealed record MemoryManagedTypeStat(string TypeName, int InstanceCount, long ShallowBytes, long RetainedBytes, string SampleRootPath);
+    public sealed record MemoryRhiResourceStat(string Name, string Category, long SizeBytes, int Width, int Height, string Format);
+    public sealed record MemoryAuditStat(string Severity, string Category, string Title, long EstimatedWasteBytes, int AffectedCount);
+
+    public sealed record ProfilerSnapshotResult(
+        bool Succeeded,
+        long FrameIndex,
+        float CpuFrameMs,
+        float GpuFrameMs,
+        long MainThreadAllocBytes,
+        int Gen0Collections,
+        int Gen1Collections,
+        int Gen2Collections,
+        IReadOnlyDictionary<string, float>? CategoryMs,
+        IReadOnlyList<string>? Threads,
+        IReadOnlyList<ProfilerScopeStat>? TopScopes,
+        IReadOnlyList<ProfilerGpuPassStat>? GpuPasses,
+        IReadOnlyList<ProfilerCounterStat>? Counters,
+        string? Error,
+        string? ArchivePath = null);
+
+    public sealed record ProfilerScopeStat(string Name, string Category, float TotalMs, int Calls, long GcAllocBytes);
+    public sealed record ProfilerGpuPassStat(string Name, float DurationMs);
+    public sealed record ProfilerCounterStat(string Name, string Category, string Unit, double Value);
+
     /// <summary>★ runtime_frame_debug — Frame Debugger status / tree / selected state.</summary>
     public sealed record FrameDebugResult(
         bool Succeeded,
@@ -1476,10 +1850,45 @@ public static partial class EditorRuntimeTools
         string CaptureScope = "GameRendering",
         bool CaptureStale = false,
         bool IndexMappingReliable = true,
-        IReadOnlyList<string>? RenderTargets = null);
+        IReadOnlyList<string>? RenderTargets = null,
+        float? TotalGpuTimeMs = null,
+        bool HasEventSnapshot = false);
 
     public sealed record FrameDebugEvent(
-        int Index, string Kind, string Label, string? CommandBufferName, string Scope = "None");
+        int Index, string Kind, string Label, string? CommandBufferName, string Scope = "None",
+        float? GpuTimeMs = null);
+
+    public sealed record BuildReportInspectResult(
+        bool Succeeded,
+        string ReportPath,
+        string Target,
+        string ProfileName,
+        string Result,
+        long TotalSizeBytes,
+        double TotalTimeSeconds,
+        int AssetCount,
+        int TotalWarnings,
+        int TotalErrors,
+        IReadOnlyList<BuildReportStepStat>? Steps,
+        IReadOnlyList<BuildReportRoleStat>? Roles,
+        IReadOnlyList<BuildReportFileStat>? TopFiles,
+        IReadOnlyList<BuildReportAssetStat>? TopAssets,
+        BuildReportStrippingStat? Stripping,
+        BuildReportDiffStat? Diff,
+        string? Error);
+
+    public sealed record BuildReportStepStat(string Name, int Depth, double DurationMs);
+    public sealed record BuildReportRoleStat(string Role, long SizeBytes, int FileCount);
+    public sealed record BuildReportFileStat(string RelativePath, string Role, long SizeBytes);
+    public sealed record BuildReportAssetStat(string SourceAssetPath, string AssetType, long PackedSizeBytes);
+    public sealed record BuildReportStrippingStat(
+        int ProcessedScenes, int StrippedEditorOnlyGameObjects, int StrippedEditorOnlyComponents,
+        int ShaderVariantsCollected, int ShaderVariantsStripped, int FilteredAssemblies);
+    public sealed record BuildReportDiffStat(
+        string BaselineLabel, string CurrentLabel,
+        long DeltaTotalBytes, double DeltaTotalSeconds,
+        int DeltaAssetCount, int DeltaShaderVariantsStripped,
+        int ChangedFileCount, int ChangedAssetCount);
 
     public sealed record FrameDebugSelected(
         int Index, string Kind, string Label, string? CommandBufferName,
@@ -1487,5 +1896,17 @@ public static partial class EditorRuntimeTools
         string ShaderLabel, string ShaderAssetName,
         string? MeshName, string? MaterialName,
         string Topology, int IndexCount,
-        IReadOnlyList<string> Textures);
+        IReadOnlyList<string> Textures,
+        string? BatchKind = null,
+        string? BatchBreakReason = null,
+        float? GpuTimeMs = null,
+        int SubMeshIndex = -1,
+        int VertexCount = 0,
+        int TriangleCount = 0,
+        string? VertexLayout = null,
+        string? ScissorRect = null,
+        IReadOnlyList<string>? Keywords = null,
+        IReadOnlyList<string>? GlobalKeywords = null,
+        string? ColorMask = null,
+        string? FillMode = null);
 }

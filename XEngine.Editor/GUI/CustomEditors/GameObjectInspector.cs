@@ -745,15 +745,17 @@ public static class GameObjectInspector
         EditorSceneManager.MarkDirty();
     }
 
-    /// <summary>Set <see cref="GameObject.IsStatic"/> on every descendant of <paramref name="go"/> (recorded for undo).</summary>
+    /// <summary>Set <see cref="GameObject.IsStatic"/> on every descendant of <paramref name="go"/> as a single grouped undo step.</summary>
     private static void ApplyStaticToChildren(GameObject go, bool value)
     {
+        var changing = new List<GameObject>();
         foreach (var child in go.GetChildrenDeep())
         {
-            if (child.IsStatic == value) continue;
-            Undo.RecordGameObjectChange(child, "Toggle Static", child.IsStatic, value, (g, x) => g.IsStatic = x);
-            child.IsStatic = value;
+            if (child.IsStatic != value)
+                changing.Add(child);
         }
+        if (changing.Count == 0) return;
+        Undo.ApplyGameObjectChanges(changing, "Toggle Static", g => g.IsStatic, (g, x) => g.IsStatic = x, value);
     }
 
     /// <summary>
@@ -1258,12 +1260,19 @@ public static class GameObjectInspector
                 DrawReorderZone(paper, go, visibleIdx);
 
             string compId = UiId.Cat("gi_comp_", comp.Identifier);
-            string compName = GetComponentTitle(comp.GetType());
+            bool isAddedOnPrefab = go.IsPrefabInstance && comp.SourceIdentifier == Guid.Empty
+                && PrefabUtility.GetCorrespondingObjectFromSource(comp) == null;
+            string compName = isAddedOnPrefab
+                ? $"+ {GetComponentTitle(comp.GetType())}"
+                : GetComponentTitle(comp.GetType());
             string icon = GetComponentIcon(comp);
 
             int capturedI = i;
+            Color headerColor = !comp.Enabled
+                ? EditorTheme.Ink300
+                : (isAddedOnPrefab ? EditorHierarchyStyle.PrefabText : EditorTheme.Ink500);
             bool expanded = SectionHeader(paper, font, compId, icon, compName,
-                comp.Enabled ? EditorTheme.Ink500 : EditorTheme.Ink300,
+                headerColor,
                 trailing: () =>
                 {
                     // Presets: apply an existing preset or capture the current values as a new one.
@@ -1284,22 +1293,21 @@ public static class GameObjectInspector
 
             if (expanded)
             {
-                // Set overridden field names for PropertyGrid highlighting
+                // Set overridden field names for PropertyGrid highlighting (supports M4.2 identifier paths & legacy c{idx} paths)
                 if (go.IsPrefabInstance)
                 {
-                    string goPath = PrefabUtility.BuildGOPath(go);
-                    int compIdx = i;
-                    string pathPrefix = string.IsNullOrEmpty(goPath)
-                        ? $"c{compIdx}."
-                        : $"{goPath}.c{compIdx}.";
+                    string idPrefix = PrefabUtility.BuildComponentOverridePrefix(go, comp);
+                    string legacyPrefix = PrefabUtility.BuildLegacyComponentOverridePrefix(go, i);
 
                     s_overriddenFields.Clear();
                     // Overrides are stored on the instance root with root-relative paths.
                     var overrideHost = PrefabUtility.GetPrefabInstanceRoot(go) ?? go;
                     foreach (var ov in overrideHost.PrefabOverrides)
                     {
-                        if (ov.Path.StartsWith(pathPrefix))
-                            s_overriddenFields.Add(ov.Path[pathPrefix.Length..].Split('.')[0]);
+                        if (ov.Path.StartsWith(idPrefix, StringComparison.Ordinal))
+                            s_overriddenFields.Add(ov.Path[idPrefix.Length..].Split('.')[0]);
+                        else if (ov.Path.StartsWith(legacyPrefix, StringComparison.Ordinal))
+                            s_overriddenFields.Add(ov.Path[legacyPrefix.Length..].Split('.')[0]);
                     }
                     PropertyGridUtils.OverriddenFields = s_overriddenFields.Count > 0 ? s_overriddenFields : null;
                 }
@@ -1439,42 +1447,75 @@ public static class GameObjectInspector
 
         // Menu eligibility is a read-only query. CanDestroy also reports an error,
         // so calling it every repaint floods the Console for required components.
+        // Prefab instances support removing both added and inherited components (recording a
+        // RemovedComponentOverride for inherited ones).
         bool canRemove = go.IsDisposed || !go.IsComponentRequired(comp, out _);
-        // Block removing prefab components in editor
-        if (go.IsPrefabInstance && go.PrefabComponentCount >= 0)
-        {
-            int compIdx = go._components.IndexOf(comp);
-            if (compIdx >= 0 && compIdx < go.PrefabComponentCount)
-                canRemove = false;
-        }
         builder.Item(Loc.Get("inspector.remove_component"), () =>
         {
+            if (go.IsPrefabInstance && comp.SourceIdentifier != Guid.Empty)
+            {
+                var instRoot = PrefabUtility.GetPrefabInstanceRoot(go) ?? go;
+                Guid rootId = instRoot.Identifier;
+                Guid targetSrcId = ReferenceEquals(go, instRoot) ? Guid.Empty : go.SourceIdentifier;
+                Guid srcCompId = comp.SourceIdentifier;
+                Guid compId = comp.Identifier;
+                Guid goId = go.Identifier;
+
+                Undo.RegisterAction("Remove Prefab Component",
+                    undo: () =>
+                    {
+                        var r = Undo.FindGO(rootId);
+                        if (r == null) return;
+                        PrefabUtility.RevertRemovedComponent(r, new RemovedComponentOverride
+                        {
+                            TargetObjectSourceId = targetSrcId,
+                            SourceComponentId = srcCompId,
+                        });
+                    },
+                    redo: () =>
+                    {
+                        var g = Undo.FindGO(goId);
+                        MonoBehaviour? c = g?.GetComponentByIdentifier(compId);
+                        if (c == null && g != null)
+                        {
+                            for (int k = 0; k < g._components.Count; k++)
+                                if (g._components[k].SourceIdentifier == srcCompId) { c = g._components[k]; break; }
+                        }
+                        if (g != null && c != null)
+                            PrefabUtility.RemoveComponentFromPrefabInstance(g, c);
+                    });
+
+                PrefabUtility.RemoveComponentFromPrefabInstance(go, comp);
+                return;
+            }
+
             var serialized = Echo.Serializer.Serialize(comp.GetType(), comp);
             var compType = comp.GetType();
-            var compId = comp.Identifier;
+            var compIdLocal = comp.Identifier;
             var compIndex = index;
-            var goId = go.Identifier;
+            var goIdLocal = go.Identifier;
             Undo.RegisterAction("Remove Component",
                 undo: () =>
                 {
-                    var g = Undo.FindGO(goId);
+                    var g = Undo.FindGO(goIdLocal);
                     if (g == null) return;
                     var restored = Echo.Serializer.Deserialize(serialized, compType) as MonoBehaviour;
                     if (restored != null)
                     {
-                        restored.Identifier = compId;
+                        restored.Identifier = compIdLocal;
                         g.AddComponent(restored);
                         restored.SetSiblingIndex(compIndex);
                     }
                 },
                 redo: () =>
                 {
-                    var g = Undo.FindGO(goId);
+                    var g = Undo.FindGO(goIdLocal);
                     if (g == null) return;
-                    var c = g.GetComponentByIdentifier(compId);
+                    var c = g.GetComponentByIdentifier(compIdLocal);
                     if (c != null) g.RemoveComponent(c);
                 });
             go.RemoveComponent(comp);
+            EditorSceneManager.MarkDirty();
         }, icon: EditorIcons.Trash, enabled: canRemove);
 
         builder.Separator();
@@ -1771,26 +1812,46 @@ public static class GameObjectInspector
     //  Prefab Header
     // ================================================================
 
+    private static bool s_overridesDropdownOpen;
+    private static Guid s_overridesDropdownTargetId;
+
     private static void DrawPrefabHeader(Paper paper, XEngine.Scribe.FontFile font, GameObject go)
     {
         var root = PrefabUtility.GetPrefabInstanceRoot(go);
         bool isRoot = PrefabUtility.IsInstanceRoot(go);
         bool isNested = PrefabUtility.IsNestedPrefabRoot(go);
-        bool hasOverrides = PrefabUtility.HasAnyOverrides(go);
 
         var entry = EditorAssetBackend.Instance?.GetEntry(go.PrefabAssetId);
         bool isMissing = entry == null;
+        PrefabAssetType assetType = PrefabUtility.GetPrefabAssetType(go);
+        bool isVariant = assetType == PrefabAssetType.Variant;
+        bool isModel = assetType == PrefabAssetType.Model;
         string prefabName = isMissing ? Loc.Get("inspector.missing") : System.IO.Path.GetFileNameWithoutExtension(entry!.Path);
 
         string label = isMissing ? Loc.Get("inspector.missing_prefab")
+            : isVariant ? $"Variant: {prefabName}"
             : isNested ? Loc.Get("inspector.nested_prefab", new { name = prefabName })
             : Loc.Get("inspector.prefab", new { name = prefabName });
 
-        var barColor = isMissing ? Color.FromArgb(40, EditorTheme.Red300) : Color.FromArgb(40, EditorTheme.Purple400);
-        var borderColor = isMissing ? EditorTheme.Red300 : EditorTheme.Purple300;
-        var textColor = isMissing ? EditorTheme.Red300 : (EditorTheme.IsLight ? EditorTheme.Blue300 : EditorTheme.AccentText);
+        var hostRoot = root ?? go;
+        var addedGos = PrefabUtility.GetAddedGameObjects(hostRoot);
+        var removedGos = PrefabUtility.GetRemovedGameObjects(hostRoot);
+        var addedComps = PrefabUtility.GetAddedComponents(hostRoot);
+        var removedComps = PrefabUtility.GetRemovedComponents(hostRoot);
+        var propOverrides = hostRoot.PrefabOverrides;
+        int totalOverrides = addedGos.Count + removedGos.Count + addedComps.Count + removedComps.Count + propOverrides.Count;
+        bool hasOverrides = totalOverrides > 0;
 
-        // Entire prefab section in a purple-tinted container
+        if (s_overridesDropdownTargetId != hostRoot.Identifier || !hasOverrides)
+        {
+            s_overridesDropdownOpen = false;
+            s_overridesDropdownTargetId = hostRoot.Identifier;
+        }
+
+        var barColor = isMissing ? Color.FromArgb(40, EditorTheme.Red300) : Color.FromArgb(38, EditorHierarchyStyle.PrefabText);
+        var borderColor = isMissing ? EditorTheme.Red300 : Color.FromArgb(140, EditorHierarchyStyle.PrefabText);
+        var textColor = isMissing ? EditorTheme.Red300 : (EditorTheme.IsLight ? EditorTheme.Blue300 : EditorHierarchyStyle.PrefabText);
+
         using (paper.Column("gi_prefab_section")
             .Height(UnitValue.Auto)
             .BackgroundColor(barColor)
@@ -1799,103 +1860,219 @@ public static class GameObjectInspector
             .Padding(4, 4, 4, 4)
             .Enter())
         {
-            // Top row: label + buttons
             using (paper.Row("gi_prefab_bar")
                 .Height(24).RowBetween(4)
                 .Enter())
             {
                 paper.Box("gi_prefab_icon")
-                    .Width(UnitValue.Stretch()).Height(24)
+                    .Width(UnitValue.Stretch()).Height(24).Clip()
                     .Text($"{EditorIcons.Cubes}  {label}", font)
                     .TextColor(textColor)
                     .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
 
                 if (!isMissing)
                 {
-                    Origami.Button(paper, "gi_prefab_select", Loc.Get("inspector.select"), () => { Selection.Ping(go.PrefabAssetId); }).Width(55).Show();
+                    if (!isModel)
+                        Origami.Button(paper, "gi_prefab_open", "Open", () => PrefabEditingMode.Enter(go.PrefabAssetId)).Width(46).Show();
 
-                    if (isRoot && hasOverrides)
+                    Origami.Button(paper, "gi_prefab_select", Loc.Get("inspector.select"), () => Selection.Ping(go.PrefabAssetId)).Width(50).Show();
+
+                    string ovLabel = hasOverrides ? $"Overrides ({totalOverrides})" : "Overrides";
+                    var ovBtn = Origami.Button(paper, "gi_prefab_overrides_btn", ovLabel, () =>
                     {
-                        Origami.Button(paper, "gi_prefab_revert", Loc.Get("inspector.revert"), () => { if (root != null) PrefabUtility.RevertOverrides(root); }).Width(55).Show();
-
-                        Origami.Button(paper, "gi_prefab_apply", Loc.Get("inspector.apply"), () => { if (root != null) PrefabUtility.ApplyOverrides(root); }).Width(50).Show();
-                    }
+                        s_overridesDropdownTargetId = hostRoot.Identifier;
+                        s_overridesDropdownOpen = !s_overridesDropdownOpen;
+                    }).Width(hasOverrides ? 92 : 72);
+                    if (!hasOverrides) ovBtn.Disabled();
+                    ovBtn.Show();
                 }
             }
 
-            // Overrides list inline
-            if (hasOverrides)
+            if (hasOverrides && s_overridesDropdownOpen)
             {
                 paper.Box("gi_prefab_ov_sep").Height(1)
                     .BackgroundColor(borderColor).Margin(0, 2, 0, 2);
 
-                DrawOverridesContent(paper, font, go);
+                DrawOverridesDropdownContent(paper, font, hostRoot, addedGos, removedGos, addedComps, removedComps, propOverrides);
             }
         }
     }
 
-    private static void DrawOverridesContent(Paper paper, XEngine.Scribe.FontFile font, GameObject go)
+    private static void DrawOverridesDropdownContent(
+        Paper paper,
+        XEngine.Scribe.FontFile font,
+        GameObject root,
+        List<AddedGameObjectInfo> addedGos,
+        List<RemovedGameObjectInfo> removedGos,
+        List<AddedComponentInfo> addedComps,
+        List<RemovedComponentInfo> removedComps,
+        List<PropertyOverride> propOverrides)
     {
         float fs = EditorTheme.FontSize;
-        // Overrides for the whole prefab instance are stored on its root.
-        go = PrefabUtility.GetPrefabInstanceRoot(go) ?? go;
-        var overrides = go.PrefabOverrides;
+        var db = EditorAssetBackend.Instance;
+        var chain = PrefabUtility.GetPrefabVariantChain(root.PrefabAssetId);
 
         using (paper.Column("gi_prefab_ov_list")
             .Height(UnitValue.Auto)
-            .Margin(8, 0, 4, 4)
+            .Margin(4, 4, 2, 2)
+            .RowBetween(2)
             .Enter())
         {
-            for (int i = 0; i < overrides.Count; i++)
+            // 1. Added GameObjects
+            for (int i = 0; i < addedGos.Count; i++)
             {
-                int idx = i;
-                var ov = overrides[i];
+                var addedGo = addedGos[i].AddedGameObject;
+                DrawOverrideRow(paper, font, UiId.Cat("gi_ov_addgo_", i),
+                    $"+ GameObject: {addedGo.Name}", EditorHierarchyStyle.PrefabText, fs,
+                    onRevert: () => PrefabUtility.RevertAddedGameObject(root, addedGo),
+                    onApply: () => PrefabUtility.ApplyAddedGameObject(root, addedGo));
+            }
 
-                using (paper.Row(UiId.Cat("gi_ov_", i))
-                    .Height(EditorTheme.RowHeight)
-                    .BackgroundColor(EditorTheme.Neutral300)
-                    .Rounded(3).Margin(0, 0, 0, 1)
-                    .ChildLeft(6).RowBetween(4)
-                    .Enter())
+            // 2. Removed GameObjects
+            for (int i = 0; i < removedGos.Count; i++)
+            {
+                var rem = removedGos[i];
+                DrawOverrideRow(paper, font, UiId.Cat("gi_ov_remgo_", i),
+                    $"- GameObject: {rem.Name}", EditorTheme.Red400, fs,
+                    onRevert: () => PrefabUtility.RevertRemovedGameObject(root, rem.SourceObjectId),
+                    onApply: () => PrefabUtility.ApplyRemovedGameObject(root, rem.SourceObjectId));
+            }
+
+            // 3. Added Components
+            for (int i = 0; i < addedComps.Count; i++)
+            {
+                var info = addedComps[i];
+                DrawOverrideRow(paper, font, UiId.Cat("gi_ov_addc_", i),
+                    $"+ {info.TargetGameObject.Name} / {GetComponentTitle(info.Component.GetType())}",
+                    EditorHierarchyStyle.PrefabText, fs,
+                    onRevert: () => PrefabUtility.RevertAddedComponent(root, info.Component),
+                    onApply: () => PrefabUtility.ApplyAddedComponent(root, info.Component));
+            }
+
+            // 4. Removed Components
+            for (int i = 0; i < removedComps.Count; i++)
+            {
+                var info = removedComps[i];
+                string compName = info.SourceComponent != null
+                    ? GetComponentTitle(info.SourceComponent.GetType())
+                    : info.Override.SourceComponentId.ToString("N")[..8];
+                DrawOverrideRow(paper, font, UiId.Cat("gi_ov_remc_", i),
+                    $"- {info.TargetGameObject.Name} / {compName}", EditorTheme.Red400, fs,
+                    onRevert: () => PrefabUtility.RevertRemovedComponent(root, info.Override),
+                    onApply: () => PrefabUtility.ApplyRemovedComponent(root, info.Override));
+            }
+
+            // 5. Modified Properties
+            for (int i = 0; i < propOverrides.Count; i++)
+            {
+                var ov = propOverrides[i];
+                string display = FormatOverrideDisplayPath(root, ov.Path);
+                DrawOverrideRow(paper, font, UiId.Cat("gi_ov_prop_", i),
+                    display, EditorTheme.AccentText, fs,
+                    onRevert: () => PrefabUtility.RevertSingleOverride(root, ov.Path),
+                    onApply: () => PrefabUtility.ApplyPropertyOverride(root, ov));
+            }
+
+            // Footer: Revert All + target-aware Apply All (for Variants: apply to Variant or Base)
+            paper.Box("gi_ov_footer_sep").Height(1).BackgroundColor(EditorTheme.Ink200).Margin(0, 2, 0, 2);
+            using (paper.Row("gi_ov_footer").Height(24).RowBetween(4).Enter())
+            {
+                Origami.Button(paper, "gi_ov_revert_all", "Revert All", () =>
                 {
-                    // Override path
-                    paper.Box(UiId.Cat("gi_ov_path_", i))
-                        .Width(UnitValue.Stretch()).Height(EditorTheme.RowHeight)
-                        .Text(ov.Path, font).TextColor(EditorTheme.Purple400)
-                        .FontSize(fs - 2).Alignment(TextAlignment.MiddleLeft);
+                    PrefabUtility.RevertOverrides(root);
+                    s_overridesDropdownOpen = false;
+                }).Width(78).Show();
 
-                    // Revert single
-                    paper.Box(UiId.Cat("gi_ov_revert_", i))
-                        .Width(50).Height(EditorTheme.RowHeight).Rounded(3)
-                        .Hovered.BackgroundColor(EditorTheme.Ink200).End()
-                        .Text(Loc.Get("inspector.revert"), font).TextColor(EditorTheme.Ink400)
-                        .FontSize(fs - 2).Alignment(TextAlignment.MiddleCenter)
-                        .OnClick((go, idx), (cap, _) =>
-                        {
-                            if (cap.idx < cap.go.PrefabOverrides.Count)
-                            {
-                                var overridePath = cap.go.PrefabOverrides[cap.idx].Path;
-                                PrefabUtility.RevertSingleOverride(cap.go, overridePath);
-                            }
-                        });
+                paper.Box("gi_ov_footer_spacer").Width(UnitValue.Stretch());
 
-                    // Apply single
-                    paper.Box(UiId.Cat("gi_ov_apply_", i))
-                        .Width(45).Height(EditorTheme.RowHeight).Rounded(3)
-                        .Hovered.BackgroundColor(EditorTheme.Ink200).End()
-                        .Text(Loc.Get("inspector.apply"), font).TextColor(EditorTheme.Ink400)
-                        .FontSize(fs - 2).Alignment(TextAlignment.MiddleCenter)
-                        .OnClick((go, idx), (cap, _) =>
-                        {
-                            if (cap.idx < cap.go.PrefabOverrides.Count)
-                            {
-                                var singleOv = cap.go.PrefabOverrides[cap.idx];
-                                PrefabUtility.ApplySingleOverride(cap.go, singleOv);
-                            }
-                        });
+                for (int c = 0; c < chain.Count; c++)
+                {
+                    Guid targetGuid = chain[c];
+                    var targetEntry = db?.GetEntry(targetGuid);
+                    string targetName = targetEntry != null
+                        ? System.IO.Path.GetFileNameWithoutExtension(targetEntry.Path)
+                        : targetGuid.ToString("N")[..6];
+                    bool readOnly = AssetDatabase.Get(targetGuid) is PrefabAsset { IsReadOnly: true };
+                    string btnLabel = chain.Count == 1
+                        ? "Apply All"
+                        : (readOnly ? $"{targetName} (Model)" : $"Apply -> {targetName}");
+
+                    var applyBtn = Origami.Button(paper, UiId.Cat("gi_ov_apply_tgt_", c), btnLabel, () =>
+                    {
+                        PrefabUtility.ApplyPrefabInstance(root, targetGuid);
+                        s_overridesDropdownOpen = false;
+                    }).Width(chain.Count == 1 ? 78 : 118);
+                    if (readOnly) applyBtn.Disabled();
+                    applyBtn.Show();
                 }
             }
         }
+    }
+
+    private static void DrawOverrideRow(
+        Paper paper,
+        XEngine.Scribe.FontFile font,
+        string rowId,
+        string displayText,
+        Color textColor,
+        float fs,
+        Action onRevert,
+        Action onApply)
+    {
+        using (paper.Row(rowId)
+            .Height(EditorTheme.RowHeight)
+            .BackgroundColor(EditorTheme.Neutral300)
+            .Rounded(3)
+            .ChildLeft(6).RowBetween(4)
+            .Enter())
+        {
+            paper.Box(UiId.Underscore(rowId, "lbl"))
+                .Width(UnitValue.Stretch()).Height(EditorTheme.RowHeight).Clip()
+                .Text(displayText, font).TextColor(textColor)
+                .FontSize(fs - 2).Alignment(TextAlignment.MiddleLeft);
+
+            paper.Box(UiId.Underscore(rowId, "rev"))
+                .Width(48).Height(EditorTheme.RowHeight).Rounded(3)
+                .Hovered.BackgroundColor(EditorTheme.Ink200).End()
+                .Text(Loc.Get("inspector.revert"), font).TextColor(EditorTheme.Ink400)
+                .FontSize(fs - 2).Alignment(TextAlignment.MiddleCenter)
+                .OnClick(onRevert, (cb, _) => cb());
+
+            paper.Box(UiId.Underscore(rowId, "app"))
+                .Width(44).Height(EditorTheme.RowHeight).Rounded(3)
+                .Hovered.BackgroundColor(EditorTheme.Ink200).End()
+                .Text(Loc.Get("inspector.apply"), font).TextColor(EditorTheme.Ink400)
+                .FontSize(fs - 2).Alignment(TextAlignment.MiddleCenter)
+                .OnClick(onApply, (cb, _) => cb());
+        }
+    }
+
+    private static string FormatOverrideDisplayPath(GameObject root, string rawPath)
+    {
+        if (string.IsNullOrEmpty(rawPath)) return rawPath;
+        string[] parts = rawPath.Split('.');
+        GameObject current = root;
+        int i = 0;
+        while (i < parts.Length && parts[i].Length == 33 && parts[i][0] == 'i'
+               && Guid.TryParseExact(parts[i].AsSpan(1), "N", out Guid goId))
+        {
+            GameObject? next = current.FindChildByIdentifier(goId, deep: true);
+            if (next != null) current = next;
+            i++;
+        }
+        if (i >= parts.Length) return rawPath;
+
+        string goLabel = ReferenceEquals(current, root) ? root.Name : $"{root.Name}/{current.Name}";
+        if (parts[i] == "$")
+            return $"{goLabel}.{string.Join('.', parts, i + 1, parts.Length - i - 1)}";
+
+        if (parts[i].Length == 32 && Guid.TryParseExact(parts[i].AsSpan(), "N", out Guid compId))
+        {
+            MonoBehaviour? comp = current.GetComponentByIdentifier(compId);
+            string compLabel = comp != null ? GetComponentTitle(comp.GetType()) : parts[i][..8];
+            return $"{goLabel} / {compLabel}.{string.Join('.', parts, i + 1, parts.Length - i - 1)}";
+        }
+        return rawPath;
     }
 
     // ================================================================

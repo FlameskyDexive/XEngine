@@ -7,6 +7,7 @@ using System;
 using Silk.NET.Maths;
 
 using XEngine.Runtime.RHI;
+using XEngine.Vector;
 
 namespace XEngine.Runtime;
 
@@ -35,6 +36,7 @@ public static class Window
     public static IosWindowState InternalWindow { get; } = new();
     public static IWindowSurface? PlatformSurface { get; internal set; }
     private static WindowSafeAreaInsets s_safeAreaInsets;
+    private static Rect[] s_cutouts = Array.Empty<Rect>();
 
     public static event Action? Load;
     public static event Action<float>? Update;
@@ -57,6 +59,11 @@ public static class Window
 
     /// <summary>Insets reserved by the status bar, home indicator, and Dynamic Island, in framebuffer pixels.</summary>
     public static WindowSafeAreaInsets SafeAreaInsets => s_safeAreaInsets;
+
+    /// <summary>Physical display cutout rectangles in bottom-left +Y up framebuffer pixels.</summary>
+    public static Rect[] Cutouts => s_cutouts.Length == 0 ? Array.Empty<Rect>() : (Rect[])s_cutouts.Clone();
+
+    internal static ReadOnlySpan<Rect> CutoutsSpan => s_cutouts;
 
     /// <summary>The visible, unobscured rectangle in physical framebuffer pixels.</summary>
     public static WindowSafeArea SafeArea => s_safeAreaInsets.ToSafeArea(
@@ -172,6 +179,19 @@ public static class Window
         if (s_safeAreaInsets == insets)
             return;
         s_safeAreaInsets = insets;
+        SafeAreaChanged?.Invoke(SafeArea);
+    }
+
+    internal static void NotifySafeAreaAndCutoutsChanged(WindowSafeAreaInsets insets, Rect[]? cutouts)
+    {
+        Rect[] normalized = cutouts is { Length: > 0 } ? (Rect[])cutouts.Clone() : Array.Empty<Rect>();
+        bool cutoutsEqual = s_cutouts.Length == normalized.Length;
+        for (int i = 0; cutoutsEqual && i < normalized.Length; i++)
+            cutoutsEqual = s_cutouts[i].Equals(normalized[i]);
+        if (s_safeAreaInsets == insets && cutoutsEqual)
+            return;
+        s_safeAreaInsets = insets;
+        s_cutouts = normalized;
         SafeAreaChanged?.Invoke(SafeArea);
     }
 

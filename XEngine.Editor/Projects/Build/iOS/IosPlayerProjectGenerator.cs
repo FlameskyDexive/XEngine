@@ -94,6 +94,13 @@ internal static class IosPlayerProjectGenerator
         string ownershipManifestPath = Path.Combine(root, "xengine-ios-project.json");
 
         Directory.CreateDirectory(playerDirectory);
+        // Isolate the generated standalone iOS player from any parent repo Directory.Build.props
+        // (for example, ServerGarbageCollection is forbidden by .NET for iOS).
+        await WriteTextAsync(
+                Path.Combine(playerDirectory, "Directory.Build.props"),
+                "<Project />\n",
+                cancellationToken)
+            .ConfigureAwait(false);
         IosAssetPackager.WriteContentLayout(playerDirectory);
         bool nativeAudioPackaged = IosNativeAudioContract.TryCopy(
             options.NativeLibraryRoot,
@@ -277,7 +284,6 @@ internal static class IosPlayerProjectGenerator
                 <PublishAot>false</PublishAot>
                 <UseInterpreter>{interpreter}</UseInterpreter>
                 <MtouchLink>SdkOnly</MtouchLink>
-                <PublishTrimmed>true</PublishTrimmed>
                 <TrimMode>partial</TrimMode>
                 <EventSourceSupport>false</EventSourceSupport>
                 <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>

@@ -309,7 +309,7 @@ internal static unsafe class OpenGLTextureOperations
     {
         pixelType = imageFormat switch
         {
-            TextureImageFormat.Color4b or TextureImageFormat.Color4bSrgb or TextureImageFormat.Byte => PixelType.UnsignedByte,
+            TextureImageFormat.Color4b or TextureImageFormat.Color4bSrgb or TextureImageFormat.Byte or TextureImageFormat.R8Unorm => PixelType.UnsignedByte,
             TextureImageFormat.Float or TextureImageFormat.Float2 or TextureImageFormat.Float3 or TextureImageFormat.Float4 => PixelType.Float,
             TextureImageFormat.Short or TextureImageFormat.Short2 or TextureImageFormat.Short3 or TextureImageFormat.Short4 => PixelType.HalfFloat,
             TextureImageFormat.Int or TextureImageFormat.Int2 or TextureImageFormat.Int3 or TextureImageFormat.Int4 => PixelType.Int,
@@ -329,6 +329,7 @@ internal static unsafe class OpenGLTextureOperations
             TextureImageFormat.Color4b => InternalFormat.Rgba8,
             TextureImageFormat.Color4bSrgb => InternalFormat.Srgb8Alpha8,
             TextureImageFormat.Byte => InternalFormat.R8ui,
+            TextureImageFormat.R8Unorm => InternalFormat.R8,
             TextureImageFormat.Float => InternalFormat.R32f,
             TextureImageFormat.Float2 => InternalFormat.RG32f,
             TextureImageFormat.Float3 => InternalFormat.Rgb32f,
@@ -360,6 +361,7 @@ internal static unsafe class OpenGLTextureOperations
         {
             TextureImageFormat.Color4b or TextureImageFormat.Color4bSrgb => PixelFormat.Rgba,
             TextureImageFormat.Byte => PixelFormat.RedInteger,
+            TextureImageFormat.R8Unorm => PixelFormat.Red,
             TextureImageFormat.Short or TextureImageFormat.Float or TextureImageFormat.UnsignedShort => PixelFormat.Red,
             TextureImageFormat.Short2 or TextureImageFormat.Float2 or TextureImageFormat.UnsignedShort2 => PixelFormat.RG,
             TextureImageFormat.Short3 or TextureImageFormat.Float3 or TextureImageFormat.UnsignedShort3 => PixelFormat.Rgb,

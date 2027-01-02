@@ -446,12 +446,13 @@ public sealed class FontAsset : EngineObject
     private static readonly Lazy<Task<FontAsset?>> s_backgroundFallback =
         new(() => Task.Run(TryLoadSystemCjkFallback));
 
-    // Overlap file I/O and Scribe's CPU-only table parsing with desktop startup.
-    // Other hosts retain their own threading policy and on-demand lookup.
-    internal static void PrepareSystemCjkFallback()
+    // Overlap file I/O and Scribe's CPU-only table parsing with startup across desktop and Android.
+    // On Android 15/16 this prevents the first UI text frame from synchronously probing system fonts.
+    public static void PrepareSystemCjkFallback()
     {
-        if (OperatingSystem.IsMacOS() || OperatingSystem.IsWindows() ||
-            (OperatingSystem.IsLinux() && !OperatingSystem.IsAndroid() && !RuntimeUtils.IsHarmonyOS()))
+        if (OperatingSystem.IsMacOS() || OperatingSystem.IsWindows() || OperatingSystem.IsAndroid()
+            || Application.RuntimePlatform == ApplicationRuntimePlatform.Android
+            || (OperatingSystem.IsLinux() && !RuntimeUtils.IsHarmonyOS()))
             _ = s_backgroundFallback.Value;
     }
 
@@ -460,11 +461,82 @@ public sealed class FontAsset : EngineObject
 
     public static FontAsset? TryLoadSystemCjkFallback() => s_systemCjkFallback.Value;
 
+    /// <summary>
+    /// Fast header-only probe (&lt;= 4 KiB) detecting OpenType CFF2 variable fonts (standalone <c>OTTO</c>
+    /// or inside a TrueType Collection <c>ttcf</c>), which Scribe does not support. Rejects Android 15/16's
+    /// ~45 MB Noto CJK CFF2 collections in microseconds without reading the entire file into RAM.
+    /// </summary>
+    internal static bool IsUnsupportedCff2FontFile(string path)
+    {
+        try
+        {
+            using var fs = new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.Read);
+            Span<byte> header = stackalloc byte[4096];
+            int read = fs.Read(header);
+            return HasCff2TableInHeader(header.Slice(0, read));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static bool HasCff2TableInHeader(ReadOnlySpan<byte> header)
+    {
+        if (header.Length < 12)
+            return false;
+
+        uint tag = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(header);
+        if (tag == 0x4F54544Fu) // 'OTTO'
+            return SfntFaceHasTable(header, 0, 0x43464632u); // 'CFF2'
+
+        if (tag == 0x74746366u) // 'ttcf'
+        {
+            uint numFonts = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(header.Slice(8, 4));
+            int facesToCheck = (int)Math.Min(numFonts, 8u);
+            for (int i = 0; i < facesToCheck; i++)
+            {
+                int offsetPos = 12 + i * 4;
+                if (offsetPos + 4 > header.Length)
+                    break;
+                uint faceOffset = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(header.Slice(offsetPos, 4));
+                if (faceOffset <= (uint)header.Length - 12 &&
+                    SfntFaceHasTable(header, (int)faceOffset, 0x43464632u))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static bool SfntFaceHasTable(ReadOnlySpan<byte> data, int faceOffset, uint tableTag)
+    {
+        if (faceOffset < 0 || faceOffset + 12 > data.Length)
+            return false;
+        uint sfntTag = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(data.Slice(faceOffset, 4));
+        if (sfntTag != 0x4F54544Fu) // CFF2 only lives in OpenType 'OTTO' outlines
+            return false;
+        ushort numTables = System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(data.Slice(faceOffset + 4, 2));
+        int tableBase = faceOffset + 12;
+        for (int i = 0; i < numTables; i++)
+        {
+            int entryPos = tableBase + i * 16;
+            if (entryPos + 4 > data.Length)
+                break;
+            if (System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(data.Slice(entryPos, 4)) == tableTag)
+                return true;
+        }
+        return false;
+    }
+
     private static FontAsset? LoadSystemCjkFallback()
     {
         foreach (string path in EnumerateSystemCjkFontPaths())
         {
             if (string.IsNullOrEmpty(path) || !System.IO.File.Exists(path))
+                continue;
+            if (IsUnsupportedCff2FontFile(path))
                 continue;
             try
             {

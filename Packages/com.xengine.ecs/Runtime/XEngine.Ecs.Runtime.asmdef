@@ -1,0 +1,6 @@
+{
+  "name": "XEngine.Ecs.Runtime",
+  "references": ["XEngine.Runtime", "XEngine.Collections.Runtime", "XEngine.Jobs.Runtime"],
+  "includePlatforms": [], "excludePlatforms": [], "allowUnsafeCode": true,
+  "autoReferenced": false, "overrideReferences": false
+}

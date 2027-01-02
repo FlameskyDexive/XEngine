@@ -62,7 +62,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
     private readonly GraphicsDeviceOptions _options;
     private readonly GraphicsDeviceLossState _deviceLoss = new();
     private readonly object _gate = new();
-    private GCHandle _selfHandle;
+    private readonly WebGPUCallbackToken _selfHandle;
 
     private nint _instance;
     private nint _adapter;
@@ -71,7 +71,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
     private nint _surface;
     private nint _currentSurfaceTexture;
     private bool _initialized;
-    private bool _shutdown;
+    private volatile bool _shutdown;
     private bool _frameBegun;
     private bool _surfaceConfigured;
     private int _surfaceWidth;
@@ -83,6 +83,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
     private GraphicsDeviceCapabilities _capabilities = new() { BackendName = "WebGPU" };
     private uint _nextHandle = 1;
     private WebGPUCommandTranslator? _translator;
+    private bool _translating;
     private WebGPUMipGenerator? _mipGenerator;
     private readonly Dictionary<int, WebGPUShaderModuleResource> _shaderModules = new();
     private readonly Dictionary<int, WebGPUShaderLayoutResource> _shaderLayouts = new();
@@ -97,21 +98,28 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
     internal WebGPUMipGenerator MipGenerator => _mipGenerator!;
     internal nint CurrentSurfaceTexture => _currentSurfaceTexture;
     internal WGPUTextureFormat SurfaceFormat => _surfaceFormat;
+    public bool IsSwapchainSrgb => _surfaceConfigured &&
+        _surfaceFormat is WGPUTextureFormat.RGBA8UnormSrgb or WGPUTextureFormat.BGRA8UnormSrgb;
     internal uint SurfaceWidth => (uint)Math.Max(1, _surfaceWidth);
     internal uint SurfaceHeight => (uint)Math.Max(1, _surfaceHeight);
 
     public WebGPUGraphicsDevice(GraphicsDeviceOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
-        _selfHandle = GCHandle.Alloc(this);
+        _selfHandle = new WebGPUCallbackToken(this);
 
         try
         {
             CreateInstanceAndDevice();
-            _translator = new WebGPUCommandTranslator(this);
+            _translator = new WebGPUCommandTranslator(this, cacheGroups: true);
             _mipGenerator = new WebGPUMipGenerator(this);
         }
-        catch (Exception ex) when (ex is not PlatformNotSupportedException and not InvalidOperationException)
+        catch (PlatformNotSupportedException)
+        {
+            DisposeCore();
+            throw;
+        }
+        catch (Exception ex) when (ex is not InvalidOperationException)
         {
             DisposeCore();
             throw new InvalidOperationException(
@@ -127,12 +135,25 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
 
     public GraphicsBackend Backend => GraphicsBackend.WebGPU;
     public GraphicsDeviceCapabilities Capabilities => _capabilities;
+
+    // On this Android Vulkan adapter wgpu-native 29 completes the depth
+    // pass but the compacted color pass leaves only silhouettes. Keep
+    // GPU expansion and use the original draw ranges on this combination.
+    internal static bool AvoidGeometryCompaction(bool android, uint vendorId, uint deviceId) =>
+        android && vendorId == 0x5143u && deviceId == 0x44050A31u;
     public bool IsInitialized => _initialized;
     public bool IsDeviceLost => _deviceLoss.IsLost;
     internal nint NativeInstance => _instance;
     internal nint NativeAdapter => _adapter;
     internal nint NativeDevice => _device;
-    internal nint NativeQueue => _queue;
+    internal nint NativeQueue
+    {
+        get
+        {
+            _deviceLoss.ThrowIfLost();
+            return _queue;
+        }
+    }
     internal nint NativeSurface => _surface;
     internal bool HasSurface => _surface != 0 && _surfaceConfigured;
 
@@ -144,18 +165,36 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         return handle;
     }
 
-        internal nint CreateGpuTexture(
+    private uint _maxVolumeDimension;
+
+    internal nint CreateGpuTexture(
         uint width,
         uint height,
         uint mipLevels,
         TextureImageFormat engineFormat,
         WGPUTextureFormat format,
         uint arrayLayers = 1,
-        bool enableRandomWrite = false)
+        bool enableRandomWrite = false,
+        bool volume = false)
     {
+        if (volume && (width == 0 || height == 0 || arrayLayers == 0 ||
+            Math.Max(width, Math.Max(height, arrayLayers)) > _maxVolumeDimension))
+            throw new ArgumentOutOfRangeException(nameof(arrayLayers),
+                $"WebGPU volume size {width}x{height}x{arrayLayers} exceeds the device limit {_maxVolumeDimension} or is empty.");
         WGPUTextureUsage usage = WGPUTextureUsage.CopySrc | WGPUTextureUsage.TextureBinding;
-        if (WebGPUFormats.IsCompressed(engineFormat))
+        if (volume)
         {
+            // A sampled volume is a single 3D image. Do not request render attachments.
+            usage |= WGPUTextureUsage.CopyDst;
+            if (enableRandomWrite)
+                usage |= WGPUTextureUsage.StorageBinding;
+        }
+        else if (WebGPUFormats.IsCompressed(engineFormat))
+        {
+            WebGPUFormats.CheckStorage(engineFormat, width, height, mipLevels,
+                _capabilities.SupportsEtc2, _capabilities.SupportsAstc);
+            if (enableRandomWrite)
+                throw new NotSupportedException("Compressed WebGPU textures cannot be storage textures.");
             usage |= WGPUTextureUsage.CopyDst;
         }
         else if (WebGPUFormats.IsDepth(engineFormat))
@@ -172,34 +211,104 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         WGPUTextureDescriptor desc = new()
         {
             usage = usage,
-            dimension = WGPUTextureDimension.D2,
+            dimension = volume ? WGPUTextureDimension.D3 : WGPUTextureDimension.D2,
             size = new WGPUExtent3D { width = width, height = height, depthOrArrayLayers = Math.Max(1u, arrayLayers) },
             format = format,
             mipLevelCount = Math.Max(1u, mipLevels),
             sampleCount = 1,
         };
+        int before = ValidationVersion;
         nint texture = WebGPUNative.wgpuDeviceCreateTexture(_device, &desc);
-        if (texture == 0)
-            throw new InvalidOperationException("wgpuDeviceCreateTexture returned null.");
+        if (texture == 0 || ValidationVersion != before)
+        {
+            if (texture != 0) WebGPUNative.wgpuTextureRelease(texture);
+            throw new InvalidOperationException($"WebGPU rejected texture allocation {width}x{height}x{arrayLayers} ({format}, {mipLevels} mips).");
+        }
         return texture;
     }
 
-    internal void SubmitEncoder(nint encoder, bool wait)
+    // Finished command buffers own their resource references until submitted.
+    // Bound retention even within one frame. All native accesses run under
+    // _gate. The browser image path runs on its single presentation thread.
+    internal const int MaxPendingCommands = 8;
+    private readonly nint[] _batch = new nint[MaxPendingCommands];
+    private int _pending;
+    internal int PendingCommands => _pending;
+    internal long SubmissionCount { get; private set; }
+
+    internal nint QueueForWrite()
     {
-        nint cmd = WebGPUNative.wgpuCommandEncoderFinish(encoder, null);
+        FlushCommands_NoLock();
+        return _queue;
+    }
+
+    private void FlushCommands_NoLock()
+    {
+        if (_pending == 0)
+        {
+            _deviceLoss.ThrowIfLost();
+            return;
+        }
         try
         {
+            // A live device may be lost while translating or waiting on a
+            // prior submission. Submitting known-dead commands is fatal in
+            // wgpu-native. Release ownership in finally even on this path.
+            _deviceLoss.ThrowIfLost();
+            int before = ValidationVersion;
+            fixed (nint* commands = _batch)
+                WebGPUNative.wgpuQueueSubmit(_queue, (nuint)_pending, commands);
+            _deviceLoss.ThrowIfLost();
+            if (ValidationVersion != before)
+                throw new InvalidOperationException("WebGPU rejected a queued command submission.");
+            SubmissionCount++;
+        }
+        finally
+        {
+            ReleaseCommands_NoLock();
+        }
+    }
+
+    private void ReleaseCommands_NoLock()
+    {
+        for (int i = 0; i < _pending; i++)
+        {
+            WebGPUNative.wgpuCommandBufferRelease(_batch[i]);
+            _batch[i] = 0;
+        }
+        _pending = 0;
+    }
+
+    // Take ownership before Finish. A failed readback and its caller's finally
+    // must never both release the same native encoder.
+    internal bool SubmitEncoder(ref nint encoder, bool wait)
+    {
+        nint owned = encoder;
+        encoder = 0;
+        nint cmd = 0;
+        try
+        {
+            _deviceLoss.ThrowIfLost();
+            int before = ValidationVersion;
+            cmd = WebGPUNative.wgpuCommandEncoderFinish(owned, null);
+            _deviceLoss.ThrowIfLost();
+            if (ValidationVersion != before)
+                return false; // The callback logged the original validation diagnostic.
             if (cmd == 0)
                 throw new InvalidOperationException("wgpuCommandEncoderFinish returned null.");
-            WebGPUNative.wgpuQueueSubmit(_queue, 1, &cmd);
+            _batch[_pending++] = cmd;
+            cmd = 0;
+            if (wait || !_frameBegun || _pending == _batch.Length)
+                FlushCommands_NoLock();
             if (wait)
                 WaitQueueIdle_NoLock();
+            return true;
         }
         finally
         {
             if (cmd != 0)
                 WebGPUNative.wgpuCommandBufferRelease(cmd);
-            WebGPUNative.wgpuCommandEncoderRelease(encoder);
+            WebGPUNative.wgpuCommandEncoderRelease(owned);
         }
     }
 
@@ -217,7 +326,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         lock (_gate)
         {
             EnsureReady_NoLock();
-            return ReadTexture2D_NoLock(resource, mip);
+            return ReadTexture_NoLock(resource, mip);
         }
     }
 
@@ -231,6 +340,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             if (_device == 0)
                 throw new InvalidOperationException("WebGPU device was not created.");
 
+            FlushCommands_NoLock();
             DestroySurface_NoLock();
             _windowSurface = surface;
             if (surface != null)
@@ -268,11 +378,16 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             if (!_frameBegun)
                 throw new InvalidOperationException("WebGPU EndFrame was called without BeginFrame.");
 
+            FlushCommands_NoLock();
             if (HasSurface)
             {
+#if !XENGINE_WEB
                 WGPUStatus present = WebGPUNative.wgpuSurfacePresent(_surface);
+                _deviceLoss.ThrowIfLost();
                 if (present != WGPUStatus.Success)
                     throw new InvalidOperationException($"wgpuSurfacePresent failed: {present}.");
+#endif
+                // The browser presents the current texture automatically at the end of rAF.
                 ReleaseCurrentSurfaceTexture_NoLock();
             }
 
@@ -292,12 +407,22 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             if (!_initialized || _windowSurface == null)
                 return;
 
+            FlushCommands_NoLock();
             _surfaceWidth = width;
             _surfaceHeight = height;
             if (HasSurface)
                 ConfigureExistingSurface_NoLock();
         }
     }
+
+    // wgpu-native can report allocation failures synchronously as either
+    // Validation or OutOfMemory. Resource creation, Finish and CreateBindGroup
+    // can still return non-null invalid handles. Reject before first use.
+    private int _validationVersion;
+    internal int ValidationVersion => Volatile.Read(ref _validationVersion);
+    internal ulong MaxStorageBindingSize { get; private set; }
+    internal ulong MaxUniformBindingSize { get; private set; }
+    internal long BindGroupReuses => _translator?.BindGroupReuses ?? 0;
 
     public void Execute(CommandBuffer commandBuffer, bool wait)
     {
@@ -312,7 +437,21 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             lock (_gate)
             {
                 EnsureReady_NoLock();
-                _translator!.Translate(commandBuffer);
+                // A lazily loaded default texture can synchronously submit its upload
+                // while a draw's bind group is still being built. Monitor is reentrant.
+                // Never reset the parent's encoder or free its live uniform buffers.
+                if (_translating)
+                {
+                    var nested = new WebGPUCommandTranslator(this);
+                    try { nested.Translate(commandBuffer); }
+                    finally { nested.ReleaseGpu(); }
+                }
+                else
+                {
+                    _translating = true;
+                    try { _translator!.Translate(commandBuffer); }
+                    finally { _translating = false; }
+                }
                 _submittedFence++;
                 if (wait)
                 {
@@ -365,27 +504,35 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         if (_instance == 0)
             throw new InvalidOperationException("wgpuCreateInstance returned null. wgpu-native is unavailable on this machine.");
 
+#if XENGINE_WEB
+        _adapter = WebGPUNative.ImportAdapter(_instance);
+        if (_adapter == 0)
+            throw new InvalidOperationException("WebGPU adapter was not prepared by the host.");
+        _device = WebGPUNative.ImportDevice(_adapter);
+        if (_device == 0)
+            throw new InvalidOperationException("WebGPU device was not prepared by the host.");
+#else
         WGPURequestAdapterOptions adapterOptions = new()
         {
             featureLevel = WGPUFeatureLevel.Core,
             powerPreference = WGPUPowerPreference.HighPerformance,
         };
         var adapterResult = new RequestAdapterResult();
-        GCHandle adapterHandle = GCHandle.Alloc(adapterResult);
+        var adapterHandle = new WebGPUCallbackToken(adapterResult);
         try
         {
             WGPUCallbackInfo adapterCallback = new()
             {
                 mode = WGPUCallbackMode.AllowProcessEvents,
                 callback = s_requestAdapterFn,
-                userdata1 = (void*)GCHandle.ToIntPtr(adapterHandle),
+                userdata1 = adapterHandle.Userdata,
             };
             WebGPUNative.wgpuInstanceRequestAdapter(_instance, &adapterOptions, adapterCallback);
             PumpUntil(() => adapterResult.Completed);
         }
         finally
         {
-            adapterHandle.Free();
+            adapterHandle.Dispose();
         }
 
         if (adapterResult.Status != WGPURequestAdapterStatus.Success || adapterResult.Adapter == 0)
@@ -396,20 +543,30 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
 
         _adapter = adapterResult.Adapter;
 
+        // A WebGPU device only enables optional formats requested at creation.
+        WGPUFeatureName* features = stackalloc WGPUFeatureName[2];
+        int featureCount = 0;
+        if (WebGPUNative.wgpuAdapterHasFeature(_adapter, WGPUFeatureName.TextureCompressionETC2) != 0)
+            features[featureCount++] = WGPUFeatureName.TextureCompressionETC2;
+        if (WebGPUNative.wgpuAdapterHasFeature(_adapter, WGPUFeatureName.TextureCompressionASTC) != 0)
+            features[featureCount++] = WGPUFeatureName.TextureCompressionASTC;
+
         var deviceResult = new RequestDeviceResult();
-        GCHandle deviceHandle = GCHandle.Alloc(deviceResult);
+        var deviceHandle = new WebGPUCallbackToken(deviceResult);
         WGPUDeviceDescriptor deviceDescriptor = new()
         {
+            requiredFeatureCount = (nuint)featureCount,
+            requiredFeatures = featureCount == 0 ? null : features,
             deviceLostCallbackInfo = new WGPUCallbackInfo
             {
                 mode = WGPUCallbackMode.AllowSpontaneous,
                 callback = s_deviceLostFn,
-                userdata1 = (void*)GCHandle.ToIntPtr(_selfHandle),
+                userdata1 = _selfHandle.Userdata,
             },
             uncapturedErrorCallbackInfo = new WGPUUncapturedErrorCallbackInfo
             {
                 callback = s_uncapturedErrorFn,
-                userdata1 = (void*)GCHandle.ToIntPtr(_selfHandle),
+                userdata1 = _selfHandle.Userdata,
             },
         };
         try
@@ -418,14 +575,14 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             {
                 mode = WGPUCallbackMode.AllowProcessEvents,
                 callback = s_requestDeviceFn,
-                userdata1 = (void*)GCHandle.ToIntPtr(deviceHandle),
+                userdata1 = deviceHandle.Userdata,
             };
             WebGPUNative.wgpuAdapterRequestDevice(_adapter, &deviceDescriptor, deviceCallback);
             PumpUntil(() => deviceResult.Completed);
         }
         finally
         {
-            deviceHandle.Free();
+            deviceHandle.Dispose();
         }
 
         if (deviceResult.Status != WGPURequestDeviceStatus.Success || deviceResult.Device == 0)
@@ -435,6 +592,8 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         }
 
         _device = deviceResult.Device;
+#endif
+        _deviceLoss.ThrowIfLost();
         _queue = WebGPUNative.wgpuDeviceGetQueue(_device);
         if (_queue == 0)
             throw new InvalidOperationException("wgpuDeviceGetQueue returned null.");
@@ -442,11 +601,54 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         _capabilities = QueryCapabilities();
     }
 
+    private static long AdapterLocalMemory(uint vendorId, uint deviceId)
+    {
+#if XENGINE_WEBGPU_DXGI
+        // Browser WebGPU intentionally exposes no VRAM. On Windows match the
+        // actual native adapter, including when the D3D renderers are stripped.
+        if (!OperatingSystem.IsWindows() || vendorId == 0 || deviceId == 0) return 0;
+        try
+        {
+            if (Vortice.DXGI.DXGI.CreateDXGIFactory1(out Vortice.DXGI.IDXGIFactory1? factory).Failure || factory == null)
+                return 0;
+            using (factory)
+            {
+                long capacity = 0;
+                for (uint i = 0; factory.EnumAdapters1(i, out Vortice.DXGI.IDXGIAdapter1? adapter).Success && adapter != null; i++)
+                {
+                    using (adapter)
+                    {
+                        var desc = adapter.Description1;
+                        if (desc.VendorId != vendorId || desc.DeviceId != deviceId) continue;
+                        long bytes = (long)(nuint)desc.DedicatedVideoMemory;
+                        // Same PCI model with different VRAM sizes is ambiguous.
+                        if (capacity > 0 && bytes != capacity) return 0;
+                        capacity = bytes;
+                    }
+                }
+                return capacity;
+            }
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning($"WebGPU adapter memory query failed: {e.Message}");
+        }
+#endif
+        return 0;
+    }
+
+    // The WeChat host currently writes colorAttachments[0] only. It can
+    // still expose the underlying adapter's higher limit to emdawn.
+    // https://developers.weixin.qq.com/minigame/dev/guide/performance/WebGPU.html
+    internal static int ColorAttachmentLimit(uint reported, string? host)
+        => string.Equals(host, "WeChat", StringComparison.OrdinalIgnoreCase)
+            ? 1 : (int)Math.Min(int.MaxValue, reported);
+
     private GraphicsDeviceCapabilities QueryCapabilities()
     {
         WGPULimits limits = default;
-        if (WebGPUNative.wgpuAdapterGetLimits(_adapter, &limits) != WGPUStatus.Success)
-            WebGPUNative.wgpuDeviceGetLimits(_device, &limits);
+        if (WebGPUNative.wgpuDeviceGetLimits(_device, &limits) != WGPUStatus.Success)
+            WebGPUNative.wgpuAdapterGetLimits(_adapter, &limits);
 
         WGPUAdapterInfo info = default;
         string vendor = string.Empty;
@@ -472,15 +674,32 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             ? $"WebGPU ({backendType})"
             : $"WebGPU ({backendType} / {device})";
 
+        _maxVolumeDimension = limits.maxTextureDimension3D;
+        MaxStorageBindingSize = limits.maxStorageBufferBindingSize is 0 or ulong.MaxValue
+            ? 128UL << 20 : limits.maxStorageBufferBindingSize;
+        MaxUniformBindingSize = limits.maxUniformBufferBindingSize is 0 or ulong.MaxValue
+            ? 64UL << 10 : limits.maxUniformBufferBindingSize;
         bool supportsCompute = limits.maxComputeInvocationsPerWorkgroup > 0;
         return new GraphicsDeviceCapabilities
         {
+            LocalMemoryBytes = AdapterLocalMemory(vendorId, deviceId),
+            DisableVirtualGeometryCompaction = AvoidGeometryCompaction(OperatingSystem.IsAndroid(), vendorId, deviceId),
             MaxTextureSize = (int)Math.Min(int.MaxValue, limits.maxTextureDimension2D),
             MaxCubeMapTextureSize = (int)Math.Min(int.MaxValue, limits.maxTextureDimension2D),
             MaxArrayTextureLayers = (int)Math.Min(int.MaxValue, limits.maxTextureArrayLayers),
-            MaxFramebufferColorAttachments = (int)Math.Min(int.MaxValue, limits.maxColorAttachments),
+            MaxFramebufferColorAttachments = ColorAttachmentLimit(limits.maxColorAttachments,
+                OperatingSystem.IsBrowser() ? Environment.GetEnvironmentVariable("XENGINE_MINIGAME_PLATFORM") : null),
             MaxFramesInFlight = 2,
             SupportsCompute = supportsCompute,
+#if XENGINE_WEB
+            // Some mini-game hosts omit GPUDevice.features. The bootloader
+            // reports only capabilities of the device actually imported.
+            SupportsEtc2 = Environment.GetEnvironmentVariable("XENGINE_WEBGPU_ETC2") == "1",
+            SupportsAstc = Environment.GetEnvironmentVariable("XENGINE_WEBGPU_ASTC") == "1",
+#else
+            SupportsEtc2 = WebGPUNative.wgpuDeviceHasFeature(_device, WGPUFeatureName.TextureCompressionETC2) != 0,
+            SupportsAstc = WebGPUNative.wgpuDeviceHasFeature(_device, WGPUFeatureName.TextureCompressionASTC) != 0,
+#endif
             SupportsGeometryShader = false,
             SupportsStorageTextures = supportsCompute && limits.maxStorageTexturesPerShaderStage > 0,
             RayTracing = new RayTracingCapabilities
@@ -520,6 +739,15 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         throw new InvalidOperationException(
             "WebGPU on WASM requires IWindowSurface.HtmlCanvasSelector (usually #canvas).");
 #else
+#if XENGINE_ANDROID
+        if (surface.NativeHandle == 0)
+            throw new InvalidOperationException("WebGPU requires a live ANativeWindow.");
+        WGPUSurfaceSourceAndroidNativeWindow source = new()
+        {
+            chain = new WGPUChainedStruct { sType = (WGPUSType)8 }, // webgpu.h v29
+            window = surface.NativeHandle,
+        };
+#else
         if (!OperatingSystem.IsWindows())
         {
             throw new PlatformNotSupportedException(
@@ -536,6 +764,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             hinstance = GetModuleHandleW(0),
             hwnd = hwnd,
         };
+#endif
         WGPUSurfaceDescriptor descriptor = new()
         {
             nextInChain = (WGPUChainedStruct*)&source,
@@ -550,6 +779,15 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         ConfigureExistingSurface_NoLock();
 #endif
     }
+
+#if XENGINE_ANDROID
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WGPUSurfaceSourceAndroidNativeWindow
+    {
+        public WGPUChainedStruct chain;
+        public nint window;
+    }
+#endif
 
     private void CreateHtmlCanvasSurface_NoLock(string selector)
     {
@@ -598,7 +836,11 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
                 alphaMode = WGPUCompositeAlphaMode.Auto,
                 presentMode = presentMode,
             };
+            int before = ValidationVersion;
             WebGPUNative.wgpuSurfaceConfigure(_surface, &config);
+            _deviceLoss.ThrowIfLost();
+            if (ValidationVersion != before)
+                throw new InvalidOperationException("WebGPU rejected the presentation surface configuration.");
             _surfaceConfigured = true;
         }
         finally
@@ -639,6 +881,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         {
             if (surfaceTexture.texture != 0)
                 WebGPUNative.wgpuTextureRelease(surfaceTexture.texture);
+            _deviceLoss.ThrowIfLost();
             throw new InvalidOperationException($"wgpuSurfaceGetCurrentTexture failed: {surfaceTexture.status}.");
         }
 
@@ -668,22 +911,28 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
 
     private void WaitQueueIdle_NoLock()
     {
+        FlushCommands_NoLock();
+#if XENGINE_WEB
+        // Queue submission is ordered and holds resource references until completion.
+        // Synchronous waiting would prevent onSubmittedWorkDone from ever resolving.
+        return;
+#else
         var result = new QueueWorkDoneResult();
-        GCHandle handle = GCHandle.Alloc(result);
+        var handle = new WebGPUCallbackToken(result);
         try
         {
             WGPUCallbackInfo callback = new()
             {
                 mode = WGPUCallbackMode.AllowProcessEvents,
                 callback = s_queueWorkDoneFn,
-                userdata1 = (void*)GCHandle.ToIntPtr(handle),
+                userdata1 = handle.Userdata,
             };
             WebGPUNative.wgpuQueueOnSubmittedWorkDone(_queue, callback);
             PumpUntil(() => result.Completed);
         }
         finally
         {
-            handle.Free();
+            handle.Dispose();
         }
 
         if (result.Status != WGPUQueueWorkDoneStatus.Success)
@@ -691,10 +940,12 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             throw new InvalidOperationException(
                 $"wgpuQueueOnSubmittedWorkDone failed: {result.Status}. {result.Message}");
         }
+#endif
     }
 
     internal void PumpUntil(Func<bool> completed)
     {
+        _deviceLoss.ThrowIfLost();
         if (completed())
             return;
 
@@ -702,6 +953,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         while (!completed())
         {
             WebGPUNative.wgpuInstanceProcessEvents(_instance);
+            _deviceLoss.ThrowIfLost();
             if (completed())
                 return;
             if (clock.ElapsedMilliseconds > 5000)
@@ -734,8 +986,8 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         try
         {
             WebGPUNative.wgpuCommandEncoderCopyBufferToBuffer(encoder, resource.Buffer, offset, staging, 0, (ulong)length);
-            SubmitEncoder(encoder, wait: true);
-            encoder = 0;
+            if (!SubmitEncoder(ref encoder, wait: true))
+                throw new InvalidOperationException("WebGPU rejected the buffer readback commands.");
             byte[] mapped = MapReadBytes(staging, (int)stagingSize);
             if (mapped.Length == length)
                 return mapped;
@@ -751,7 +1003,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         }
     }
 
-    internal byte[] ReadTexture2D_NoLock(WebGPUTextureResource resource, uint mip)
+    internal byte[] ReadTexture_NoLock(WebGPUTextureResource resource, uint mip)
     {
         if (resource.Texture == 0)
             throw new InvalidOperationException("WebGPU texture has no GPU storage.");
@@ -760,10 +1012,13 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
 
         uint width = Math.Max(1u, resource.Width >> (int)mip);
         uint height = Math.Max(1u, resource.Height >> (int)mip);
-        int bpp = WebGPUFormats.BytesPerPixel(resource.EngineFormat);
-        uint unpaddedRow = width * (uint)bpp;
+        uint depth = resource.Type == TextureType.Texture3D ? Math.Max(1u, resource.Depth >> (int)mip) : 1u;
+        var copy = WebGPUFormats.GetCopyLayout(resource.EngineFormat, width, height);
+        uint rows = checked(copy.Rows * depth);
+        uint unpaddedRow = copy.RowBytes;
         uint bytesPerRow = WebGPUFormats.Align(unpaddedRow, WebGPUNative.BytesPerRowAlignment);
-        ulong stagingSize = WebGPUFormats.Align((ulong)bytesPerRow * height, 4);
+        ulong stagingSize = WebGPUFormats.Align((ulong)bytesPerRow * rows, 4);
+        int mappedBytes = checked((int)stagingSize);
         nint staging = CreateStagingBuffer(stagingSize);
 
         WGPUTexelCopyTextureInfo src = new()
@@ -777,31 +1032,31 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             layout = new WGPUTexelCopyBufferLayout
             {
                 bytesPerRow = bytesPerRow,
-                rowsPerImage = height,
+                rowsPerImage = copy.Rows,
             },
             buffer = staging,
         };
         WGPUExtent3D extent = new()
         {
-            width = width,
-            height = height,
-            depthOrArrayLayers = 1,
+            width = copy.Width,
+            height = copy.Height,
+            depthOrArrayLayers = depth,
         };
 
         nint encoder = WebGPUNative.wgpuDeviceCreateCommandEncoder(_device, null);
         try
         {
             WebGPUNative.wgpuCommandEncoderCopyTextureToBuffer(encoder, &src, &dst, &extent);
-            SubmitEncoder(encoder, wait: true);
-            encoder = 0;
-            byte[] mapped = MapReadBytes(staging, (int)stagingSize);
-            byte[] pixels = new byte[checked((int)(unpaddedRow * height))];
+            if (!SubmitEncoder(ref encoder, wait: true))
+                throw new InvalidOperationException("WebGPU rejected the texture readback commands.");
+            byte[] mapped = MapReadBytes(staging, mappedBytes);
+            byte[] pixels = new byte[checked((int)(unpaddedRow * rows))];
             if (bytesPerRow == unpaddedRow)
             {
                 Array.Copy(mapped, pixels, pixels.Length);
                 return pixels;
             }
-            for (uint row = 0; row < height; row++)
+            for (uint row = 0; row < rows; row++)
                 Array.Copy(mapped, (int)(row * bytesPerRow), pixels, (int)(row * unpaddedRow), (int)unpaddedRow);
             return pixels;
         }
@@ -814,36 +1069,46 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
     }
 
     private nint CreateStagingBuffer(ulong size)
+        => CreateGpuBuffer(size, WGPUBufferUsage.MapRead | WGPUBufferUsage.CopyDst, mappedAtCreation: false);
+
+    internal nint CreateGpuBuffer(ulong size, WGPUBufferUsage usage, bool mappedAtCreation)
     {
         WGPUBufferDescriptor desc = new()
         {
-            usage = WGPUBufferUsage.MapRead | WGPUBufferUsage.CopyDst,
+            usage = usage,
             size = size,
+            mappedAtCreation = mappedAtCreation ? 1u : 0u,
         };
+        int before = ValidationVersion;
         nint buffer = WebGPUNative.wgpuDeviceCreateBuffer(_device, &desc);
-        if (buffer == 0)
-            throw new InvalidOperationException("wgpuDeviceCreateBuffer returned null for a staging buffer.");
+        if (buffer == 0 || ValidationVersion != before)
+        {
+            if (buffer != 0) WebGPUNative.wgpuBufferRelease(buffer);
+            throw new InvalidOperationException($"WebGPU rejected buffer allocation of {size} bytes ({usage}).");
+        }
         return buffer;
     }
 
     private byte[] MapReadBytes(nint buffer, int length)
     {
+        if (OperatingSystem.IsBrowser())
+            throw new NotSupportedException("WebGPU buffer readback must be asynchronous in the browser.");
         var result = new BufferMapResult();
-        GCHandle handle = GCHandle.Alloc(result);
+        var handle = new WebGPUCallbackToken(result);
         try
         {
             WGPUCallbackInfo callback = new()
             {
                 mode = WGPUCallbackMode.AllowProcessEvents,
                 callback = s_bufferMapFn,
-                userdata1 = (void*)GCHandle.ToIntPtr(handle),
+                userdata1 = handle.Userdata,
             };
             WebGPUNative.wgpuBufferMapAsync(buffer, WGPUMapMode.Read, 0, (nuint)length, callback);
             PumpUntil(() => result.Completed);
         }
         finally
         {
-            handle.Free();
+            handle.Dispose();
         }
 
         if (result.Status != WGPUMapAsyncStatus.Success)
@@ -873,7 +1138,11 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             throw new ObjectDisposedException(nameof(WebGPUGraphicsDevice));
         if (!_initialized)
             throw new InvalidOperationException("WebGPUGraphicsDevice has not been initialized.");
-        _deviceLoss.ThrowIfLost();
+        if (_deviceLoss.IsLost)
+        {
+            ReleaseCommands_NoLock();
+            _deviceLoss.ThrowIfLost();
+        }
     }
 
     private void DisposeCore()
@@ -886,6 +1155,8 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             _initialized = false;
             try
             {
+                // A frame interrupted by shutdown or device loss is abandoned.
+                ReleaseCommands_NoLock();
                 _mipGenerator?.Dispose();
                 _mipGenerator = null;
                 _translator?.ReleaseGpu();
@@ -924,8 +1195,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             }
             finally
             {
-                if (_selfHandle.IsAllocated)
-                    _selfHandle.Free();
+                _selfHandle.Dispose();
             }
         }
     }
@@ -991,7 +1261,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         void* userdata1,
         void* userdata2)
     {
-        if (userdata1 != null && GCHandle.FromIntPtr((nint)userdata1).Target is RequestAdapterResult result)
+        if (WebGPUCallbackToken.Resolve(userdata1) is RequestAdapterResult result)
         {
             result.Status = status;
             result.Adapter = adapter;
@@ -1007,7 +1277,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         void* userdata1,
         void* userdata2)
     {
-        if (userdata1 != null && GCHandle.FromIntPtr((nint)userdata1).Target is RequestDeviceResult result)
+        if (WebGPUCallbackToken.Resolve(userdata1) is RequestDeviceResult result)
         {
             result.Status = status;
             result.Device = device;
@@ -1022,7 +1292,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         void* userdata1,
         void* userdata2)
     {
-        if (userdata1 != null && GCHandle.FromIntPtr((nint)userdata1).Target is QueueWorkDoneResult result)
+        if (WebGPUCallbackToken.Resolve(userdata1) is QueueWorkDoneResult result)
         {
             result.Status = status;
             result.Message = message.ToManagedString();
@@ -1037,10 +1307,12 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         void* userdata1,
         void* userdata2)
     {
-        if (reason == WGPUDeviceLostReason.Destroyed)
-            return;
+        // wgpu-native v29 also uses Destroyed for a driver-reported loss
+        // on a live device. DisposeCore sets _shutdown before releasing it.
+        // Never throw across the unmanaged callback boundary.
         if (TryGetDevice(userdata1, out WebGPUGraphicsDevice graphicsDevice) && !graphicsDevice._shutdown)
         {
+            Interlocked.Increment(ref graphicsDevice._validationVersion);
             graphicsDevice._deviceLoss.RecordLoss(
                 "WebGPU device lost",
                 $"{reason}: {message.ToManagedString()}");
@@ -1054,8 +1326,10 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         void* userdata1,
         void* userdata2)
     {
-        if (type == WGPUErrorType.NoError)
+        if (type == WGPUErrorType.NoError || !TryGetDevice(userdata1, out var graphicsDevice) || graphicsDevice._shutdown)
             return;
+        if (type is WGPUErrorType.Validation or WGPUErrorType.OutOfMemory)
+            Interlocked.Increment(ref graphicsDevice._validationVersion);
         XEngine.Runtime.Debug.LogError($"WebGPU uncaptured error ({type}): {message.ToManagedString()}");
     }
 
@@ -1065,7 +1339,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         void* userdata1,
         void* userdata2)
     {
-        if (userdata1 != null && GCHandle.FromIntPtr((nint)userdata1).Target is BufferMapResult result)
+        if (WebGPUCallbackToken.Resolve(userdata1) is BufferMapResult result)
         {
             result.Status = status;
             result.Message = message.ToManagedString();
@@ -1078,8 +1352,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         device = null!;
         if (userdata == null)
             return false;
-        GCHandle handle = GCHandle.FromIntPtr((nint)userdata);
-        if (!handle.IsAllocated || handle.Target is not WebGPUGraphicsDevice graphicsDevice)
+        if (WebGPUCallbackToken.Resolve(userdata) is not WebGPUGraphicsDevice graphicsDevice)
             return false;
         device = graphicsDevice;
         return true;
@@ -1087,7 +1360,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
 
     private sealed class RequestAdapterResult
     {
-        public bool Completed;
+        public volatile bool Completed;
         public WGPURequestAdapterStatus Status;
         public nint Adapter;
         public string Message = string.Empty;
@@ -1095,7 +1368,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
 
     private sealed class RequestDeviceResult
     {
-        public bool Completed;
+        public volatile bool Completed;
         public WGPURequestDeviceStatus Status;
         public nint Device;
         public string Message = string.Empty;
@@ -1103,14 +1376,14 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
 
     private sealed class QueueWorkDoneResult
     {
-        public bool Completed;
+        public volatile bool Completed;
         public WGPUQueueWorkDoneStatus Status;
         public string Message = string.Empty;
     }
 
     private sealed class BufferMapResult
     {
-        public bool Completed;
+        public volatile bool Completed;
         public WGPUMapAsyncStatus Status;
         public string Message = string.Empty;
     }

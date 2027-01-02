@@ -30,6 +30,9 @@ internal sealed partial class OpenGLCommandExecutor
 {
     private readonly GL _gl;
     private readonly bool _isWebGL2;
+    // Desktop WebGL2 preview compiles Slang std140 blocks too, while retaining
+    // desktop readback, raster state and texture operations.
+    private readonly bool _useSlangBlocks;
     private float _maxTextureAnisotropy;
     private float _maxTextureLodBias;
     private readonly Dictionary<uint, OpenGLTextureSamplerRecord> _textureSamplers = new();
@@ -125,10 +128,11 @@ internal sealed partial class OpenGLCommandExecutor
 
     public OpenGLCommandExecutor(GL gl, Action<GraphicsFrameBuffer>? deleteFramebuffer = null,
         Action<GraphicsVertexArray>? deleteVertexArray = null, OpenGLContainerLifetime? containerLifetime = null,
-        bool isWebGL2 = false)
+        bool isWebGL2 = false, bool useSlangBlocks = false)
     {
         _gl = gl ?? throw new ArgumentNullException(nameof(gl));
         _isWebGL2 = isWebGL2;
+        _useSlangBlocks = useSlangBlocks || isWebGL2;
         _deleteFramebuffer = deleteFramebuffer;
         _deleteVertexArray = deleteVertexArray;
         _containerLifetime = containerLifetime ?? new OpenGLContainerLifetime();
@@ -543,7 +547,7 @@ internal sealed partial class OpenGLCommandExecutor
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     Float4x4 m = ReadStruct<Float4x4>(stream, ref pos);
                     if (_boundProgram == null) break;
-                    if (_isWebGL2)
+                    if (_useSlangBlocks)
                     {
                         UpdateWebGL2ObjectMatrix(name, in m);
                         if (!GetWebGL2ProgramLayout(_boundProgram).HasAnySlangBlock)
@@ -679,7 +683,7 @@ internal sealed partial class OpenGLCommandExecutor
                     var buf = (GraphicsBuffer)objects[ReadU16(stream, ref pos)]!;
                     if (buf.Handle != 0)
                     {
-                        if (_isWebGL2)
+                        if (_useSlangBlocks)
                             InvalidateWebGL2BufferHandle(buf.Handle);
                         _gl.DeleteBuffer(buf.Handle);
                         buf.Handle = 0;
@@ -895,7 +899,7 @@ internal sealed partial class OpenGLCommandExecutor
                 case CommandOpcode.DisposeShader:
                 {
                     var program = (GraphicsProgram)objects[ReadU16(stream, ref pos)]!;
-                    if (_isWebGL2)
+                    if (_useSlangBlocks)
                         InvalidateWebGL2ProgramLayout(program.Handle);
                     OpenGLProgramOperations.Delete(_gl, program);
                     break;
@@ -1171,12 +1175,12 @@ internal sealed partial class OpenGLCommandExecutor
         bool directTexStable = _lastPreparedDirectTexVersion == _directTexVersion
             && _lastPreparedDirectTexCount == _pendingDirectTextures.Count;
 
-        WebGL2ProgramUboLayout webGL2Layout = _isWebGL2 ? GetWebGL2ProgramLayout(_boundProgram) : default;
-        bool webGL2SlangFastPath = _isWebGL2 && webGL2Layout.HasAnySlangBlock;
+        WebGL2ProgramUboLayout webGL2Layout = _useSlangBlocks ? GetWebGL2ProgramLayout(_boundProgram) : default;
+        bool webGL2SlangFastPath = _useSlangBlocks && webGL2Layout.HasAnySlangBlock;
 
         if (materialStable && instanceStable && directTexStable)
         {
-            if (_isWebGL2)
+            if (_useSlangBlocks)
                 BindWebGL2ObjectBlockOnly(in webGL2Layout);
             return;
         }
@@ -1207,7 +1211,7 @@ internal sealed partial class OpenGLCommandExecutor
             if (_boundProgram.textureSamplingUniforms.Length > 0)
                 _propertyApply.ApplyTextureSampling(_boundProgram, _boundProperties, _boundShader,
                     _boundInstanceProperties, _pendingDirectTextures);
-            if (_isWebGL2)
+            if (_useSlangBlocks)
             {
                 _propertyApply.BindUnboundWebGL2CubemapFallback(_boundProgram, this);
                 BindWebGL2SlangUniformBlocks(in webGL2Layout);
@@ -1230,7 +1234,7 @@ internal sealed partial class OpenGLCommandExecutor
             else
                 _propertyApply.BindUniformBuffer(_boundProgram, "GlobalUniforms", globalBuf, 0, this);
         }
-        if (_isWebGL2)
+        if (_useSlangBlocks)
             BindWebGL2SlangUniformBlocks(in webGL2Layout);
 
         if (webGL2SlangFastPath)
@@ -1275,7 +1279,7 @@ internal sealed partial class OpenGLCommandExecutor
         if (_boundProgram.textureSamplingUniforms.Length > 0)
             _propertyApply.ApplyTextureSampling(_boundProgram, _boundProperties, _boundShader,
                 _boundInstanceProperties, _pendingDirectTextures);
-        if (_isWebGL2)
+        if (_useSlangBlocks)
             _propertyApply.BindUnboundWebGL2CubemapFallback(_boundProgram, this);
 
         _lastPreparedProgram = _boundProgram;

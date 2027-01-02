@@ -1,4 +1,4 @@
-﻿// This file is part of the XEngine Game Engine
+// This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
@@ -11,6 +11,7 @@ using XEngine.Runtime.RHI.Shaders;
 using XEngine.Runtime.Rendering.Shaders;
 using XEngine.Runtime.Rendering.VirtualGeometry;
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.SceneManagement;
 using XEngine.Vector;
 
 namespace XEngine.Runtime.Rendering;
@@ -52,6 +53,12 @@ public struct RenderingData
 
     /// <summary>Whether the render is happening from the Scene View.</summary>
     public bool IsSceneView;
+
+    /// <summary>
+    /// When true (e.g. Editor Scene View with multiple open scenes), collects renderables, lights,
+    /// and UI across all loaded managed scenes even when <see cref="Camera.RenderSceneOverride"/> is set.
+    /// </summary>
+    public bool RenderAllManagedScenes;
 
     // Viewport consumers opt in to the completed camera output's actual encoding. Legacy
     // preview/thumbnail callers retain their explicit display policy until migrated separately.
@@ -173,6 +180,13 @@ public interface IRenderable
     /// <param name="model">Model matrix (only used for single-instance rendering)</param>
     /// <param name="instanceData">Instance data array for GPU instancing, or null for single-instance rendering</param>
     public void GetRenderingData(ViewerData viewer, out PropertyState properties, out Mesh mesh, out Float4x4 model, out InstanceData[]? instanceData);
+
+    /// <summary>
+    /// Optional active instance count when <c>instanceData</c> is a grow-only reusable scratch array
+    /// (enables 0 B steady-state instanced batch submission even as visible counts fluctuate per frame).
+    /// Return a negative value (default) to use <c>instanceData.Length</c>.
+    /// </summary>
+    public int GetInstanceCount() => -1;
 
     /// <summary>
     /// World-to-object matrix (the inverse of the model matrix), bound as <c>xengine_WorldToObject</c>
@@ -329,7 +343,7 @@ public abstract class RenderPipeline : EngineObject
 
     public struct CameraSnapshot(Camera camera, Plane[]? frustumPlanes = null)
     {
-        public Scene Scene = camera.RenderScene;
+        public Scene Scene = RenderPipeline.ResolveEnvironmentScene(camera);
 
         public Float3 CameraPosition = camera.Transform.Position;
         public Float3 CameraRight = camera.Transform.Right;
@@ -450,6 +464,49 @@ public abstract class RenderPipeline : EngineObject
     }
 
     /// <summary>
+    /// Optional extension hook allowing installed packages (such as <c>com.xengine.ecs.graphics</c>)
+    /// to append instanced <see cref="IRenderable"/> batches during scene collection.
+    /// Zero overhead (single null check) when no subscriber is registered.
+    /// </summary>
+    public static event Action<Scene, Camera, List<IRenderable>>? OnCollectAdditionalRenderables;
+
+    private static readonly List<Scene> s_multiSceneCollectScratch = new(8);
+
+    [OnAssemblyUnload]
+    internal static void ClearRenderPipelineStaticCaches()
+    {
+        OnCollectAdditionalRenderables = null;
+        s_multiSceneCollectScratch.Clear();
+    }
+
+    /// <summary>
+    /// Resolves which scene supplies global environment settings (Skybox, Fog, HeightFog, Ambient,
+    /// GI, SubtractiveShadowColor) for <paramref name="camera"/>. Managed game cameras always read
+    /// global environment from <see cref="SceneManager.GetActiveScene"/>; override/preview cameras
+    /// read from their target scene.
+    /// </summary>
+    internal static Scene ResolveEnvironmentScene(Camera camera, Scene? fallbackScene = null)
+    {
+        Scene? baseScene = fallbackScene ?? camera.RenderScene;
+        if (camera.RenderSceneOverride == null && baseScene is { IsManagedBySceneManager: true })
+            return SceneManager.GetActiveScene() ?? baseScene;
+        return baseScene!;
+    }
+
+    /// <summary>
+    /// True when <paramref name="camera"/> should gather renderables, lights, and UI across all
+    /// loaded active managed scenes (including DontDestroyOnLoad) rather than a single scene.
+    /// </summary>
+    internal static bool ShouldCollectMultiScene(Camera camera, Scene? scene, in RenderingData data)
+    {
+        if (data.RenderAllManagedScenes && SceneManager.HasAnyManagedScenes())
+            return true;
+        return camera.RenderSceneOverride == null
+            && scene is { IsManagedBySceneManager: true }
+            && SceneManager.HasAnyManagedScenes();
+    }
+
+    /// <summary>
     /// Collects renderables and lights from the scene for the given camera.
     /// Components receive camera info for LOD/culling decisions.
     /// </summary>
@@ -457,7 +514,8 @@ public abstract class RenderPipeline : EngineObject
     {
         var renderables = new List<IRenderable>();
         var lights = new List<IRenderableLight>();
-        scene.CollectRenderables(camera, renderables, lights);
+        var defaultData = default(RenderingData);
+        CollectRenderables(scene, camera, renderables, lights, in defaultData);
         return (renderables, lights);
     }
 
@@ -467,9 +525,36 @@ public abstract class RenderPipeline : EngineObject
         List<IRenderable> renderables,
         List<IRenderableLight> lights)
     {
+        var defaultData = default(RenderingData);
+        CollectRenderables(scene, camera, renderables, lights, in defaultData);
+    }
+
+    protected static void CollectRenderables(
+        Scene scene,
+        Camera camera,
+        List<IRenderable> renderables,
+        List<IRenderableLight> lights,
+        in RenderingData data)
+    {
         renderables.Clear();
         lights.Clear();
+
+        if (ShouldCollectMultiScene(camera, scene, in data))
+        {
+            SceneManager.CopyTickableScenes(s_multiSceneCollectScratch);
+            for (int i = 0; i < s_multiSceneCollectScratch.Count; i++)
+            {
+                Scene s = s_multiSceneCollectScratch[i];
+                if (s.IsDisposed) continue;
+                s.CollectRenderables(camera, renderables, lights);
+                OnCollectAdditionalRenderables?.Invoke(s, camera, renderables);
+            }
+            s_multiSceneCollectScratch.Clear();
+            return;
+        }
+
         scene.CollectRenderables(camera, renderables, lights);
+        OnCollectAdditionalRenderables?.Invoke(scene, camera, renderables);
     }
 
     /// <summary>Render a scene through a camera without changing scene membership.
@@ -763,6 +848,7 @@ public abstract class RenderPipeline : EngineObject
     }
 
     private readonly List<VgBatch> _vgBatches = new();
+    private readonly VirtualGeometryGpuCulling.ViewDispatch _vgDispatch = new();
     private readonly List<List<int>> _indexListPool = new();
     private int _indexListRented;
 
@@ -1127,7 +1213,8 @@ public abstract class RenderPipeline : EngineObject
     /// pass in this batch will request a grab texture.</param>
     /// <param name="skipGBufferMaterials">When true, skip shaders that already wrote a GBuffer pass
     /// (Deferred hybrid: Lit deferred, Unlit/Terrain stay Forward).</param>
-    internal void DrawRenderables(CommandBuffer cmd, IReadOnlyList<IRenderable> renderables, string shaderTag, string tagValue, ViewerData viewer, bool[] culledRenderableIndices, bool updatePreviousMatrices, RenderTexture? currentRT = null, bool skipGBufferMaterials = false, Material? overrideMaterial = null, bool depthPriming = false)
+    internal void DrawRenderables(CommandBuffer cmd, IReadOnlyList<IRenderable> renderables, string shaderTag, string tagValue, ViewerData viewer, bool[] culledRenderableIndices, bool updatePreviousMatrices, RenderTexture? currentRT = null, bool skipGBufferMaterials = false, Material? overrideMaterial = null, bool depthPriming = false,
+        VirtualGeometryBatch? visibilityOwner = null)
     {
         bool hasRenderOrder = !string.IsNullOrWhiteSpace(shaderTag);
         bool hasSortOffsets = false;
@@ -1190,7 +1277,7 @@ public abstract class RenderPipeline : EngineObject
 
             // Virtual geometry renderables carry no Mesh — they draw through the dedicated
             // branch with per-view cluster selection. One batch per matching shader pass.
-            if (renderable is VirtualGeometryRenderable vgRenderable)
+            if (renderable is VirtualGeometryRenderable or VirtualGeometryBatch.BatchDraw)
             {
                 int vgPassIndex = -1;
                 foreach (ShaderPass pass in material.Shader.PassArray)
@@ -1568,11 +1655,14 @@ public abstract class RenderPipeline : EngineObject
                     continue;
 
                 instancedRenderable.GetRenderingData(viewer, out _, out _, out _, out InstanceData[]? instanceData);
-                int instanceCount = instancedRenderable is InstancedMeshRenderable instanced
-                    ? instanced.InstanceCount
-                    : instancedRenderable is SpriteBatchRenderable spriteBatch
-                        ? spriteBatch.InstanceCount
-                        : instanceData?.Length ?? 0;
+                int customInstCount = instancedRenderable.GetInstanceCount();
+                int instanceCount = customInstCount >= 0
+                    ? customInstCount
+                    : instancedRenderable is InstancedMeshRenderable instanced
+                        ? instanced.InstanceCount
+                        : instancedRenderable is SpriteBatchRenderable spriteBatch
+                            ? spriteBatch.InstanceCount
+                            : instanceData?.Length ?? 0;
                 int instanceDataOffset = instancedRenderable is InstancedMeshRenderable offsetInstanced
                     ? offsetInstanced.InstanceDataOffset
                     : 0;
@@ -1754,6 +1844,9 @@ public abstract class RenderPipeline : EngineObject
         ShaderVariant? lastBoundVariant = null;
         Material? lastBoundMaterial = null;
         long lastBoundMaterialVersion = -1;
+        bool fdCapturing = FrameDebugger.IsCapturing;
+        RenderBatch? prevFdBatch = null;
+        bool isTransparentTag = tagValue == "Transparent";
 
         foreach (RenderBatch batch in batches)
         {
@@ -1763,6 +1856,7 @@ public abstract class RenderPipeline : EngineObject
                 DrawIndirectRenderablePass(cmd, indirectRenderable, batch.Material, batch.Mesh, batch.PassIndex, viewer, currentRT, batch.ForceTwoSidedCull);
                 lastBoundVariant = null;
                 lastBoundMaterial = null;
+                if (fdCapturing) prevFdBatch = batch;
                 continue;
             }
 
@@ -1775,7 +1869,7 @@ public abstract class RenderPipeline : EngineObject
                 else if (instancedRenderable is InstancedMeshRenderable instMesh)
                     instMesh.EncodePreDrawUpload(cmd);
                 DrawInstancedRenderablePass(cmd, instancedRenderable, batch.Material, batch.Mesh, batch.PassIndex,
-                    viewer, currentRT, tagValue == "Transparent", batch.ForceTwoSidedCull, overrideMaterial != null,
+                    viewer, currentRT, isTransparentTag, batch.ForceTwoSidedCull, overrideMaterial != null,
                     batch.PrepackedRunStart, batch.PrepackedRunCount, depthPriming,
                     ref lastBoundVariant, ref lastBoundMaterial, ref lastBoundMaterialVersion);
                 if (batch.OwnsRentedInstanceData && instancedRenderable is InstancedMeshRenderable owned)
@@ -1783,6 +1877,7 @@ public abstract class RenderPipeline : EngineObject
                     ArrayPool<InstanceData>.Shared.Return(owned.InstanceDataBuffer);
                     owned.ReleasePooledReferences();
                 }
+                if (fdCapturing) prevFdBatch = batch;
                 continue;
             }
 
@@ -1901,10 +1996,15 @@ public abstract class RenderPipeline : EngineObject
                 if (updatePreviousMatrices)
                     cmd.SetMatrix("xengine_PrevObjectToWorld", in prevModel);
 
-                if (FrameDebugger.IsCapturing)
-                    FrameDebugger.RecordDrawAnnotation(cmd, mesh, material, passIndex, DescribeRenderableForDebug(renderable));
-
                 int subIdx = renderable.GetSubMeshIndex();
+                if (fdCapturing)
+                {
+                    string reason = ComputeBatchBreakReason(prevFdBatch, batch, pass, isTransparentTag, out string kind);
+                    Guid goId = renderable.GetOwner()?.Identifier ?? Guid.Empty;
+                    FrameDebugger.RecordDrawAnnotation(cmd, mesh, material, passIndex,
+                        DescribeRenderableForDebug(renderable), kind, reason, subIdx, goId);
+                }
+
                 bool i32 = mesh.IndexFormat == IndexFormat.UInt32;
                 if (subIdx >= 0 && subIdx < mesh.SubMeshCount)
                 {
@@ -1917,23 +2017,32 @@ public abstract class RenderPipeline : EngineObject
                 }
             }
 
+            if (fdCapturing) prevFdBatch = batch;
             EndGrabTexture(cmd, pass, grabRT);
         }
 
         // ========== PHASE 2b: Virtual Geometry Batches ==========
-        // Cluster selection runs here (per pass, per view) so shadow cascades and color
-        // passes each see their own LOD. Scratch updates and draws are encoded as
-        // [update slice, draw] pairs, and the executor preserves that order.
+        // Prepare indirect arguments before drawing any material. CPU
+        // scratch updates stay ordered immediately before their draws.
         if (_vgBatches.Count > 0)
         {
             if (hasSortOffsets)
                 _vgBatches.Sort(static (a, b) => a.SortKey.CompareTo(b.SortKey));
 
+            try
+            {
+                for (int i = 0; i < _vgBatches.Count; i++)
+                    if (renderables[_vgBatches[i].RenderIndex] is VirtualGeometryRenderable vgItem)
+                        _vgDispatch.Prepare(cmd, vgItem, in viewer, tagValue);
+            }
+            finally { _vgDispatch.Clear(); }
+
             for (int i = 0; i < _vgBatches.Count; i++)
             {
                 VgBatch batch = _vgBatches[i];
                 DrawVirtualGeometryBatch(cmd, renderables[batch.RenderIndex], batch.Material, batch.PassIndex,
-                    viewer, needsWorldToObject, updatePreviousMatrices, tagValue, batch.ForceTwoSidedCull);
+                    viewer, needsWorldToObject, updatePreviousMatrices, tagValue, batch.ForceTwoSidedCull,
+                    depthPriming && overrideMaterial == null, visibilityOwner);
             }
         }
     }
@@ -2035,14 +2144,46 @@ public abstract class RenderPipeline : EngineObject
     /// buffer. Existing materials and shaders render unchanged.
     /// </summary>
     private void DrawVirtualGeometryBatch(CommandBuffer cmd, IRenderable renderable, Material material, int passIndex,
-        ViewerData viewer, bool needsWorldToObject, bool updatePreviousMatrices, string? tagValue, bool forceTwoSidedCull = false)
+        ViewerData viewer, bool needsWorldToObject, bool updatePreviousMatrices, string? tagValue,
+        bool forceTwoSidedCull, bool depthPriming, VirtualGeometryBatch? visibilityOwner)
     {
+        if (renderable is VirtualGeometryBatch.BatchDraw draw)
+        {
+            if (draw.Count == 0) return;
+            bool coverage = tagValue == "Prepass" && draw.Batch.CapturesSections(visibilityOwner);
+            if (coverage) passIndex = material.Shader.GetPassIndex("VisibleSections");
+            bool compacted = depthPriming && draw.Batch.CanDrawVisible(visibilityOwner);
+            ShaderPass batchPass = material.Shader.GetPass(passIndex);
+            if (!batchPass.TryGetMaterialVariant(material, out ShaderVariant? shader) || shader == null) return;
+            if (!compacted) draw.Batch.Expand(cmd);
+            draw.GetRenderingData(viewer, out var state, out _, out var identity, out _);
+            cmd.SetShader(shader);
+            RasterizerState raster = ResolveRasterStateForModel(batchPass.ResolveState(material), viewer.ProjectionFlipsWinding, in identity);
+            if (forceTwoSidedCull)
+                raster.CullFace = RasterizerState.PolyFace.None;
+            // The prepass and opaque draw use the same published ranges. Keep
+            // depth testing but avoid rewriting the primed depth attachment.
+            if (depthPriming)
+                ApplyDepthPriming(material, ref raster);
+            cmd.SetRasterState(in raster);
+            cmd.SetMaterialProperties(material);
+            cmd.SetInstanceProperties(state);
+            cmd.SetMatrix("xengine_ObjectToWorld", in identity);
+            draw.Batch.Bind(cmd);
+            if (coverage) draw.Batch.BindVisibility(cmd);
+            if (FrameDebugger.IsCapturing)
+                FrameDebugger.RecordDrawAnnotation(cmd, null, material, passIndex, DescribeRenderableForDebug(renderable));
+            if (compacted) draw.Batch.DrawVisible(cmd, draw);
+            else cmd.DrawIndexed(draw.VertexArray, Topology.Triangles, (uint)draw.Count, (uint)draw.First, 0, true);
+            RenderStats.RecordVirtualGeometryDraw(0);
+            if (draw.First == 0)
+                RenderStats.RecordVirtualGeometry(draw.Batch.PublishedClusters, draw.Batch.PublishedIndices / 3);
+            return;
+        }
         var vg = (VirtualGeometryRenderable)renderable;
         VirtualGeometryRenderer owner = vg.Owner;
         var resources = owner.Resources;
-        var vao = owner.ScratchVao;
-        var scratch = owner.ScratchIndex;
-        if (resources == null || vao == null || scratch == null) return;
+        if (resources == null) return;
 
         material.SetKeyword("HAS_NORMALS", resources.HasNormals);
         material.SetKeyword("HAS_TANGENTS", resources.HasTangents);
@@ -2061,34 +2202,25 @@ public abstract class RenderPipeline : EngineObject
         if (!pass.TryGetMaterialVariant(material, out ShaderVariant? variantNullable) || variantNullable == null)
             return;
 
-        float threshold = owner.ThresholdFor(tagValue);
-
         renderable.GetRenderingData(viewer, out PropertyState properties, out Mesh _, out Float4x4 model, out InstanceData[]? _);
         properties.SetInt("_RenderingLayerMask", unchecked((int)renderable.GetRenderingLayerMask()));
         properties.SetFloat("_ReceiveShadows", renderable.ReceiveShadows ? 1.0f : 0.0f);
 
-        // GPU path: three-pass compute cull writes the visible indices and the indirect
-        // args on the GPU; the draw reads them without a CPU round-trip.
         bool gpuCull = owner.GpuCullingActive;
-        if (gpuCull)
-        {
-            float scaleX = Float3.Length(new Float3(model[0, 0], model[1, 0], model[2, 0]));
-            float scaleY = Float3.Length(new Float3(model[0, 1], model[1, 1], model[2, 1]));
-            float scaleZ = Float3.Length(new Float3(model[0, 2], model[1, 2], model[2, 2]));
-            VirtualGeometryGpuCulling.EncodeCull(cmd, resources, owner.GpuOutIndices!, owner.GpuCounters!,
-                owner.GpuArgs!, owner.GpuParams!, model, Math.Max(scaleX, Math.Max(scaleY, scaleZ)), viewer, threshold);
-        }
-        else
+        if (!gpuCull)
         {
             // Selection before binding: staging must hold this view's clusters when the
             // UpdateBuffer below encodes.
-            owner.EnsureSelection(viewer, threshold);
+            owner.EnsureSelection(viewer, owner.ThresholdFor(tagValue));
+            owner.UploadVisiblePages(cmd);
         }
 
         cmd.SetShader(variantNullable);
         RasterizerState vgPassState = pass.ResolveState(material);
         if (forceTwoSidedCull)
             vgPassState.CullFace = RasterizerState.PolyFace.None;
+        if (depthPriming)
+            ApplyDepthPriming(material, ref vgPassState);
         RasterizerState rasterState = ResolveRasterStateForModel(
             vgPassState, viewer.ProjectionFlipsWinding, in model);
         cmd.SetRasterState(in rasterState);
@@ -2119,6 +2251,7 @@ public abstract class RenderPipeline : EngineObject
             return;
         }
 
+        if (owner.ScratchVao is not { } vao || owner.ScratchIndex is not { } scratch) return;
         var range = owner.Ranges[vg.SubMesh];
         if (range.Count <= 0) return;
 
@@ -2194,11 +2327,14 @@ public abstract class RenderPipeline : EngineObject
     {
         renderable.GetRenderingData(viewer, out PropertyState sharedProperties, out Mesh _, out Float4x4 __, out InstanceData[]? instanceData);
 
-        int instanceCount = renderable is InstancedMeshRenderable instanced
-            ? instanced.InstanceCount
-            : renderable is SpriteBatchRenderable spriteBatch
-                ? spriteBatch.InstanceCount
-            : instanceData?.Length ?? 0;
+        int customInstCount = renderable.GetInstanceCount();
+        int instanceCount = customInstCount >= 0
+            ? customInstCount
+            : renderable is InstancedMeshRenderable instanced
+                ? instanced.InstanceCount
+                : renderable is SpriteBatchRenderable spriteBatch
+                    ? spriteBatch.InstanceCount
+                    : instanceData?.Length ?? 0;
         int instanceDataOffset = renderable is InstancedMeshRenderable offsetInstanced
             ? offsetInstanced.InstanceDataOffset
             : 0;
@@ -2413,7 +2549,11 @@ public abstract class RenderPipeline : EngineObject
 
         if (FrameDebugger.IsCapturing)
             FrameDebugger.RecordDrawAnnotation(cmd, mesh, material, passIndex,
-                DescribeRenderableForDebug(renderable));
+                DescribeRenderableForDebug(renderable),
+                batchKind: StaticBatchRegistry.IsRegistryBatch(renderable) ? "Static GPU Instancing" : "Dynamic GPU Instancing",
+                batchBreakReason: $"Batched {instanceCount} instances into one draw call",
+                subMeshIndex: subMeshIndex,
+                gameObjectId: renderable.GetOwner()?.Identifier ?? Guid.Empty);
 
         if (subMeshIndex >= 0 && subMeshIndex < mesh.SubMeshCount)
         {
@@ -2452,7 +2592,11 @@ public abstract class RenderPipeline : EngineObject
 
         if (FrameDebugger.IsCapturing)
             FrameDebugger.RecordDrawAnnotation(cmd, mesh, material, passIndex,
-                DescribeRenderableForDebug(renderable));
+                DescribeRenderableForDebug(renderable),
+                batchKind: StaticBatchRegistry.IsRegistryBatch(renderable) ? "Static GPU Instancing" : "Dynamic GPU Instancing",
+                batchBreakReason: $"Batched {instances.Length} instances into one draw call",
+                subMeshIndex: subMeshIndex,
+                gameObjectId: renderable.GetOwner()?.Identifier ?? Guid.Empty);
 
         if (subMeshIndex >= 0 && subMeshIndex < mesh.SubMeshCount)
         {
@@ -2525,11 +2669,50 @@ public abstract class RenderPipeline : EngineObject
         }
 
         if (FrameDebugger.IsCapturing)
-            FrameDebugger.RecordDrawAnnotation(cmd, mesh, material, passIndex, DescribeRenderableForDebug(renderable));
+            FrameDebugger.RecordDrawAnnotation(cmd, mesh, material, passIndex,
+                DescribeRenderableForDebug(renderable),
+                batchKind: "Indirect Draw",
+                batchBreakReason: "GPU-driven DrawIndexedIndirect batch",
+                subMeshIndex: -1,
+                gameObjectId: renderable.GetOwner()?.Identifier ?? Guid.Empty);
 
         bool index32 = mesh.IndexFormat == IndexFormat.UInt32;
         cmd.DrawIndexedIndirect(mesh.VertexArrayObject, mesh.MeshTopology, args, 0, index32);
         EndGrabTexture(cmd, pass, grabRT);
+    }
+
+    private static string ComputeBatchBreakReason(
+        RenderBatch? prev, RenderBatch cur, ShaderPass pass, bool transparent, out string batchKind)
+    {
+        batchKind = cur.IsIndirect ? "Indirect Draw"
+            : cur.IsInstanced ? (cur.IsStaticBatch ? "Static GPU Instancing" : "Dynamic GPU Instancing")
+            : "Single Draw";
+
+        if (!prev.HasValue)
+            return "First draw call in this pass";
+
+        RenderBatch p = prev.Value;
+        if (p.ShaderId != cur.ShaderId)
+            return "Different Shader";
+        if (p.PassIndex != cur.PassIndex)
+            return $"Different Shader Pass (#{p.PassIndex} -> #{cur.PassIndex})";
+        if (p.MaterialHash != cur.MaterialHash)
+            return "Different Material or material property state";
+        if (!ReferenceEquals(p.Mesh, cur.Mesh))
+            return "Different Mesh geometry";
+        if (p.IsSkinned != cur.IsSkinned)
+            return "Skinning mode mismatch";
+        if (p.HasRasterStateOverride || cur.HasRasterStateOverride)
+            return "Per-renderer custom RasterizerState override";
+        if (p.MaskInteraction != cur.MaskInteraction)
+            return "Sprite MaskInteraction mismatch";
+        if (transparent)
+            return "Non-commutative transparent back-to-front ordering";
+        if (!pass.SupportsGpuInstancing)
+            return "Shader pass does not declare GPU_INSTANCING support";
+        if (p.IsIndirect || p.IsInstanced)
+            return "Previous draw was a separate instanced/indirect batch";
+        return "Different per-instance PropertyState or winding parity";
     }
 
     /// <summary>Owning GameObject name for Frame Debugger draw annotations (capture frame only).</summary>

@@ -44,6 +44,8 @@ public class GameObject : EngineObject, ISerializable
     // Prefab instance data (inert when _prefabAssetId == Guid.Empty)
     private Guid _prefabAssetId = Guid.Empty;
     private List<PropertyOverride>? _prefabOverrides;
+    private List<RemovedComponentOverride>? _prefabRemovedComponents;
+    private List<Guid>? _prefabRemovedGameObjects;
     private int _prefabComponentCount = -1; // Number of components in prefab source (-1 = not prefab)
     private int _prefabChildCount = -1;     // Number of children in prefab source (-1 = not prefab)
 
@@ -115,7 +117,12 @@ public class GameObject : EngineObject, ISerializable
     public Guid Identifier => _identifier;
 
     /// <summary>Set the identifier. Used by Scene to restore stable identities after deserialization.</summary>
-    internal void SetIdentifier(Guid id) => _identifier = id;
+    internal void SetIdentifier(Guid id)
+    {
+        Guid oldId = _identifier;
+        _identifier = id;
+        Scene?.OnGameObjectIdentifierChanged(this, oldId, id);
+    }
 
     /// <summary>
     /// Which prefab-asset node this instance node came from (the identifier the serialized data
@@ -165,14 +172,37 @@ public class GameObject : EngineObject, ISerializable
         set => _prefabOverrides = value;
     }
 
-    /// <summary>Number of components in the prefab source. Used for structure enforcement.</summary>
+    /// <summary>True when this GameObject has at least one recorded property override.</summary>
+    public bool HasPrefabOverrides => _prefabOverrides is { Count: > 0 };
+
+    /// <summary>Inherited prefab components explicitly removed on this prefab instance root.</summary>
+    public List<RemovedComponentOverride> PrefabRemovedComponents
+    {
+        get => _prefabRemovedComponents ??= new();
+        set => _prefabRemovedComponents = value;
+    }
+
+    /// <summary>True when this prefab instance root records any removed inherited components.</summary>
+    public bool HasPrefabRemovedComponents => _prefabRemovedComponents is { Count: > 0 };
+
+    /// <summary>Source identifiers of inherited child GameObjects explicitly removed on this prefab instance root.</summary>
+    public List<Guid> PrefabRemovedGameObjects
+    {
+        get => _prefabRemovedGameObjects ??= new();
+        set => _prefabRemovedGameObjects = value;
+    }
+
+    /// <summary>True when this prefab instance root records any removed inherited child GameObjects.</summary>
+    public bool HasPrefabRemovedGameObjects => _prefabRemovedGameObjects is { Count: > 0 };
+
+    /// <summary>Number of components in the prefab source. Retained for legacy compatibility.</summary>
     public int PrefabComponentCount
     {
         get => _prefabComponentCount;
         set => _prefabComponentCount = value;
     }
 
-    /// <summary>Number of children in the prefab source. Used for structure enforcement.</summary>
+    /// <summary>Number of children in the prefab source. Retained for legacy compatibility.</summary>
     public int PrefabChildCount
     {
         get => _prefabChildCount;
@@ -183,9 +213,14 @@ public class GameObject : EngineObject, ISerializable
     public void ClearPrefabData()
     {
         _prefabAssetId = Guid.Empty;
+        _sourceIdentifier = Guid.Empty;
         _prefabOverrides = null;
+        _prefabRemovedComponents = null;
+        _prefabRemovedGameObjects = null;
         _prefabComponentCount = -1;
         _prefabChildCount = -1;
+        for (int i = 0; i < _components.Count; i++)
+            _components[i].SetSourceIdentifier(Guid.Empty);
     }
 
     /// <summary>Clear all prefab data on this GameObject and all descendants.</summary>
@@ -767,13 +802,17 @@ public class GameObject : EngineObject, ISerializable
         if (type == null) return null;
         if (_componentCache.TryGetValue(type, out IReadOnlyCollection<MonoBehaviour>? components))
         {
-            foreach (MonoBehaviour component in components)
-                return component;
+            // Cache hit: read the first entry directly. Enumerating the collection boxes the
+            // list's enumerator, a per-call allocation on one of the engine's hottest lookups.
+            return components.Count > 0 && _componentCache.TryGetFirst(type, out MonoBehaviour? first) ? first : null;
         }
-        else
-            foreach (MonoBehaviour comp in _components)
-                if (comp.GetType().IsAssignableTo(type))
-                    return comp;
+
+        for (int i = 0; i < _components.Count; i++)
+        {
+            MonoBehaviour comp = _components[i];
+            if (comp.GetType().IsAssignableTo(type))
+                return comp;
+        }
         return null;
     }
 
@@ -1140,12 +1179,14 @@ public class GameObject : EngineObject, ISerializable
         {
             _enabledInHierarchy = newState;
             Scene?.BumpRenderStateVersion();
-            foreach (MonoBehaviour component in GetComponents<MonoBehaviour>())
-                component.HierarchyStateChanged();
+            // Every component is a MonoBehaviour; walk the list directly so a toggle (UI pooling,
+            // scene activation) does not allocate two enumerators per object.
+            for (int i = 0; i < _components.Count; i++)
+                _components[i].HierarchyStateChanged();
         }
 
-        foreach (GameObject child in Children)
-            child.HierarchyStateChanged();
+        for (int i = 0; i < Children.Count; i++)
+            Children[i].HierarchyStateChanged();
     }
 
     /// <summary>
@@ -1278,7 +1319,17 @@ public class GameObject : EngineObject, ISerializable
 
         EchoObject components = EchoObject.NewList();
         foreach (MonoBehaviour comp in _components)
-            components.ListAdd(Serializer.Serialize(typeof(MonoBehaviour), comp, ctx));
+        {
+            EchoObject data = Serializer.Serialize(typeof(MonoBehaviour), comp, ctx);
+            // EchoObject is already serialized data. Reflection omits this field
+            // from a placeholder, so keep the original tree explicitly. Never
+            // reparent the source document or turn a bare reference into a body.
+            if (comp is MissingMonobehaviour { ComponentData: { } raw } &&
+                data.TagType == EchoType.Compound && data.Tags.Count > 2 &&
+                data.Get(nameof(MissingMonobehaviour.ComponentData)) == null)
+                data.Add(nameof(MissingMonobehaviour.ComponentData), raw.Clone());
+            components.ListAdd(data);
+        }
         compoundTag.Add("Components", components);
 
         EchoObject children = EchoObject.NewList();
@@ -1292,6 +1343,10 @@ public class GameObject : EngineObject, ISerializable
             compoundTag.Add("PrefabAssetId", new EchoObject(_prefabAssetId.ToString()));
             if (_prefabOverrides is { Count: > 0 })
                 compoundTag.Add("PrefabOverrides", Serializer.Serialize(typeof(object), _prefabOverrides, ctx));
+            if (_prefabRemovedComponents is { Count: > 0 })
+                compoundTag.Add("PrefabRemovedComponents", Serializer.Serialize(typeof(object), _prefabRemovedComponents, ctx));
+            if (_prefabRemovedGameObjects is { Count: > 0 })
+                compoundTag.Add("PrefabRemovedGameObjects", Serializer.Serialize(typeof(object), _prefabRemovedGameObjects, ctx));
             if (_prefabComponentCount >= 0)
                 compoundTag.Add("PrefabComponentCount", new EchoObject(_prefabComponentCount));
             if (_prefabChildCount >= 0)
@@ -1383,6 +1438,10 @@ public class GameObject : EngineObject, ISerializable
             _sourceIdentifier = sourceId;
         if (value.TryGet("PrefabOverrides", out var overridesTag))
             _prefabOverrides = Serializer.Deserialize<List<PropertyOverride>>(overridesTag, ctx);
+        if (value.TryGet("PrefabRemovedComponents", out var removedCompsTag))
+            _prefabRemovedComponents = Serializer.Deserialize<List<RemovedComponentOverride>>(removedCompsTag, ctx);
+        if (value.TryGet("PrefabRemovedGameObjects", out var removedGosTag))
+            _prefabRemovedGameObjects = Serializer.Deserialize<List<Guid>>(removedGosTag, ctx);
         if (value.TryGet("PrefabComponentCount", out var compCount))
             _prefabComponentCount = compCount.IntValue;
         if (value.TryGet("PrefabChildCount", out var childCount))
@@ -1550,23 +1609,31 @@ public class GameObject : EngineObject, ISerializable
     {
         // Were missing! see if we can recover
         MissingMonobehaviour missing = Serializer.Deserialize<MissingMonobehaviour>(compTag, ctx);
-        if (missing == null || missing.ComponentData == null) return;
+        if (missing == null) return;
+        missing.ComponentData ??= compTag.Get(nameof(MissingMonobehaviour.ComponentData))?.Clone();
+        if (missing.ComponentData == null) return;
 
         EchoObject oldData = missing.ComponentData;
         // Try to recover the component
         if (oldData.TryGet("$type", out EchoObject? typeProp)
             && !string.IsNullOrWhiteSpace(typeProp?.StringValue))
         {
-            Type? oType = RuntimeUtils.FindType(typeProp!.StringValue);
-            if (oType != null)
+            Type? oType = TypeNameRegistry.ResolveFullTypeName(typeProp!.StringValue)
+                ?? RuntimeUtils.FindType(typeProp.StringValue);
+            if (oType != null && oType != typeof(MissingMonobehaviour) && typeof(MonoBehaviour).IsAssignableFrom(oType))
             {
                 // We have the type! Deserialize it and add it to the components
                 MonoBehaviour? component = Serializer.Deserialize<MonoBehaviour>(oldData);
                 if (component.IsValid())
                 {
                     _components.Add(component);
+                    _componentCache.Add(component.GetType(), component);
+                    return;
                 }
             }
         }
+        // A failed startup compile must not make a second scene round trip drop
+        // the script's payload before the next successful compilation.
+        _components.Add(missing);
     }
 }

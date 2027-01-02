@@ -63,9 +63,28 @@ public sealed class DrawAnnotation
     public string PassName = "";
     public int PassIndex;
     public string[] Keywords = [];
+    public string[] GlobalKeywords = [];
 
     /// <summary>Owning GameObject name when the draw came from a scene renderable.</summary>
     public string ObjectName = "";
+
+    /// <summary>Batching / instancing classification (e.g. Single Draw, Dynamic Instanced, Static Batch).</summary>
+    public string BatchKind = "";
+
+    /// <summary>Diagnostic reason explaining why this draw started a new batch instead of merging with the prior draw.</summary>
+    public string BatchBreakReason = "";
+
+    /// <summary>Geometry metadata captured while recording.</summary>
+    public int SubMeshIndex = -1;
+    public int VertexCount;
+    public int TriangleCount;
+    public string VertexLayout = "";
+
+    /// <summary>Asset and scene object identifiers for editor ping/select navigation.</summary>
+    public Guid MeshAssetId;
+    public Guid MaterialAssetId;
+    public Guid ShaderAssetId;
+    public Guid GameObjectId;
 
     /// <summary>Live mesh reference for the panel's mesh preview.</summary>
     public AssetRef<Mesh> Mesh;
@@ -96,13 +115,19 @@ public readonly struct RenderTargetInfo
     public readonly string DepthFormat;
     public readonly int ColorAttachmentCount;
     public readonly bool IsBackbuffer;
+    public readonly int SampleCount;
+    public readonly string[] ColorFormats;
 
     /// <summary>Target came from the transient pool — its contents may be recycled.</summary>
     public readonly bool IsTransient;
 
+    public bool HasDepth => !string.IsNullOrEmpty(DepthFormat);
+    public bool IsDepthOnly => ColorAttachmentCount == 0 && HasDepth;
+
     public RenderTargetInfo(
         string name, uint width, uint height, string colorFormat, string depthFormat,
-        int colorAttachmentCount, bool isBackbuffer, bool isTransient = false)
+        int colorAttachmentCount, bool isBackbuffer, bool isTransient = false,
+        int sampleCount = 1, string[]? colorFormats = null)
     {
         Name = name ?? "";
         Width = width;
@@ -112,6 +137,8 @@ public readonly struct RenderTargetInfo
         ColorAttachmentCount = colorAttachmentCount;
         IsBackbuffer = isBackbuffer;
         IsTransient = isTransient;
+        SampleCount = sampleCount > 0 ? sampleCount : 1;
+        ColorFormats = colorFormats ?? (colorAttachmentCount > 0 && !string.IsNullOrEmpty(colorFormat) ? [colorFormat] : []);
     }
 
     public static RenderTargetInfo Backbuffer(uint width = 0, uint height = 0) =>
@@ -193,6 +220,8 @@ public sealed class FrameEvent
     public string? CommandBufferName;
     public DrawAnnotation? Annotation;
     public FrameDebuggerScopeKind Scope;
+    /// <summary>GPU duration in milliseconds for this event or owning command buffer (-1 when unavailable).</summary>
+    public float GpuTimeMs = -1f;
 }
 
 /// <summary>Hierarchical node for the editor tree (groups + leaves).</summary>
@@ -201,6 +230,8 @@ public sealed class FrameEventNode
     public string Label = "";
     public int Badge;
     public int? LeafEventIndex;
+    /// <summary>Rolled-up GPU duration in milliseconds for this group/leaf (-1 when unavailable).</summary>
+    public float GpuTimeMs = -1f;
     public List<FrameEventNode> Children { get; } = new();
 }
 
@@ -227,6 +258,12 @@ public sealed class FrameCapture
     /// <summary>False when the capture-frame GPU op count did not match the tree (backend hook
     /// drift) — truncation indices may land on the wrong op.</summary>
     public bool IndexMappingReliable { get; internal set; } = true;
+
+    /// <summary>Per-command-buffer GPU execution durations (ms) populated when hardware timestamps retire.</summary>
+    public Dictionary<string, float> CommandBufferGpuTimings { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Total rolled-up GPU duration across timed command buffers in this capture (-1 when unavailable).</summary>
+    public float TotalGpuTimeMs { get; internal set; } = -1f;
 
     /// <summary>PropertyState clones owned by this capture (dispose/return not required — GC).</summary>
     internal List<PropertyState> OwnedPropertyStates { get; init; } = new();

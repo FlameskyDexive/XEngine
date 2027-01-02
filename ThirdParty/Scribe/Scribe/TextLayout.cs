@@ -103,13 +103,13 @@ namespace XEngine.Scribe
 
         internal void UpdateLayout(string text, TextLayoutSettings settings, FontSystem fontSystem)
         {
-            Text = text;
+            Text = string.IsNullOrEmpty(text) ? text : BidiText.ShapeArabic(text);
             Settings = settings;
             _fontSystem = fontSystem;
             Lines.Clear();
             _drawQuadsBuilt = false; // layout changed -> any cached quads are stale
 
-            if (string.IsNullOrEmpty(text))
+            if (string.IsNullOrEmpty(Text))
             {
                 Size = Float2.Zero;
                 AtlasVersion = fontSystem.AtlasVersion;
@@ -117,6 +117,11 @@ namespace XEngine.Scribe
             }
 
             LayoutText(fontSystem);
+            if (Settings.RightToLeft || BidiText.ContainsRtl(Text))
+            {
+                for (int i = 0; i < Lines.Count; i++)
+                    BidiText.ReorderLineGlyphs(Lines[i].Glyphs, Settings.RightToLeft, fontSystem);
+            }
             ApplyAlignment();
             CalculateSize();
 

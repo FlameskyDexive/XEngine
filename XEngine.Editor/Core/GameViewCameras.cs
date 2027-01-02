@@ -3,6 +3,7 @@ using XEngine.Editor.GUI;
 using XEngine.Runtime;
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.SceneManagement;
 
 namespace XEngine.Editor.Core;
 
@@ -34,7 +35,25 @@ internal sealed class GameViewCameras
     {
         _gameViewCameras.Clear();
         _enabledCameras.Clear();
-        scene.CollectEnabledCameras(_enabledCameras);
+
+        if (SceneManager.HasAnyManagedScenes())
+        {
+            for (int s = 0; s < SceneManager.SceneCount; s++)
+            {
+                Scene loaded = SceneManager.GetSceneAt(s);
+                if (!loaded.IsDisposed && loaded.IsLoaded && loaded.IsActive)
+                    loaded.CollectEnabledCameras(_enabledCameras);
+            }
+            if (SceneManager.GetDontDestroyOnLoadScene() is { IsDisposed: false, IsActive: true } ddol)
+                ddol.CollectEnabledCameras(_enabledCameras);
+            if (!SceneManager.IsSceneLoaded(scene) && !scene.IsDisposed)
+                scene.CollectEnabledCameras(_enabledCameras);
+        }
+        else
+        {
+            scene.CollectEnabledCameras(_enabledCameras);
+        }
+
         for (int i = 0; i < _enabledCameras.Count; i++)
         {
             Camera cam = _enabledCameras[i];

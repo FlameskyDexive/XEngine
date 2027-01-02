@@ -315,6 +315,15 @@ public static unsafe class MiniGameHostBridge
             Debug.LogWarning("[MiniGame] MemoryWarning listener failed: " + ex.Message);
         }
 
+        try
+        {
+            Application.NotifyLowMemory();
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning("[MiniGame] NotifyLowMemory failed: " + ex.Message);
+        }
+
         // Proactively reclaim managed heap under iOS mini-game OOM pressure without full stop-the-world compaction.
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false);
     }

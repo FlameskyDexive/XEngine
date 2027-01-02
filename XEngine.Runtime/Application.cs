@@ -104,9 +104,35 @@ public static class Application
     public static bool IsHeadless { get; set; }
 
     /// <summary>
-    /// True when play mode is paused. Update/FixedUpdate/LateUpdate stop, but rendering continues.
+    /// True when play mode is paused via the editor Pause toggle. Update/FixedUpdate/LateUpdate stop,
+    /// but rendering continues. Distinct from <see cref="IsBackgroundPaused"/> (OS suspend/background).
     /// </summary>
     public static bool IsPaused { get; set; }
+
+    /// <summary>
+    /// True when the application is paused by the OS (minimized/backgrounded) or lost focus while
+    /// <see cref="RunInBackground"/> is false. Changes dispatch <see cref="PauseChanged"/> and
+    /// <see cref="MonoBehaviour.OnApplicationPause"/>.
+    /// </summary>
+    public static bool IsBackgroundPaused { get; private set; }
+
+    /// <summary>
+    /// True when the application window currently holds OS foreground focus.
+    /// Changes dispatch <see cref="FocusChanged"/> and <see cref="MonoBehaviour.OnApplicationFocus"/>.
+    /// </summary>
+    public static bool IsFocused { get; private set; } = true;
+
+    /// <summary>
+    /// Whether the player keeps running gameplay when unfocused on desktop platforms.
+    /// When false, losing focus pauses simulation and dispatches <see cref="MonoBehaviour.OnApplicationPause"/>.
+    /// </summary>
+    public static bool RunInBackground { get; set; } = true;
+
+    /// <summary>Latest coarse memory usage level reported by the platform or memory monitor.</summary>
+    public static ApplicationMemoryUsage MemoryUsage { get; private set; } = ApplicationMemoryUsage.Unknown;
+
+    /// <summary>Exit code passed to <see cref="Quit(int)"/>.</summary>
+    public static int ExitCode { get; private set; }
 
     /// <summary>
     /// When true, one frame of gameplay executes then IsPaused reasserts.
@@ -114,14 +140,254 @@ public static class Application
     /// </summary>
     internal static bool StepRequested { get; set; }
 
-    /// <summary>Whether gameplay should execute this frame (playing and not paused, or stepping).</summary>
-    public static bool ShouldRunGameplay => IsPlaying && (!IsPaused || StepRequested);
+    /// <summary>Whether gameplay should execute this frame (playing, not background-paused, and not editor-paused or stepping).</summary>
+    public static bool ShouldRunGameplay => IsPlaying && !IsBackgroundPaused && (!IsPaused || StepRequested);
 
     /// <summary>
     /// True while gameplay code (Update/FixedUpdate) is executing.
     /// Used by the editor's input filtering to distinguish gameplay input from editor input.
     /// </summary>
     public static bool IsGameplayExecuting { get; set; }
+
+    // ================================================================
+    //  Application Lifecycle & Memory Events
+    // ================================================================
+
+    /// <summary>Raised when the application gains or loses foreground focus.</summary>
+    public static event Action<bool>? FocusChanged;
+
+    /// <summary>Raised when the application enters or leaves OS/background pause.</summary>
+    public static event Action<bool>? PauseChanged;
+
+    /// <summary>Raised when the OS reports critically low memory.</summary>
+    public static event Action? LowMemory;
+
+    /// <summary>Raised when coarse application memory usage transitions between tiers.</summary>
+    public static event Action<ApplicationMemoryUsageChange>? MemoryUsageChanged;
+
+    /// <summary>
+    /// Raised before the application quits (or exits Play Mode in the editor). Subscribers return
+    /// <c>false</c> to veto the quit request. All subscribers are invoked.
+    /// </summary>
+    public static event Func<bool>? WantsToQuit;
+
+    /// <summary>Raised when the application is committing to quit, immediately before <see cref="MonoBehaviour.OnApplicationQuit"/> and scene unload.</summary>
+    public static event Action? Quitting;
+
+    private static bool s_quittingDispatched;
+    private static bool s_windowMinimized;
+    internal static Action<int>? QuitHandler;
+
+    [OnAssemblyUnload]
+    internal static void ClearLifecycleEvents()
+    {
+        FocusChanged = null;
+        PauseChanged = null;
+        LowMemory = null;
+        MemoryUsageChanged = null;
+        WantsToQuit = null;
+        Quitting = null;
+        s_quittingDispatched = false;
+    }
+
+    /// <summary>
+    /// Resets per-play-session lifecycle flags (used when entering/exiting Editor Play Mode or between unit tests).
+    /// </summary>
+    internal static void ResetPlaySessionLifecycleState(bool resetFocusAndMemory = false)
+    {
+        s_quittingDispatched = false;
+        IsBackgroundPaused = false;
+        s_windowMinimized = false;
+        ExitCode = 0;
+        if (resetFocusAndMemory)
+        {
+            IsFocused = true;
+            MemoryUsage = ApplicationMemoryUsage.Unknown;
+        }
+    }
+
+    /// <summary>
+    /// Requests that the running player quit (or exits Play Mode inside the editor).
+    /// Consults <see cref="WantsToQuit"/> first; if any subscriber returns <c>false</c>, the request is canceled.
+    /// </summary>
+    public static void Quit(int exitCode = 0)
+    {
+        if (!TryRequestQuit())
+            return;
+
+        ExitCode = exitCode;
+        if (QuitHandler is { } handler)
+        {
+            handler(exitCode);
+            return;
+        }
+
+        if (IsHeadless && Game.HeadlessExitRequested is { } requestExit)
+        {
+            requestExit();
+            return;
+        }
+
+        PlayerPrefs.SaveSilently();
+        Window.Stop();
+        Debug.Log("Is terminating...");
+    }
+
+    /// <summary>
+    /// Evaluates <see cref="WantsToQuit"/> subscribers. Returns <c>true</c> if quitting may proceed,
+    /// or <c>false</c> if any subscriber vetoed the request.
+    /// </summary>
+    public static bool TryRequestQuit()
+    {
+        Func<bool>? handlers = WantsToQuit;
+        if (handlers == null)
+            return true;
+
+        bool allowed = true;
+        Delegate[] list = handlers.GetInvocationList();
+        for (int i = 0; i < list.Length; i++)
+        {
+            try
+            {
+                if (!((Func<bool>)list[i])())
+                    allowed = false;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[Application] WantsToQuit handler threw: {ex.Message}\n{ex.StackTrace}");
+            }
+        }
+        return allowed;
+    }
+
+    /// <summary>
+    /// Platform/editor hook notifying the runtime that OS foreground focus changed.
+    /// Dispatches <see cref="FocusChanged"/> and <see cref="MonoBehaviour.OnApplicationFocus"/>,
+    /// and updates background pause when <see cref="RunInBackground"/> is <c>false</c>.
+    /// </summary>
+    public static void NotifyFocusChanged(bool hasFocus)
+    {
+        if (IsFocused == hasFocus)
+            return;
+
+        IsFocused = hasFocus;
+        InvokeSafe(FocusChanged, hasFocus, nameof(FocusChanged));
+        Resources.Scene.DispatchApplicationFocus(hasFocus);
+
+        if (IsPlaying && !IsHeadless && !RunInBackground)
+        {
+            if (!hasFocus)
+                NotifyPauseChanged(true);
+            else if (!s_windowMinimized)
+                NotifyPauseChanged(false);
+        }
+    }
+
+    /// <summary>
+    /// Platform/editor hook notifying the runtime that the window minimized/restored state changed.
+    /// </summary>
+    internal static void NotifyWindowMinimizedChanged(bool minimized)
+    {
+        if (s_windowMinimized == minimized)
+            return;
+
+        s_windowMinimized = minimized;
+        if (!IsPlaying || IsHeadless)
+            return;
+
+        if (minimized)
+            NotifyPauseChanged(true);
+        else if (RunInBackground || IsFocused)
+            NotifyPauseChanged(false);
+    }
+
+    /// <summary>
+    /// Platform/editor hook notifying the runtime that OS/background pause state changed.
+    /// Dispatches <see cref="PauseChanged"/> and <see cref="MonoBehaviour.OnApplicationPause"/>.
+    /// </summary>
+    public static void NotifyPauseChanged(bool pauseStatus)
+    {
+        if (IsBackgroundPaused == pauseStatus)
+            return;
+
+        IsBackgroundPaused = pauseStatus;
+        InvokeSafe(PauseChanged, pauseStatus, nameof(PauseChanged));
+        Resources.Scene.DispatchApplicationPause(pauseStatus);
+    }
+
+    /// <summary>
+    /// Platform/monitor hook notifying the runtime of an OS low-memory warning.
+    /// Dispatches <see cref="LowMemory"/>, <see cref="MonoBehaviour.OnLowMemory"/>, and escalates
+    /// <see cref="MemoryUsage"/> to <see cref="ApplicationMemoryUsage.Critical"/> if lower.
+    /// </summary>
+    public static void NotifyLowMemory()
+    {
+        if (MemoryUsage != ApplicationMemoryUsage.Critical)
+            NotifyMemoryUsageChanged(ApplicationMemoryUsage.Critical);
+
+        InvokeSafe(LowMemory, nameof(LowMemory));
+        Resources.Scene.DispatchLowMemory();
+    }
+
+    /// <summary>
+    /// Platform/monitor hook notifying the runtime that coarse memory usage changed tiers.
+    /// Dispatches <see cref="MemoryUsageChanged"/>.
+    /// </summary>
+    public static void NotifyMemoryUsageChanged(ApplicationMemoryUsage usage)
+    {
+        if (MemoryUsage == usage)
+            return;
+
+        MemoryUsage = usage;
+        var change = new ApplicationMemoryUsageChange(usage);
+        Action<ApplicationMemoryUsageChange>? handlers = MemoryUsageChanged;
+        if (handlers == null)
+            return;
+
+        Delegate[] list = handlers.GetInvocationList();
+        for (int i = 0; i < list.Length; i++)
+        {
+            try { ((Action<ApplicationMemoryUsageChange>)list[i])(change); }
+            catch (Exception ex) { Debug.LogError($"[Application] MemoryUsageChanged handler threw: {ex.Message}\n{ex.StackTrace}"); }
+        }
+    }
+
+    /// <summary>
+    /// Dispatches <see cref="Quitting"/> and <see cref="MonoBehaviour.OnApplicationQuit"/> once per
+    /// active run/play session, immediately before scene unload.
+    /// </summary>
+    public static void NotifyQuitting()
+    {
+        if (s_quittingDispatched)
+            return;
+        s_quittingDispatched = true;
+
+        InvokeSafe(Quitting, nameof(Quitting));
+        Resources.Scene.DispatchApplicationQuit();
+        Networking.NetworkLifecycle.OnApplicationQuitting();
+    }
+
+    private static void InvokeSafe(Action? handlers, string eventName)
+    {
+        if (handlers == null) return;
+        Delegate[] list = handlers.GetInvocationList();
+        for (int i = 0; i < list.Length; i++)
+        {
+            try { ((Action)list[i])(); }
+            catch (Exception ex) { Debug.LogError($"[Application] {eventName} handler threw: {ex.Message}\n{ex.StackTrace}"); }
+        }
+    }
+
+    private static void InvokeSafe(Action<bool>? handlers, bool value, string eventName)
+    {
+        if (handlers == null) return;
+        Delegate[] list = handlers.GetInvocationList();
+        for (int i = 0; i < list.Length; i++)
+        {
+            try { ((Action<bool>)list[i])(value); }
+            catch (Exception ex) { Debug.LogError($"[Application] {eventName} handler threw: {ex.Message}\n{ex.StackTrace}"); }
+        }
+    }
 
     // ================================================================
     //  Paths

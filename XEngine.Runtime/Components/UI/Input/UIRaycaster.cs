@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.SceneManagement;
 using XEngine.Vector;
 using XEngine.Vector.Geometry;
 
@@ -30,6 +31,11 @@ public interface IUICanvasRaycaster
 
 public static class UIRaycaster
 {
+    private static readonly List<Scene> s_sceneScratch = new(8);
+
+    [OnAssemblyUnload]
+    internal static void ClearStaticScratch() => s_sceneScratch.Clear();
+
     /// <summary>Result of a successful pointer hit.</summary>
     public readonly struct Hit
     {
@@ -57,8 +63,37 @@ public static class UIRaycaster
         int bestSortOrder = int.MinValue;
         long bestLocalSortKey = long.MinValue;
 
-        foreach (GameCanvas canvas in CanvasRegistry.GetCanvases(scene))
+        if (scene.IsManagedBySceneManager && SceneManager.HasAnyManagedScenes())
         {
+            SceneManager.CopyTickableScenes(s_sceneScratch);
+            for (int s = 0; s < s_sceneScratch.Count; s++)
+                PickScreenSpaceInScene(s_sceneScratch[s], screenPos, windowSize,
+                    ref bestGO, ref bestCanvas, ref bestDesign, ref bestSortOrder, ref bestLocalSortKey);
+            if (bestGO == null)
+                TryPickWorldMultiScene(s_sceneScratch, screenPos, windowSize, ref bestGO, ref bestCanvas, ref bestDesign);
+            s_sceneScratch.Clear();
+        }
+        else
+        {
+            PickScreenSpaceInScene(scene, screenPos, windowSize,
+                ref bestGO, ref bestCanvas, ref bestDesign, ref bestSortOrder, ref bestLocalSortKey);
+            if (bestGO == null)
+                TryPickWorld(scene, screenPos, windowSize, ref bestGO, ref bestCanvas, ref bestDesign);
+        }
+
+        if (bestGO == null || bestCanvas == null) return false;
+        hit = new Hit(bestGO, bestCanvas, bestDesign);
+        return true;
+    }
+
+    private static void PickScreenSpaceInScene(Scene scene, Float2 screenPos, Float2 windowSize,
+        ref GameObject? bestGO, ref GameCanvas? bestCanvas, ref Float2 bestDesign,
+        ref int bestSortOrder, ref long bestLocalSortKey)
+    {
+        IReadOnlyList<GameCanvas> canvases = CanvasRegistry.GetCanvases(scene);
+        for (int i = 0; i < canvases.Count; i++)
+        {
+            GameCanvas canvas = canvases[i];
             if (!canvas.EnabledInHierarchy) continue;
 
             // Screen-space canvases only in this pass - World canvases are cast against a camera ray
@@ -95,14 +130,24 @@ public static class UIRaycaster
                 bestLocalSortKey = localOrder;
             }
         }
+    }
 
-        // No screen-space hit -> fall back to world-space canvases via a 3D camera ray.
-        if (bestGO == null)
-            TryPickWorld(scene, screenPos, windowSize, ref bestGO, ref bestCanvas, ref bestDesign);
+    private static void TryPickWorldMultiScene(List<Scene> scenes, Float2 screenPos, Float2 windowSize,
+        ref GameObject? bestGO, ref GameCanvas? bestCanvas, ref Float2 bestDesign)
+    {
+        Camera? cam = null;
+        for (int i = 0; i < scenes.Count; i++)
+        {
+            Camera? candidate = ResolveMainCamera(scenes[i]);
+            if (candidate != null && (cam == null || candidate.Depth > cam.Depth))
+                cam = candidate;
+        }
+        if (cam == null) return;
 
-        if (bestGO == null || bestCanvas == null) return false;
-        hit = new Hit(bestGO, bestCanvas, bestDesign);
-        return true;
+        Ray ray = cam.ScreenPointToRay(screenPos, windowSize);
+        float bestT = float.MaxValue;
+        for (int s = 0; s < scenes.Count; s++)
+            TryPickWorldInScene(scenes[s], ray, ref bestT, ref bestGO, ref bestCanvas, ref bestDesign);
     }
 
     /// <summary>
@@ -118,9 +163,16 @@ public static class UIRaycaster
 
         Ray ray = cam.ScreenPointToRay(screenPos, windowSize);
         float bestT = float.MaxValue;
+        TryPickWorldInScene(scene, ray, ref bestT, ref bestGO, ref bestCanvas, ref bestDesign);
+    }
 
-        foreach (GameCanvas canvas in CanvasRegistry.GetCanvases(scene))
+    private static void TryPickWorldInScene(Scene scene, Ray ray, ref float bestT,
+        ref GameObject? bestGO, ref GameCanvas? bestCanvas, ref Float2 bestDesign)
+    {
+        IReadOnlyList<GameCanvas> canvases = CanvasRegistry.GetCanvases(scene);
+        for (int i = 0; i < canvases.Count; i++)
         {
+            GameCanvas canvas = canvases[i];
             if (!canvas.EnabledInHierarchy) continue;
             if (canvas.RenderMode != RenderMode.WorldSpace) continue;
             if (!TryResolveCanvasRaycaster(canvas, out bool ignoreReversed)) continue;

@@ -48,6 +48,15 @@ internal static class XGuiCreationMenus
     [MenuItem("GameObject/UI/Scroll View", priority: 80, Icon = EditorIcons.RectangleList)]
     private static void CreateScrollView() => CreateControl("ScrollView");
 
+    [MenuItem("GameObject/UI/List View", priority: 80, Icon = EditorIcons.RectangleList)]
+    private static void CreateListView() => CreateControl("ListView");
+
+    [MenuItem("GameObject/UI/Grid View", priority: 80, Icon = EditorIcons.BorderAll)]
+    private static void CreateGridView() => CreateControl("GridView");
+
+    [MenuItem("GameObject/UI/Staggered Grid View", priority: 80, Icon = EditorIcons.List)]
+    private static void CreateStaggeredGridView() => CreateControl("StaggeredGridView");
+
     [MenuItem("GameObject/UI/Rect Mask 2D", priority: 81, Icon = EditorIcons.Square)]
     private static void CreateRectMask() => CreateControl("RectMask2D");
 

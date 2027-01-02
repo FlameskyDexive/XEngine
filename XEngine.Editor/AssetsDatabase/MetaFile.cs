@@ -16,6 +16,7 @@ public class MetaFileData
     public int ImporterVersion;
     public EchoObject? Settings;
     public string[] Labels = Array.Empty<string>();
+    public string UserData = "";
 }
 
 /// <summary>
@@ -63,6 +64,9 @@ public static class MetaFile
             data.Labels = labels.ToArray();
         }
 
+        if (echo.TryGet("userData", out var userDataTag) && userDataTag.TagType == EchoType.String)
+            data.UserData = userDataTag.StringValue ?? "";
+
         return data;
     }
 
@@ -85,6 +89,9 @@ public static class MetaFile
                     labels.ListAdd(new EchoObject(label));
             if (labels.List.Count > 0) echo["labels"] = labels;
         }
+
+        if (!string.IsNullOrEmpty(data.UserData))
+            echo["userData"] = new EchoObject(data.UserData);
 
         // Write to a temp file and rename into place so a crash/power-loss mid-write can't
         // leave a truncated .meta file EnsureMeta would otherwise mint a new GUID for it,

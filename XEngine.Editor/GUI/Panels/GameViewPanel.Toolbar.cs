@@ -188,11 +188,7 @@ public partial class GameViewPanel
                 if (!compact)
                 {
                     IconToggle(paper, font, "gv_tb_rotate", EditorIcons.RotateRight_I, _landscape,
-                        Loc.Get("game.rotate_tooltip"), () =>
-                        {
-                            _landscape = !_landscape;
-                            InvalidateRT();
-                        });
+                        Loc.Get("game.rotate_tooltip"), CycleSimulatorOrientation);
                     IconToggle(paper, font, "gv_tb_safe", EditorIcons.BorderAll_I, _showSafeArea,
                         Loc.Get("game.safe_area_tooltip"), () => _showSafeArea = !_showSafeArea);
                 }
@@ -379,11 +375,16 @@ public partial class GameViewPanel
         if (_viewMode == GameViewMode.Simulator)
         {
             menu.Separator()
-                .Toggle(Loc.Get("game.rotate_tooltip"), () =>
-                {
-                    _landscape = !_landscape;
-                    InvalidateRT();
-                }, () => _landscape)
+                .Toggle(Loc.Get("game.rotate_tooltip"), CycleSimulatorOrientation, () => _landscape)
+                .Toggle("Portrait", () => SetSimulatorOrientation(ScreenOrientation.Portrait),
+                    () => ResolvedSimulatorOrientation == ScreenOrientation.Portrait)
+                .Toggle("Landscape Left (Cutout Left)", () => SetSimulatorOrientation(ScreenOrientation.LandscapeLeft),
+                    () => ResolvedSimulatorOrientation == ScreenOrientation.LandscapeLeft)
+                .Toggle("Landscape Right (Cutout Right)", () => SetSimulatorOrientation(ScreenOrientation.LandscapeRight),
+                    () => ResolvedSimulatorOrientation == ScreenOrientation.LandscapeRight)
+                .Toggle("Portrait Upside Down", () => SetSimulatorOrientation(ScreenOrientation.PortraitUpsideDown),
+                    () => ResolvedSimulatorOrientation == ScreenOrientation.PortraitUpsideDown)
+                .Separator()
                 .Toggle(Loc.Get("game.safe_area_tooltip"), () => _showSafeArea = !_showSafeArea,
                     () => _showSafeArea);
         }
@@ -424,6 +425,11 @@ public partial class GameViewPanel
     {
         if (_viewMode == mode) return;
         _viewMode = mode;
+        if (mode != GameViewMode.Simulator && _ownsSimulatedDisplay)
+        {
+            _ownsSimulatedDisplay = false;
+            Screen.ClearSimulatedDisplay();
+        }
         InvalidateRT();
     }
 
@@ -671,6 +677,7 @@ public partial class GameViewPanel
         state["gizmos"] = _showGizmos;
         state["device"] = _deviceIndex;
         state["landscape"] = _landscape;
+        state["orientation"] = (int)ResolvedSimulatorOrientation;
         state["safeArea"] = _showSafeArea;
         state["playFocusVersion"] = PlayFocusStateVersion;
         state["playFocus"] = (int)_playFocus;
@@ -757,6 +764,15 @@ public partial class GameViewPanel
         _clearEveryFrameInEditMode = state["clearEveryFrameInEditMode"]?.GetValue<bool>() ?? true;
         _showGizmos = state["gizmos"]?.GetValue<bool>() ?? _showGizmos;
         _landscape = state["landscape"]?.GetValue<bool>() ?? _landscape;
+        if (state["orientation"]?.GetValue<int>() is int savedOrient && savedOrient >= 1 && savedOrient <= 4)
+        {
+            _simOrientation = (ScreenOrientation)savedOrient;
+            _landscape = GameViewDevice.IsLandscape(_simOrientation);
+        }
+        else
+        {
+            _simOrientation = _landscape ? ScreenOrientation.LandscapeLeft : ScreenOrientation.Portrait;
+        }
         _showSafeArea = state["safeArea"]?.GetValue<bool>() ?? _showSafeArea;
         EditorAudio.GameViewMuted = state["muted"]?.GetValue<bool>() ?? EditorAudio.GameViewMuted;
     }

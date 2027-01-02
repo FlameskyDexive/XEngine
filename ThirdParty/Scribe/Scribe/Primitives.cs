@@ -88,6 +88,7 @@ namespace XEngine.Scribe
         // Null means selector state may change at any time, so its layouts are not cached.
         // Opt in by providing a revision and incrementing it whenever captured selection state changes.
         public long? FontSelectorRevision;
+        public bool RightToLeft;
 
         public static TextLayoutSettings Default => new TextLayoutSettings {
             PixelSize = 16,

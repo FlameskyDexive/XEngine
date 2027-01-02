@@ -1,4 +1,4 @@
-﻿// This file is part of the XEngine Game Engine
+// This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
@@ -19,6 +19,7 @@ using XEngine.Runtime.GUI;
 using XEngine.Runtime.Profiling;
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.SceneManagement;
 using XEngine.Runtime.UI;
 using XEngine.Vector;
 
@@ -73,20 +74,49 @@ public abstract class Game
     private TimeData time = new();
     private float fixedTimeAccumulator = 0.0f;
 
-    private PaperRenderer _paperRenderer;
-    private Paper _paper;
+    private PaperRenderer? _paperRenderer;
+    private Paper? _paper;
     private int frameCounter;
     private bool _gpuFaulted;
     private ProfilerTelemetryPublisher? _profilerTelemetryPublisher;
     private CaptureOptions? _captureOptions;
     private RenderTexture? _captureTarget;
+    private byte[]? _capturePixels;
+    private MemoryStream? _captureCompression;
+    private bool _platformOwnsCaptureLoop;
     private InputReplay? _captureInputReplay;
     private int _captureFrameIndex;
+    private int _captureWarmup;
     private long _captureSimulationFrame;
     private readonly List<string> _captureFrameHashes = [];
     private readonly List<double> _captureFrameTimes = [];
 
-    public Paper PaperInstance => _paper;
+    public Paper PaperInstance => EnsurePaperInitialized();
+
+    /// <summary>
+    /// When true, defers allocating PaperUI and its 2048x2048 (16 MiB) font atlas until the first
+    /// component overrides <c>MonoBehaviour.OnGui</c> or <see cref="PaperInstance"/> is accessed.
+    /// Eliminates ~150+ ms startup latency and 16 MiB VRAM on mobile standalone players using XGUI.
+    /// </summary>
+    protected virtual bool DeferPaperInitialization =>
+        !Application.IsEditor && (OperatingSystem.IsAndroid() || Application.RuntimePlatform == ApplicationRuntimePlatform.Android);
+
+    private Paper EnsurePaperInitialized()
+    {
+        if (_paper != null)
+            return _paper;
+
+        var fbSize = Window.InternalWindow.FramebufferSize;
+        var winSize = Window.InternalWindow.Size;
+
+        _paperRenderer = new PaperRenderer();
+        _paperRenderer.Initialize(fbSize.X, fbSize.Y);
+        _paper = new Paper(_paperRenderer, winSize.X, winSize.Y, new XEngine.Quill.FontAtlasSettings());
+        _paper.SetClipboardHandler(new RuntimeClipboardHandler());
+        _paper.OnCursorChange += c => Input.SetCursorShape(c);
+        _paper.DevTools.Enabled = Application.IsEditor;
+        return _paper;
+    }
     public PaperRenderer? PaperRenderer => _paperRenderer;
 
     /// <summary>
@@ -99,6 +129,12 @@ public abstract class Game
 
     public bool DrawGizmos { get; set; }
 
+    /// <summary>Start the desktop player without window decorations, preserving the requested client area.</summary>
+    public bool BorderlessWindow { get; set; }
+
+    /// <summary>Keep a real desktop swapchain and the regular clock without activating a visible window.</summary>
+    public bool StartHidden { get; set; }
+
     /// <summary>
     /// Added a separate method to initialize the window as it might be needed to restore the latest saved state of the window (size, position, etc.) when the game is launched again.
     /// This allows for better user experience by remembering their preferences.
@@ -108,7 +144,17 @@ public abstract class Game
 #if XENGINE_MOBILE
         Window.InitWindow(title, width, height, false);
 #else
-        Window.InitWindow(title, width, height, Silk.NET.Windowing.WindowState.Normal, false);
+        bool capture = _captureOptions != null;
+        Window.InitWindow(title, width, height, Silk.NET.Windowing.WindowState.Normal, false, startHidden: capture || StartHidden);
+        if (capture || StartHidden || BorderlessWindow)
+        {
+            // A decorated window can be clamped to the desktop work area, losing
+            // e.g. 41 rows in a 2160p capture. Set the client area before Load.
+            Window.InternalWindow.WindowBorder = Silk.NET.Windowing.WindowBorder.Hidden;
+            Window.InternalWindow.Size = new Silk.NET.Maths.Vector2D<int>(width, height);
+            if (!capture && !StartHidden)
+                Window.InternalWindow.Position = new Silk.NET.Maths.Vector2D<int>(0, 0);
+        }
 #endif
     } 
 
@@ -121,9 +167,33 @@ public abstract class Game
     /// <summary>Runs the windowed player with fixed-step input and writes deterministic PNG frames.</summary>
     public void RunCapture(CaptureOptions options)
     {
+        ConfigureCapture(options, platformOwnsLoop: false);
+        Run(options.Title, options.Width, options.Height);
+    }
+
+    /// <summary>
+    /// Capture fixed-step frames from a platform-driven host without starting a
+    /// second loop. On completion the host keeps control of its window. The
+    /// capture manifest is finalized immediately, even if the app stays open.
+    /// </summary>
+    public void InitializePlatformHost(CaptureOptions options)
+    {
+        ConfigureCapture(options, platformOwnsLoop: true);
+        InitializePlatformHost(options.Title, options.Width, options.Height);
+    }
+
+    private void ConfigureCapture(CaptureOptions options, bool platformOwnsLoop)
+    {
         ArgumentNullException.ThrowIfNull(options);
+        if (options.Width <= 0 || options.Height <= 0 || options.Frames <= 0 || options.WarmupFrames < 0 ||
+            options.Fps <= 0 || (long)options.Width * options.Height > Array.MaxLength / 4)
+            throw new ArgumentOutOfRangeException(nameof(options), "Invalid dimensions or duration.");
+        if (options.RawFrameStream is { CanWrite: false })
+            throw new ArgumentException("The capture stream must be writable.", nameof(options));
+        _platformOwnsCaptureLoop = platformOwnsLoop;
         _captureOptions = options;
         _captureFrameIndex = 0;
+        _captureWarmup = options.WarmupFrames;
         _captureSimulationFrame = 0;
         _captureFrameHashes.Clear();
         _captureFrameTimes.Clear();
@@ -134,7 +204,6 @@ public abstract class Game
             XEngine.Vector.RNG.Shared.SetSeed(unchecked((ulong)(uint)captureSeed));
             Environment.SetEnvironmentVariable("XENGINE_SEED", captureSeed.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
-        Run(options.Title, options.Width, options.Height);
     }
 
     /// <summary>
@@ -168,11 +237,13 @@ public abstract class Game
         // identify it. Done here (and in RunHeadless) because both entry points run on the main
         // thread before the window/headless loop starts.
         XTaskLoopHelper.Initialize(Environment.CurrentManagedThreadId);
+        Profiling.ProfilerFrames.RegisterThread("Main Thread", isMainThread: true);
 
         // A bare standalone game is always "playing" so gameplay (component lifecycle, FixedUpdate,
         // physics stepping) runs. The editor overrides this back to false in its own Initialize and
         // drives play/pause itself. Set before Window.Load -> Initialize so that override wins.
         Application.IsPlaying = true;
+        Application.ResetPlaySessionLifecycleState();
 
         // Player quality baseline (Full tier, 4096 shadow atlas). Without this a standalone
         // player leaves QualitySettings untouched and ShadowAtlas falls back to the device
@@ -183,25 +254,15 @@ public abstract class Game
         ConfigureProfilerTelemetryFromCommandLine();
 
         InitializeWindow(title, width, height);
+        Graphics.DeviceLostHandler = HandleGpuDeviceLoss;
 
         Window.Load += () =>
         {
             if (initializeAudio)
                 AudioContext.Initialize(44100, 2, 2048);
 
-            // Renderer projection uses framebuffer (physical) pixels;
-            // Paper resolution uses window (logical) size.
-            var fbSize = Window.InternalWindow.FramebufferSize;
-            var winSize = Window.InternalWindow.Size;
-
-            _paperRenderer = new PaperRenderer();
-            _paperRenderer.Initialize(fbSize.X, fbSize.Y);
-            _paper = new Paper(_paperRenderer, winSize.X, winSize.Y, new XEngine.Quill.FontAtlasSettings());
-            _paper.SetClipboardHandler(new RuntimeClipboardHandler());
-            // Apply the hovered element's requested cursor to the OS window.
-            _paper.OnCursorChange += c => Input.SetCursorShape(c);
-
-            _paper.DevTools.Enabled = Application.IsEditor;
+            if (!DeferPaperInitialization)
+                EnsurePaperInitialized();
 
             BuiltInAssets.Initialize();
 
@@ -215,12 +276,14 @@ public abstract class Game
 
         Window.Update += (delta) =>
         {
+            if (_gpuFaulted || Graphics.ReportDeviceLoss()) return;
             try
             {
                 long frameStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
                 UpdatePaperInput();
 
-                AudioContext.Update();
+                using (s_audioMarker.Auto())
+                    AudioContext.Update();
 
                 if (_captureOptions?.FixedDeltaSeconds > 0f)
                     time.Update(_captureOptions.FixedDeltaSeconds);
@@ -241,7 +304,7 @@ public abstract class Game
                 EndUpdate();
                 _profilerTelemetryPublisher?.TryPublish();
 
-                if (_captureOptions != null)
+                if (_captureOptions != null && _captureWarmup == 0)
                 {
                     _captureFrameTimes.Add((System.Diagnostics.Stopwatch.GetTimestamp() - frameStartTicks)
                         * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
@@ -256,6 +319,10 @@ public abstract class Game
                 }
 
             }
+            catch (InvalidOperationException e) when (RHI.GraphicsDeviceLossState.IsDeviceLoss(e))
+            {
+                Graphics.ReportDeviceLoss(e);
+            }
             catch (Exception e)
             {
                 Debug.LogError("An exception occurred during the Update loop:");
@@ -264,7 +331,7 @@ public abstract class Game
             }
         };
 
-        Window.RenderRequested = ShouldRenderFrame;
+        Window.RenderRequested = () => !_gpuFaulted && ShouldRenderFrame();
         Window.Render += RenderFrame;
 
         Window.Resize += (size) =>
@@ -273,24 +340,38 @@ public abstract class Game
             Resize(size.X, size.Y);
         };
 
+        Window.FocusChanged += (focused) =>
+        {
+            // Editor routes focus via EditorApplication (accounting for detached tool windows).
+            if (!Application.IsEditor)
+                Application.NotifyFocusChanged(focused);
+        };
+
+#if !XENGINE_MOBILE
+        Window.StateChanged += (state) =>
+        {
+            if (!Application.IsEditor)
+                Application.NotifyWindowMinimizedChanged(state == Silk.NET.Windowing.WindowState.Minimized);
+        };
+#endif
+
         Window.Closing += () =>
         {
+            if (!Application.IsEditor)
+                Application.NotifyQuitting();
+
             Closing();
 
             // Unload the current scene so OnDisable/OnDestroy can write preferences before auto-save.
             Scene.Unload();
             PlayerPrefs.SaveSilently();
 
+            Diagnostics.DesktopMemoryMonitor.Shutdown();
             AudioContext.Deinitialize();
             _profilerTelemetryPublisher?.Dispose();
             _profilerTelemetryPublisher = null;
 
-            WriteCaptureManifest();
-            _captureTarget?.Dispose();
-            _captureTarget = null;
-            _captureOptions = null;
-            _captureInputReplay = null;
-            _captureFrameTimes.Clear();
+            FinishCapture();
 
             Debug.Log("Is terminating...");
         };
@@ -301,10 +382,8 @@ public abstract class Game
     [HotPath]
     private void RenderFrame(float delta)
     {
-        // A Vulkan device cannot be used after VK_ERROR_DEVICE_LOST. Keep the editor process and
-        // its project state alive, but stop recording Paper/render commands against dead handles.
-        if (_gpuFaulted || Graphics.IsDeviceLost)
-            return;
+        // Also catch a worker callback between Update and the first draw.
+        if (_gpuFaulted || Graphics.ReportDeviceLoss()) return;
 
         using var frameTiming = s_renderMarker.Auto();
         try
@@ -329,8 +408,10 @@ public abstract class Game
             }
 
             BeginRender();
-            using (s_renderSceneMarker.Auto()) OnRender(currentScene);
-            CaptureFrame(currentScene);
+            if (_captureOptions is not null && currentScene is not null)
+                CaptureFrame(currentScene);
+            else
+                using (s_renderSceneMarker.Auto()) OnRender(currentScene);
             EndRender();
 
             if (XEngine.Runtime.Rendering.FrameDebugger.IsCapturing)
@@ -343,20 +424,27 @@ public abstract class Game
                 XEngine.Runtime.Rendering.FrameDebugger.EndGroup();
             }
 
-            // Sync Paper's logical resolution + DPI to the window each frame.
-            using var guiTiming = s_guiMarker.Auto();
-            PreparePaperFrame();
-            // Same source as the layout above, and fixed for the whole frame. Resize events are not enough: Windows can
-            // report the outer window size while the window is being created and correct it without another event.
-            var framebufferSize = Window.InternalWindow.FramebufferSize;
-            _paperRenderer.UpdateProjection(framebufferSize.X, framebufferSize.Y);
-            _paperRenderer.SetRenderTarget(null);
-            _paper.BeginFrame(delta, -1f); // negative = keep DisplayFramebufferScale set by PreparePaperFrame
+            // Sync Paper's logical resolution + DPI to the window each frame (skipped when deferred
+            // on standalone mobile players with zero OnGui components, avoiding the 16 MiB font atlas).
+            if (_paper == null && (!DeferPaperInitialization || SceneManager.AnySceneHasOnGui()))
+                EnsurePaperInitialized();
 
-            BeginGui(_paper);
-            OnGui(currentScene, _paper);
-            EndGui(_paper);
-            _paper.EndFrame();
+            if (_paper != null && _paperRenderer != null)
+            {
+                using var guiTiming = s_guiMarker.Auto();
+                PreparePaperFrame();
+                // Same source as the layout above, and fixed for the whole frame. Resize events are not enough: Windows can
+                // report the outer window size while the window is being created and correct it without another event.
+                var framebufferSize = Window.InternalWindow.FramebufferSize;
+                _paperRenderer.UpdateProjection(framebufferSize.X, framebufferSize.Y);
+                _paperRenderer.SetRenderTarget(null);
+                _paper.BeginFrame(delta, -1f); // negative = keep DisplayFramebufferScale set by PreparePaperFrame
+
+                BeginGui(_paper);
+                OnGui(currentScene, _paper);
+                EndGui(_paper);
+                _paper.EndFrame();
+            }
 
             RenderTexture.UpdatePool();
             // Dispose any GPU resources that were replaced mid-frame (e.g.
@@ -367,36 +455,39 @@ public abstract class Game
             Graphics.FlushDeferredDisposes();
 
         }
-        catch (InvalidOperationException e) when (
-            e.Message.Contains("ErrorDeviceLost", StringComparison.OrdinalIgnoreCase) ||
-            e.Message.Contains("device loss", StringComparison.OrdinalIgnoreCase))
+        catch (InvalidOperationException e) when (RHI.GraphicsDeviceLossState.IsDeviceLoss(e))
         {
-            bool firstFault = !_gpuFaulted;
-            _gpuFaulted = true;
-            Application.IsPlaying = false;
-            Debug.LogError("GPU device lost; rendering has stopped for this host instance.");
-            if (firstFault)
-                NotifyGpuDeviceLost(e);
-            if (Application.IsEditor)
-            {
-                try
-                {
-                    if (Window.InternalWindow != null)
-                        Window.InternalWindow.Title = "XEngine Editor - Vulkan device lost (restart required)";
-                }
-                catch
-                {
-                    // The native window may already be tearing down; keep the main loop alive.
-                }
-            }
-            else
-                Window.Stop();
+            Graphics.ReportDeviceLoss(e);
         }
         catch (Exception e)
         {
             Debug.LogError("An exception occurred during the Render loop:");
             Debug.LogError(e.ToString());
             throw;
+        }
+    }
+
+    private void HandleGpuDeviceLoss(Exception error)
+    {
+        if (_gpuFaulted) return;
+        _gpuFaulted = true;
+        Application.IsPlaying = false;
+        Debug.LogError($"GPU device lost. Rendering stopped for this host. {error.Message}");
+        NotifyGpuDeviceLost(error);
+        if (!Application.IsEditor)
+        {
+            Window.Stop();
+            return;
+        }
+
+        try
+        {
+            if (Window.InternalWindow != null)
+                Window.InternalWindow.Title = $"XEngine Editor - {Graphics.Device?.Backend} device lost (restart required)";
+        }
+        catch
+        {
+            // The native window may already be tearing down.
         }
     }
 
@@ -408,33 +499,87 @@ public abstract class Game
 
     private volatile bool _headlessQuitRequested;
 
-    private void CaptureFrame(Scene? scene)
+    private void CaptureFrame(Scene scene)
     {
         CaptureOptions? options = _captureOptions;
         if (options is null || _captureFrameIndex >= options.Frames)
             return;
 
-        _captureTarget ??= new RenderTexture(options.Width, options.Height, true, [TextureImageFormat.Color4b]);
-        if (scene is null || !scene.Render(_captureTarget))
-            return;
+        // In linear projects, quantizing the captured frame to linear UNORM loses
+        // most of the visible shadow tones before the PNG transfer function runs.
+        bool srgbAttachment = QualitySettings.ColorSpace == ColorSpace.Linear &&
+            Graphics.BackendDevice?.Backend is RHI.GraphicsBackend.WebGPU or RHI.GraphicsBackend.Vulkan;
+        _captureTarget ??= new RenderTexture(options.Width, options.Height, true,
+            [srgbAttachment ? TextureImageFormat.Color4bSrgb : TextureImageFormat.Color4b]);
+        using (s_renderSceneMarker.Auto())
+        {
+            if (!scene.RenderCapture(_captureTarget, OnRender))
+                return;
+        }
+
+        // Present the same colors the PNG records, without advancing camera history.
+        using (var present = Graphics.GetCommandBuffer("Capture presentation"))
+        {
+            var backend = Graphics.BackendDevice?.Backend ?? RHI.GraphicsBackend.Null;
+            // Hardware-sRGB attachments are already decoded on texture sampling.
+            bool encoded = _captureTarget.MainTexture.Srgb &&
+                !TextureSamplingMetadata.IsHardwareSrgb(_captureTarget.MainTexture.ImageFormat);
+            bool swapchainSrgb = Graphics.BackendDevice?.IsSwapchainSrgb ?? false;
+            var copy = RenderPipeline.GetBlitMaterial();
+            copy.SetFloat("_FlipY", CommandBuffer.ResolveDefaultBlitFlipY(backend));
+            copy.SetFloat("_DecodeSrgb", encoded && swapchainSrgb ? 1f : 0f);
+            copy.SetFloat("_EncodeSrgb", !encoded && !swapchainSrgb ? 1f : 0f);
+            copy.SetFloat("_ForceOpaqueAlpha", 1f);
+            present.Blit(_captureTarget, null, copy);
+            Graphics.Submit(present);
+        }
 
         Graphics.FlushDeferredDisposes();
-        byte[] pixels = new byte[options.Width * options.Height * 4];
+        // Execute the real simulation, replay, rendering, residency and temporal
+        // history. Never read back, hash or write the disposable preroll frames.
+        if (_captureWarmup > 0)
+        {
+            _captureWarmup--;
+            return;
+        }
+        byte[] pixels = _capturePixels ??= new byte[options.Width * options.Height * 4];
         _captureTarget.MainTexture.GetData<byte>(pixels);
-        string directory = Path.GetFullPath(options.OutputDirectory);
-        Directory.CreateDirectory(directory);
-        string path = Path.Combine(directory, $"frame-{_captureFrameIndex:000000}.png");
-        PngEncoder.Write(path, pixels, options.Width, options.Height);
-        _captureFrameHashes.Add(Convert.ToHexString(PortableSha256.HashData(pixels)).ToLowerInvariant());
+        // glGetTexImage and glReadPixels start at the bottom-left. Only normalize
+        // the exported frame, never the render target used by later passes.
+        if (Graphics.BackendDevice?.Backend is RHI.GraphicsBackend.OpenGL or RHI.GraphicsBackend.WebGL2)
+            Texture2D.FlipRows(pixels, options.Width, options.Height);
+        CaptureColorSpace.PrepareCapturedRgbInPlace(pixels, _captureTarget.MainTexture.Srgb ||
+            TextureSamplingMetadata.IsHardwareSrgb(_captureTarget.MainTexture.ImageFormat));
+        options.WriteFrame(_captureFrameIndex, pixels, ref _captureCompression);
+        _captureFrameHashes.Add(CaptureColorSpace.PixelDigest(pixels));
         _captureFrameIndex++;
         if (_captureFrameIndex >= options.Frames)
-            Window.Stop();
+        {
+            if (_platformOwnsCaptureLoop)
+                FinishCapture();
+            else
+                Window.Stop();
+        }
+    }
+
+    private void FinishCapture()
+    {
+        WriteCaptureManifest();
+        _captureTarget?.Dispose();
+        _captureTarget = null;
+        _capturePixels = null;
+        _captureCompression?.Dispose();
+        _captureCompression = null;
+        _captureOptions = null;
+        _captureInputReplay = null;
+        _captureFrameTimes.Clear();
     }
 
     private void WriteCaptureManifest()
     {
         CaptureOptions? options = _captureOptions;
         if (options is null) return;
+        options.RawFrameStream?.Flush();
         Directory.CreateDirectory(options.OutputDirectory);
         string manifestPath = Path.Combine(options.OutputDirectory, "capture.json");
         var manifest = new CaptureManifest(
@@ -442,8 +587,10 @@ public abstract class Game
             Height: options.Height,
             Fps: options.Fps,
             RequestedFrames: options.Frames,
+            WarmupFrames: options.WarmupFrames,
             CapturedFrames: _captureFrameIndex,
             FrameHashes: _captureFrameHashes,
+            RawRgbaStream: options.RawFrameStream != null,
             InputScript: options.InputScriptPath,
             InputScriptHash: TryHashFile(options.InputScriptPath),
             Seed: options.Seed,
@@ -498,6 +645,8 @@ public abstract class Game
 
         Application.IsPlaying = true;
         Application.IsHeadless = true;
+        Application.RunInBackground = true;
+        Application.ResetPlaySessionLifecycleState();
         ConfigureProfilerTelemetryFromCommandLine();
 
         // Registers built-in asset loaders (no GPU work happens until something resolves them).
@@ -580,9 +729,11 @@ public abstract class Game
             try { Console.CancelKeyPress -= cancelHandler; } catch { }
             if (options.StopOnError) Debug.OnLog -= StopOnError;
             InputInjector.Reset();
+            Application.NotifyQuitting();
             Closing();
             Scene.Unload();
             PlayerPrefs.SaveSilently();
+            Diagnostics.DesktopMemoryMonitor.Shutdown();
             _profilerTelemetryPublisher?.Dispose();
             _profilerTelemetryPublisher = null;
             Application.IsHeadless = false;
@@ -643,21 +794,71 @@ public abstract class Game
     /// Advances one simulation step: the fixed-update loop (when gameplay should run) followed by
     /// <see cref="OnUpdate"/>. Shared by the windowed and headless loops.
     /// </summary>
-    private static readonly Profiling.ProfilerMarker s_fixedUpdateMarker = new("FixedUpdate");
-    private static readonly Profiling.ProfilerMarker s_updateMarker = new("Update");
-    private static readonly Profiling.ProfilerMarker s_frameTasksMarker = new("Tasks & Assets");
-    private static readonly Profiling.ProfilerMarker s_bundles = new("Bundle scheduling");
-    private static readonly Profiling.ProfilerMarker s_streaming = new("Asset streaming");
-    private static readonly Profiling.ProfilerMarker s_upload = new("Texture upload");
-    private static readonly Profiling.ProfilerMarker s_scenes = new("Scene loading");
-    private static readonly Profiling.ProfilerMarker s_instances = new("Object instantiation");
-    private static readonly Profiling.ProfilerMarker s_warmup = new("Shader warmup");
-    private static readonly Profiling.ProfilerMarker s_cache = new("Asset cache eviction");
-    private static readonly Profiling.ProfilerMarker s_renderMarker = new("Render frame");
-    private static readonly Profiling.ProfilerMarker s_renderSceneMarker = new("Scene rendering");
-    private static readonly Profiling.ProfilerMarker s_guiMarker = new("GUI and frame cleanup");
+    private static readonly Profiling.ProfilerMarker s_fixedUpdateMarker = new(Profiling.ProfilerCategory.Scripts, "FixedUpdate");
+    private static readonly Profiling.ProfilerMarker s_physicsStepMarker = new(Profiling.ProfilerCategory.Physics, "Physics.Step");
+    private static readonly Profiling.ProfilerMarker s_audioMarker = new(Profiling.ProfilerCategory.Audio, "Audio.Update");
+    private static readonly Profiling.ProfilerMarker s_updateMarker = new(Profiling.ProfilerCategory.Scripts, "Update");
+    private static readonly Profiling.ProfilerMarker s_xtaskFixedMarker = new(Profiling.ProfilerCategory.Scripts, "XTask.FixedUpdate");
+    private static readonly Profiling.ProfilerMarker s_xtaskUpdateMarker = new(Profiling.ProfilerCategory.Scripts, "XTask.Update");
+    private static readonly Profiling.ProfilerMarker s_xtaskLateMarker = new(Profiling.ProfilerCategory.Scripts, "XTask.LateUpdate");
+    private static readonly Profiling.ProfilerMarker s_xtaskEofMarker = new(Profiling.ProfilerCategory.Scripts, "XTask.EndOfFrame");
+    private static readonly Profiling.ProfilerMarker s_frameTasksMarker = new(Profiling.ProfilerCategory.Loading, "Tasks & Assets");
+    private static readonly Profiling.ProfilerMarker s_bundles = new(Profiling.ProfilerCategory.Loading, "Bundle scheduling");
+    private static readonly Profiling.ProfilerMarker s_streaming = new(Profiling.ProfilerCategory.Loading, "Asset streaming");
+    private static readonly Profiling.ProfilerMarker s_upload = new(Profiling.ProfilerCategory.Render, "Texture upload");
+    private static readonly Profiling.ProfilerMarker s_scenes = new(Profiling.ProfilerCategory.Loading, "Scene loading");
+    private static readonly Profiling.ProfilerMarker s_instances = new(Profiling.ProfilerCategory.Loading, "Object instantiation");
+    private static readonly Profiling.ProfilerMarker s_warmup = new(Profiling.ProfilerCategory.Render, "Shader warmup");
+    private static readonly Profiling.ProfilerMarker s_cache = new(Profiling.ProfilerCategory.Memory, "Asset cache eviction");
+    private static readonly Profiling.ProfilerMarker s_destroyFlushMarker = new(Profiling.ProfilerCategory.Memory, "EngineObject.FlushDestroyed");
+    private static readonly Profiling.ProfilerMarker s_renderMarker = new(Profiling.ProfilerCategory.Render, "Render frame");
+    private static readonly Profiling.ProfilerMarker s_renderSceneMarker = new(Profiling.ProfilerCategory.Render, "Scene rendering");
+    private static readonly Profiling.ProfilerMarker s_guiMarker = new(Profiling.ProfilerCategory.Gui, "GUI and frame cleanup");
+
+    private readonly List<Scene> _sceneTickScratch = new(8);
 
     internal static long SimulationStartTicks { get; private set; }
+
+    [HotPath]
+    private void StepMultiSceneFixedUpdate()
+    {
+        SceneManager.CopyTickableScenes(_sceneTickScratch);
+        int sceneCount = _sceneTickScratch.Count;
+        if (sceneCount == 0) return;
+
+        // 1. Run Start() across all scenes before physics / first FixedUpdate.
+        for (int i = 0; i < sceneCount; i++)
+        {
+            Scene s = _sceneTickScratch[i];
+            if (!s.IsDisposed) s.RunStartCallbacks();
+        }
+
+        // 2. Step shared default physics worlds ONCE across all managed scenes, then any local worlds.
+        using (s_physicsStepMarker.Auto())
+        {
+            SceneManager.StepSharedPhysics();
+            for (int i = 0; i < sceneCount; i++)
+            {
+                Scene s = _sceneTickScratch[i];
+                if (!s.IsDisposed) s.StepLocalPhysicsOnly();
+            }
+        }
+
+        // 3. Run FixedUpdate() and Flush() across all scenes.
+        for (int i = 0; i < sceneCount; i++)
+        {
+            Scene s = _sceneTickScratch[i];
+            if (!s.IsDisposed) s.RunFixedUpdateCallbacks();
+        }
+
+        for (int i = 0; i < sceneCount; i++)
+        {
+            Scene s = _sceneTickScratch[i];
+            if (!s.IsDisposed) s.Flush();
+        }
+
+        _sceneTickScratch.Clear();
+    }
 
     [HotPath]
     internal void SimulationStep(float delta)
@@ -666,8 +867,6 @@ public abstract class Game
         SimulationStartTicks = simulationStart;
         // Frame boundary for the marker collector: publish last frame's scopes, start recording this one.
         Profiling.ProfilerFrames.BeginFrame();
-
-        Scene? currentScene = Scene.Current;
 
         // Gizmos describe the current simulation state, not the number of updates since the last
         // presentation. Retained editor surfaces may skip rendering for many updates, so clearing
@@ -683,11 +882,9 @@ public abstract class Game
             int count = 0;
             while (fixedTimeAccumulator >= Time.FixedDeltaTime && count++ < Time.MaxFixedIterations)
             {
-                // A fixed-step callback can load a scene (death respawn, UI gate), disposing the
-                // scene captured at frame start; don't re-enter it on the next iteration.
-                if (currentScene is { IsDisposed: false })
-                    currentScene.FixedUpdate();
-                XTaskLoopHelper.Tick(FrameTiming.FixedUpdate);
+                StepMultiSceneFixedUpdate();
+                EcsLoopHooks.OnFixedUpdate?.Invoke(Time.FixedDeltaTime);
+                using (s_xtaskFixedMarker.Auto()) XTaskLoopHelper.Tick(FrameTiming.FixedUpdate);
                 fixedTimeAccumulator -= Time.FixedDeltaTime;
             }
 
@@ -715,7 +912,10 @@ public abstract class Game
         // Pass the live current scene, not the frame-start capture: gameplay callbacks since then
         // (UI click -> Scene.Load) may have replaced it, and updating a disposed scene throws.
         using (s_updateMarker.Auto())
+        {
             OnUpdate(Scene.Current);
+            EcsLoopHooks.OnUpdate?.Invoke(delta);
+        }
 
         using (s_frameTasksMarker.Auto())
         {
@@ -734,9 +934,10 @@ public abstract class Game
             // LateUpdate follows it (v1 note: Scene.Update bundles Start/Update/LateUpdate together, so
             // LateUpdate here fires right after Update rather than strictly between component Update and
             // LateUpdate — acceptable for coroutine use); EndOfFrame runs last, before presentation.
-            XTaskLoopHelper.Tick(FrameTiming.Update);
-            XTaskLoopHelper.Tick(FrameTiming.LateUpdate);
-            XTaskLoopHelper.Tick(FrameTiming.EndOfFrame);
+            using (s_xtaskUpdateMarker.Auto()) XTaskLoopHelper.Tick(FrameTiming.Update);
+            EcsLoopHooks.OnLateUpdate?.Invoke(delta);
+            using (s_xtaskLateMarker.Auto()) XTaskLoopHelper.Tick(FrameTiming.LateUpdate);
+            using (s_xtaskEofMarker.Auto()) XTaskLoopHelper.Tick(FrameTiming.EndOfFrame);
         }
 
         // Consume step request re-pause after one frame
@@ -748,7 +949,11 @@ public abstract class Game
 
         // Deferred EngineObject.Destroy(): dispose queued objects at the true end of the frame,
         // after every update/late-update/gui pass could have queued more.
-        EngineObject.FlushDestroyed();
+        using (s_destroyFlushMarker.Auto())
+            EngineObject.FlushDestroyed();
+
+        // Low-frequency (1 Hz) zero-alloc desktop memory-pressure check.
+        Diagnostics.DesktopMemoryMonitor.Poll();
     }
 
     public virtual void Initialize() { }
@@ -769,6 +974,11 @@ public abstract class Game
     /// <summary>Called during update. Override to control scene update/gizmo behavior.</summary>
     public virtual void OnUpdate(Scene? scene)
     {
+        if (SceneManager.HasAnyManagedScenes())
+        {
+            SceneManager.UpdateAll(DrawGizmos);
+            return;
+        }
         scene?.Update();
         if (DrawGizmos)
             scene?.DrawGizmos();
@@ -777,7 +987,21 @@ public abstract class Game
     /// <summary>Called during render. Override to control scene rendering.</summary>
     public virtual void OnRender(Scene? scene)
     {
-        scene?.Render();
+        bool scoped = !Application.IsEditor && Rendering.FrameDebugger.IsEnabled;
+        if (scoped) Rendering.FrameDebugger.BeginTargetScope(Rendering.FrameDebuggerScopeKind.GameView);
+        try
+        {
+            if (SceneManager.HasAnyManagedScenes())
+            {
+                SceneManager.RenderAll();
+                return;
+            }
+            scene?.Render();
+        }
+        finally
+        {
+            if (scoped) Rendering.FrameDebugger.EndTargetScope();
+        }
     }
 
     /// <summary>Called during GUI phase. Override to control scene GUI rendering.</summary>
@@ -818,7 +1042,10 @@ public abstract class Game
 
     public virtual void OnGui(Scene? scene, Paper paper)
     {
-        scene?.OnGui(paper);
+        if (SceneManager.HasAnyManagedScenes())
+            SceneManager.OnGuiAll(paper);
+        else
+            scene?.OnGui(paper);
         if (ShowFpsOverlay) DrawFpsOverlay(paper);
     }
 
@@ -840,6 +1067,7 @@ public abstract class Game
     /// </summary>
     protected virtual void PreparePaperFrame()
     {
+        if (_paper == null) return;
         var fbSize = Window.InternalWindow.FramebufferSize;
         float cs = Math.Max(0.01f, Window.ContentScale);
         // resolution × cs = fbSize, so vertices always span exactly [0, fbSize].
@@ -870,6 +1098,7 @@ public abstract class Game
 
     private void UpdatePaperInput()
     {
+        if (_paper == null) return;
         // Mouse position in Paper-logical space.
         bool routePointer = ShouldRoutePointerInput();
         Float2 mousePos = routePointer ? GetPaperMousePosition() : new Float2(-1f, -1f);
@@ -982,17 +1211,7 @@ public abstract class Game
 
     internal static Action? HeadlessExitRequested;
 
-    public static void Quit()
-    {
-        if (Application.IsHeadless && HeadlessExitRequested is { } requestExit)
-        {
-            requestExit();
-            return;
-        }
-        PlayerPrefs.SaveSilently();
-        Window.Stop();
-        Debug.Log("Is terminating...");
-    }
+    public static void Quit() => Application.Quit();
 }
 
 /// <summary>
@@ -1033,7 +1252,31 @@ public sealed class CaptureOptions
     public int Height = 720;
     public int Fps = 30;
     public int Frames = 90;
+    /// <summary>Additional simulation and render frames before file zero. Replay
+    /// frame indices include this lead-in. Frames counts only the saved images.</summary>
+    public int WarmupFrames;
     public string OutputDirectory = "capture";
+    /// <summary>
+    /// Optional caller-owned stream for tightly packed, top-down RGBA8 frames in
+    /// display order, without headers or warmup frames. Replaces PNG files only.
+    /// Writes apply backpressure and finish before the next simulation step.
+    /// The caller keeps the stream open through capture and disposes it after.
+    /// </summary>
+    public Stream? RawFrameStream;
+    internal void WriteFrame(int index, byte[] pixels, ref MemoryStream? compression)
+    {
+        if (pixels.Length != checked(Width * Height * 4))
+            throw new ArgumentException("Expected one complete RGBA8 frame.", nameof(pixels));
+        if (RawFrameStream is { } output)
+        {
+            output.Write(pixels, 0, pixels.Length);
+            return;
+        }
+        string directory = Path.GetFullPath(OutputDirectory);
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, $"frame-{index:000000}.png");
+        PngEncoder.Write(path, pixels, Width, Height, compression ??= new MemoryStream());
+    }
     public float FixedDeltaSeconds = 1f / 30f;
     public string? InputScriptPath;
     public int? Seed;
@@ -1047,4 +1290,21 @@ internal class RuntimeClipboardHandler : PaperUI.IClipboardHandler
 {
     public string GetClipboardText() => Input.Clipboard ?? "";
     public void SetClipboardText(string text) => Input.Clipboard = text;
+}
+
+/// <summary>
+/// Zero-overhead optional frame-loop hooks for installed DOTS/ECS packages.
+/// Ordinary projects without DOTS pay only three static null-checks per frame
+/// (0 B allocation, no ECS assembly loaded).
+/// </summary>
+public static class EcsLoopHooks
+{
+    /// <summary>Invoked on each fixed simulation step with <see cref="Time.FixedDeltaTime"/>.</summary>
+    public static Action<float>? OnFixedUpdate;
+
+    /// <summary>Invoked once per frame after scene <c>OnUpdate</c> with frame delta time.</summary>
+    public static Action<float>? OnUpdate;
+
+    /// <summary>Invoked once per frame before <see cref="FrameTiming.LateUpdate"/> (ideal for frame-allocator rewind &amp; presentation extraction).</summary>
+    public static Action<float>? OnLateUpdate;
 }

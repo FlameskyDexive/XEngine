@@ -69,6 +69,30 @@ internal static class WebAotProfileGenerator
         "XEngine.Runtime.Backends.OpenGL.OpenGLProgramOperations",
         "XEngine.Runtime.Backends.WebGL2.WebGL2GraphicsDevice",
         "XEngine.Runtime.Backends.WebGL2.WebGL2CanvasSurface",
+        // The browser WebGPU path also runs the managed command translator.
+        // Keep draw, layout and binding loops on the compiled side together.
+        "XEngine.Runtime.Backends.WebGPU.WebGPUCanvasSurface",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUCommandTranslator",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUGraphicsDevice",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUFormats",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUTextureResource",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUBufferResource",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUGraphicsPipelineKey",
+        "XEngine.Runtime.Backends.WebGPU.WebGPURenderTargetFormats",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUShaderLayoutResource",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUBindGroupLayouts",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUBindGroupCache",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUTextureSnapshotCache",
+        // Referenced by every packed material and texture binding. Keep
+        // descriptor accessors with the translator using those descriptors.
+        "XEngine.Runtime.RHI.ShaderBindingLayout",
+        "XEngine.Runtime.RHI.ShaderBindingSlot",
+        "XEngine.Runtime.RHI.ShaderDescriptorLayoutPlan",
+        "XEngine.Runtime.RHI.ShaderDescriptorBinding",
+        "XEngine.Runtime.RHI.ShaderBindGroupPlan",
+        "XEngine.Runtime.GraphicsBuffer",
+        "XEngine.Runtime.GraphicsTexture",
+        "XEngine.Runtime.Resources.Texture",
         "XEngine.Runtime.CommandBuffer",
         "XEngine.Runtime.TransientStore",
         "XEngine.Runtime.Graphics",
@@ -77,10 +101,55 @@ internal static class WebAotProfileGenerator
         "XEngine.Runtime.Rendering.GlobalUniforms",
         "XEngine.Runtime.Rendering.MaterialUniformPacking",
         "XEngine.Runtime.Rendering.GenericMaterialUniformPacking",
+        "XEngine.Runtime.Rendering.MaterialUniformSnapshotCache",
+        "XEngine.Runtime.Rendering.ObjectUniformSnapshotCache",
         "XEngine.Runtime.Rendering.TextureSamplingMetadata",
 
         // Render pipeline, culling, sorting, batching, sprites, meshes
         "XEngine.Runtime.Rendering.StandardRenderPipeline",
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryBatch",
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryBatchStream",
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryBatchData",
+        // A projected cut enumerates many more ranges than there are meshes.
+        // Keep its nested span enumerator on the same side of the WASM AOT
+        // boundary as the caller, including the common per-instance projection.
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryProjection",
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryClusterFilter",
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryViewEnvelope",
+        // The same swept bounds are queried for every instance and for
+        // every surviving boundary cluster in each view. Include the
+        // defining types, even when they also occur in method signatures.
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryViewBounds",
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryViewPath",
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryUpdateClock",
+        "XEngine.Runtime.Rendering.VirtualGeometry.VerticalOccluder",
+        "XEngine.Runtime.Rendering.VirtualGeometry.PlanarReflectionVolume",
+        "XEngine.Runtime.Rendering.VirtualGeometry.PlanarReflectionWindow",
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryClusterCut",
+        "XEngine.Runtime.VirtualGeometry.VirtualGeometryStream",
+        "XEngine.Runtime.Rendering.WorldRenderGovernor",
+        "XEngine.Runtime.Rendering.WorldTextureAtlas",
+        "XEngine.Runtime.Rendering.WorldTextureTransfer",
+        "XEngine.Runtime.Rendering.WorldTextureCache",
+        "XEngine.Runtime.AssetStreaming.WorldPageArchive",
+        "XEngine.Runtime.AssetStreaming.WorldPageCache",
+        "XEngine.Runtime.AssetBundles.Crc32Algorithm",
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryOcclusion",
+        // Keep patch generation, key construction and grid packing compiled
+        // alongside the cache. They run together when a view reveals new surfaces.
+        "XEngine.Runtime.Rendering.SurfaceCacheGlobalIlluminationEffect",
+        "XEngine.Runtime.Rendering.SurfaceCachePatchKey",
+        "XEngine.Runtime.Rendering.SurfaceCacheGiContext",
+        "XEngine.Runtime.Rendering.SurfaceCacheGiRuntime",
+        "XEngine.Runtime.Rendering.SurfaceCacheGpu",
+        "XEngine.Runtime.Rendering.SurfaceCacheGpuBvh",
+        "XEngine.Runtime.Rendering.SurfaceCacheGeometrySynchronizer",
+        "XEngine.Runtime.Rendering.SurfaceCacheSeedSelector",
+        "XEngine.Runtime.Rendering.SurfaceCachePatchCache",
+        "XEngine.Runtime.Rendering.SurfaceCacheRayScene",
+        "XEngine.Runtime.Rendering.SurfaceCacheLightingIntegrator",
+        "XEngine.Runtime.Rendering.RenderGraph",
+        "XEngine.Runtime.Rendering.RenderContext",
         "XEngine.Runtime.Rendering.RenderPipeline",
         "XEngine.Runtime.Rendering.ScriptableRenderer",
         "XEngine.Runtime.Rendering.SceneLightSystem",
@@ -157,6 +226,13 @@ internal static class WebAotProfileGenerator
         "System.Math",
         "System.BitConverter",
         "System.Buffer",
+        "System.String",
+        "System.SpanHelpers",
+        "System.Marvin",
+        "System.OrdinalComparer",
+        "System.OrdinalCaseSensitiveComparer",
+        "System.Collections.Generic.NonRandomizedStringEqualityComparer",
+        "System.Collections.Generic.NonRandomizedStringEqualityComparer/OrdinalComparer",
     };
 
     private static readonly string[] s_hotPackageAssemblyPrefixes =
@@ -209,7 +285,7 @@ internal static class WebAotProfileGenerator
         int nextId = 0;
 
         // Group by tier and distribute the method budget proportionally so no single tier
-        // (e.g. Vector or XEngine.Runtime) can starve Box2D, Spine/UI packages, CoreLib,
+        // (e.g. Vector or XEngine.Runtime) can starve image decoding, Spine/UI packages, CoreLib,
         // or user gameplay assemblies. Any unused methods from a tier roll forward.
         var tierGroups = new List<(int Tier, List<(string Name, string Path)> Assemblies)>();
         for (int i = 0; i < ordered.Count; i++)
@@ -277,7 +353,7 @@ internal static class WebAotProfileGenerator
             // Note: Box2D.NET is intentionally excluded from profile-guided AOT on .NET 11 browser-wasm
             // because B2FixedArray8<T> ([InlineArray] embedded inside B2Polygon/B2Shape) triggers upstream
             // Mono assertion interp.c:2737 (dotnet/runtime#137577) across interp<->AOT boundaries.
-            string[] coreNames = ["Vector.dll", "XEngine.Runtime.dll", "Paper.dll", "Quill.dll"];
+            string[] coreNames = ["Vector.dll", "XEngine.Runtime.dll", "Paper.dll", "Quill.dll", "StbImageSharp.dll"];
             for (int i = 0; i < coreNames.Length; i++)
             {
                 string candidate = Path.Combine(runtimeAssemblyDir, coreNames[i]);
@@ -288,6 +364,10 @@ internal static class WebAotProfileGenerator
 
         for (int i = 0; i < userAssemblies.Count; i++)
         {
+            // Script dependencies must be present when compiling a gameplay method's
+            // signature. They are not gameplay code and should not consume the AOT budget.
+            if (userAssemblies[i].Role == "script-dependency")
+                continue;
             string sourcePath = userAssemblies[i].SourcePath;
             if (!string.IsNullOrWhiteSpace(sourcePath) && File.Exists(sourcePath))
                 paths.Add(sourcePath);
@@ -302,6 +382,9 @@ internal static class WebAotProfileGenerator
             return 0;
         if (string.Equals(assemblyName, "XEngine.Runtime", StringComparison.OrdinalIgnoreCase))
             return 1;
+        // CPU decoding becomes significant with full-resolution material pages.
+        if (string.Equals(assemblyName, "StbImageSharp", StringComparison.OrdinalIgnoreCase))
+            return 2;
         if (string.Equals(assemblyName, "Box2D.NET", StringComparison.OrdinalIgnoreCase))
             return -1; // Excluded: B2FixedArray8<T> [InlineArray] structs trigger Mono interp.c:2737 in PGO AOT (dotnet/runtime#137577).
         if (string.Equals(assemblyName, "Paper", StringComparison.OrdinalIgnoreCase) ||
@@ -347,7 +430,7 @@ internal static class WebAotProfileGenerator
         if (tier == 1) // XEngine.Runtime
             return s_hotRuntimeTypes.Contains(fullTypeName) || IsNestedUnderSet(fullTypeName, s_hotRuntimeTypes);
 
-        if (tier == 2) // Box2D.NET
+        if (tier == 2) // Image decoding
             return !fullTypeName.Contains("Debug", StringComparison.Ordinal) && !fullTypeName.Contains("Test", StringComparison.Ordinal);
 
         if (tier == 3) // Hot runtime packages & UI engines (Paper, Quill, Spine38, XGUI, 2D, PostProcessing, InputSystem)
@@ -375,13 +458,28 @@ internal static class WebAotProfileGenerator
     {
         0 => 10, // Vector math (swizzles filtered out -> ~770 methods)
         1 => 42, // XEngine.Runtime core rendering, WebGL2, transforms, scene, UI (~3,600 methods)
+        2 => 3,  // Image decoding, when present
         3 => 28, // Paper, Quill, Spine, XGUI, 2D, PostProcessing, InputSystem
-        4 => 3,  // System.Private.CoreLib (MathF/Math/BitConverter/Buffer)
+        4 => 3,  // System.Private.CoreLib (math, buffers and ordinal comparisons)
         _ => 17, // User gameplay assemblies
     };
 
     private static bool IsColdOrRedundantMethod(int tier, string fullTypeName, string methodName)
     {
+        // Rendering resolves shader names through ordinal dictionaries and
+        // string switches. Limit CoreLib additions to comparisons and hashing.
+        // Formatting and culture-aware helpers would crowd out game code.
+        if (tier == 4)
+        {
+            if (fullTypeName == "System.String")
+                return methodName is not ("op_Equality" or "op_Inequality" or "Equals" or "EqualsHelper"
+                    or "GetHashCode" or "GetNonRandomizedHashCode" or "EndsWith" or "get_Length" or "get_Chars");
+            if (fullTypeName == "System.SpanHelpers") return methodName != "SequenceEqual";
+            if (fullTypeName == "System.Marvin") return methodName is not ("ComputeHash32" or "Block" or "get_DefaultSeed");
+            if (fullTypeName.Contains("Comparer", StringComparison.Ordinal))
+                return methodName is not ("Equals" or "GetHashCode");
+        }
+
         // Skip static constructors (.cctor) and diagnostic string formatting.
         if (methodName == ".cctor" ||
             methodName == "ToString" ||
@@ -393,7 +491,7 @@ internal static class WebAotProfileGenerator
         }
 
         // Vector types (Float4/Int4/Float3/Int3/Float2/Int2) generate ~2,400 HLSL swizzle
-        // property accessors (get_wzyx, set_zyx, etc.). Keep only .xy and .xyz getters.
+        // property accessors (get_WZYX, set_ZYX, etc.). Keep only .XY and .XYZ getters.
         if (tier == 0 &&
             (methodName.StartsWith("get_", StringComparison.Ordinal) ||
              methodName.StartsWith("set_", StringComparison.Ordinal)) &&
@@ -407,7 +505,9 @@ internal static class WebAotProfileGenerator
             ReadOnlySpan<char> suffix = methodName.AsSpan(4);
             if (suffix.Length >= 2 && suffix.Length <= 4 && IsSwizzleAxisSpan(suffix))
             {
-                bool keepCommon = methodName == "get_xy" || methodName == "get_xyz";
+                bool keepCommon = methodName.StartsWith("get_", StringComparison.Ordinal) &&
+                    (suffix.Equals("XY", StringComparison.OrdinalIgnoreCase) ||
+                     suffix.Equals("XYZ", StringComparison.OrdinalIgnoreCase));
                 if (!keepCommon)
                     return true;
             }
@@ -420,7 +520,7 @@ internal static class WebAotProfileGenerator
     {
         for (int i = 0; i < span.Length; i++)
         {
-            char c = span[i];
+            char c = char.ToLowerInvariant(span[i]);
             if (c is not ('x' or 'y' or 'z' or 'w' or 'r' or 'g' or 'b' or 'a'))
                 return false;
         }
@@ -564,7 +664,12 @@ internal static class WebAotProfileGenerator
 
     private static int GetTypePriority(string fullName)
     {
-        if (fullName is "XEngine.Vector.Transform" or "XEngine.Vector.RectTransform"
+        // In the Vector assembly, broad utility types (especially Maths)
+        // sort ahead of Quaternion by name. Keep projection transforms in
+        // the compiled set even under a capped per-assembly method quota.
+        if (fullName is "XEngine.Vector.Quaternion" or "XEngine.Vector.Float3"
+            or "XEngine.Vector.Float4" or "XEngine.Vector.Float4x4"
+            or "XEngine.Vector.Transform" or "XEngine.Vector.RectTransform"
             or "XEngine.Runtime.Game" or "XEngine.Runtime.Resources.Scene"
             or "XEngine.Runtime.SceneComponentRegistry"
             or "XEngine.Runtime.Backends.OpenGL.OpenGLCommandExecutor"
@@ -721,9 +826,20 @@ internal static class WebAotProfileGenerator
         public string GetByReferenceType(string elementType) => elementType + "&";
         public string GetPointerType(string elementType) => elementType + "*";
         public string GetPinnedType(string elementType) => elementType;
-        public string GetModifiedType(string modifier, string unmodifiedType, bool isRequired) => unmodifiedType;
+        public string GetModifiedType(string modifier, string unmodifiedType, bool isRequired)
+        {
+            // Dropping the modifier silently misses virtual 'in' methods
+            // and init-only setters. Mono places it before the byref suffix.
+            string annotation = (isRequired ? " modreq(" : " modopt(") + modifier + ")";
+            return unmodifiedType.EndsWith('&')
+                ? unmodifiedType[..^1] + annotation + "&"
+                : unmodifiedType + annotation;
+        }
+        // Mono matches the profile by exact signature text. Generic type
+        // arguments use ", " even though method parameters use ",". A missing
+        // space silently leaves e.g. dictionary and tuple methods interpreted.
         public string GetGenericInstantiation(string genericType, ImmutableArray<string> typeArguments) =>
-            genericType + "<" + string.Join(",", typeArguments) + ">";
+            genericType + "<" + string.Join(", ", typeArguments) + ">";
         public string GetGenericTypeParameter(object? genericContext, int index) => "!" + index;
         public string GetGenericMethodParameter(object? genericContext, int index) => "!!" + index;
         public string GetFunctionPointerType(MethodSignature<string> signature) => "?";

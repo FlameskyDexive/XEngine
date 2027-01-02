@@ -184,6 +184,8 @@ public sealed class RTHandle : IDisposable
         {
             if (pooled)
                 RenderTex.ReleaseTemporaryRT(rt);
+            else if (Graphics.HasDedicatedRenderThread)
+                Graphics.DeferDispose(rt);
             else
                 rt.Dispose();
         }

@@ -81,6 +81,14 @@ public sealed class SceneWriter
         (EchoObject before, EchoObject after, string summary) = ReadCloneAndMutate(
             absolutePath, root =>
             {
+                if (EchoFacade.IsPrefabVariant(root))
+                {
+                    EchoObject resolved = EchoFacade.ResolvePrefabVariantEcho(absolutePath, root, out _);
+                    foreach (SceneFieldPatch p in patches)
+                        EchoFacade.UpsertVariantPropertyOverride(root, resolved, objectIdentifier, p.Path, p.Value);
+                    return;
+                }
+
                 EchoObject? go = EchoFacade.FindGameObjectRecursive(root, objectIdentifier)
                     ?? throw new KeyNotFoundException(
                         $"GameObject '{objectIdentifier}' not found in prefab {absolutePath}. " +
@@ -408,9 +416,10 @@ public sealed class SceneWriter
         (EchoObject before, EchoObject after, string summary) = ReadCloneAndMutate(
             absolutePath, mat =>
             {
+                // Property buckets are Echo dictionaries, which a plain slash pointer cannot address.
                 foreach (SceneFieldPatch p in patches)
                 {
-                    EchoFacade.SetPathValue(mat, p.Path, p.Value);
+                    MaterialEchoBuckets.Apply(mat, p.Path, p.Value);
                 }
             }, expectedBeforeHash);
 

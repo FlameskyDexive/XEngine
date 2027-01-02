@@ -9,6 +9,8 @@ using XEngine.Runtime.AssetImporting;
 using XEngine.Animation.Humanoid;
 using XEngine.Runtime.MeshFeatures;
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.VirtualGeometry;
+using XEngine.Runtime.VirtualGeometry.Generation;
 using XEngine.Vector;
 
 using AnimationCurve = XEngine.Runtime.AnimationCurve;
@@ -60,8 +62,137 @@ public partial class EditorModelImporter : AssetImporter
     // v49: persisted per-Mesh Jitter triangle cook data and convex point-cloud input.
     // v50: persist Unity Mesh.lodCount metadata on imported model Mesh sub-assets.
     // v51: bake FBX geometric transform into normals, tangents, blend shapes, and negative-scale winding.
-    private const int BaseVersion = 51;
+    // v52: bind static model renderers directly to their baked virtual geometry sub-assets.
+    private const int BaseVersion = 52;
     public override int Version => BaseVersion + MeshFeatureRegistry.AggregateVersion;
+
+    // ---- Strongly-typed importer properties for AssetPostprocessor & scripting ----
+
+    public bool IsReadable
+    {
+        get => GetBoolSetting(ReadWriteEnabledKey, false);
+        set => SetBoolSetting(ReadWriteEnabledKey, value);
+    }
+
+    public MeshCompressionLevel MeshCompression
+    {
+        get => (MeshCompressionLevel)Math.Clamp(GetIntSetting("meshCompression", 0), 0, 3);
+        set => SetIntSetting("meshCompression", (int)value);
+    }
+
+    public ModelImportIndexFormat IndexFormat
+    {
+        get => (ModelImportIndexFormat)Math.Clamp(GetIntSetting("indexFormat", 0), 0, 2);
+        set => SetIntSetting("indexFormat", (int)value);
+    }
+
+    public bool GenerateColliders
+    {
+        get => GetBoolSetting("addColliders", false);
+        set => SetBoolSetting("addColliders", value);
+    }
+
+    public bool PreBakeConvexCollisionMesh
+    {
+        get => GetBoolSetting(PreBakeConvexCollisionKey, false);
+        set => SetBoolSetting(PreBakeConvexCollisionKey, value);
+    }
+
+    public bool PreBakeTriangleCollisionMesh
+    {
+        get => GetBoolSetting(PreBakeTriangleCollisionKey, false);
+        set => SetBoolSetting(PreBakeTriangleCollisionKey, value);
+    }
+
+    public bool ImportCameras
+    {
+        get => GetBoolSetting("importCameras", true);
+        set => SetBoolSetting("importCameras", value);
+    }
+
+    public bool ImportLights
+    {
+        get => GetBoolSetting("importLights", true);
+        set => SetBoolSetting("importLights", value);
+    }
+
+    public bool ImportVisibility
+    {
+        get => GetBoolSetting("importVisibility", true);
+        set => SetBoolSetting("importVisibility", value);
+    }
+
+    public bool ImportBlendShapes
+    {
+        get => GetBoolSetting("importBlendShapes", true);
+        set => SetBoolSetting("importBlendShapes", value);
+    }
+
+    public bool ImportAnimation
+    {
+        get => GetBoolSetting("importAnimation", true);
+        set => SetBoolSetting("importAnimation", value);
+    }
+
+    public bool PreserveHierarchy
+    {
+        get => GetBoolSetting("preserveHierarchy", false);
+        set => SetBoolSetting("preserveHierarchy", value);
+    }
+
+    public bool SortHierarchyByName
+    {
+        get => GetBoolSetting("sortHierarchyByName", true);
+        set => SetBoolSetting("sortHierarchyByName", value);
+    }
+
+    public float GlobalScale
+    {
+        get => GetFloatSetting("unitScale", 1.0f);
+        set => SetFloatSetting("unitScale", value);
+    }
+
+    public bool ConvertFileUnits
+    {
+        get => GetBoolSetting("convertFileUnits", true);
+        set => SetBoolSetting("convertFileUnits", value);
+    }
+
+    public bool GenerateLightmapUVs
+    {
+        get => GetBoolSetting("generateLightmapUVs", false);
+        set => SetBoolSetting("generateLightmapUVs", value);
+    }
+
+    public ModelNormalImportMode NormalImportMode
+    {
+        get => (ModelNormalImportMode)Math.Clamp(GetIntSetting("normalImportMode", 0), 0, 2);
+        set => SetIntSetting("normalImportMode", (int)value);
+    }
+
+    public ModelTangentImportMode TangentImportMode
+    {
+        get => (ModelTangentImportMode)GetIntSetting("tangentImportMode", (int)ModelTangentImportMode.CalculateMikk);
+        set => SetIntSetting("tangentImportMode", (int)value);
+    }
+
+    public int AnimationType
+    {
+        get => GetIntSetting("animationType", 0);
+        set => SetIntSetting("animationType", value);
+    }
+
+    public bool WeldVertices
+    {
+        get => GetBoolSetting("weldVertices", true);
+        set => SetBoolSetting("weldVertices", value);
+    }
+
+    public bool FlipUVs
+    {
+        get => GetBoolSetting("flipUVs", true);
+        set => SetBoolSetting("flipUVs", value);
+    }
 
     public override bool Import(ImportContext ctx)
     {
@@ -302,14 +433,19 @@ public partial class EditorModelImporter : AssetImporter
             // running during importer.Import() above.
 
             // 2b. Generate mesh features (SDF, BVH, Prism, ...) per mesh, registered as sub-assets.
-            for (int i = 0; i < data.Meshes.Count; i++)
-                MeshFeatureImporter.GenerateAll(data.Meshes[i], ctx.Settings, ctx);
+            GenerateFeatures(ctx, usedModelSubAssetIds, data);
 
             // Keep imported CPU streams available to the importer and feature generators above.
             // The Read/Write setting restricts script-facing Mesh access; the streams remain as
             // engine-owned backing data for uploads, previews, and device recreation.
             for (int i = 0; i < data.Meshes.Count; i++)
                 data.Meshes[i].SetReadWriteEnabled(readWriteEnabled);
+
+            // 2c. User AssetPostprocessor model hooks (OnAssignMaterialModel, OnPostprocessMaterial,
+            //     OnPostprocessAnimation, OnPostprocessMeshHierarchy, OnPostprocessModel).
+            //     Runs BEFORE RootGO is serialized into PrefabAsset.GameObjectData so mutations
+            //     (components, materials, hierarchy edits, clip tweaks) are baked into the cache.
+            AssetPostprocessorPipeline.RunModelImportPostprocess(this, ctx, data);
 
             // 3. Serialize GO hierarchy sub-assets have correct IDs, AssetRefs serialize as GUIDs.
             //    Tracked (matching SceneImporter/PrefabImporter) so the prefab's own dependency list
@@ -336,6 +472,55 @@ public partial class EditorModelImporter : AssetImporter
         {
             return ctx.Fail(ex.Message);
         }
+    }
+
+    private static void GenerateFeatures(ImportContext ctx, HashSet<string> usedIds, ModelImportResult data)
+    {
+        GameObject? root = data.RootGO;
+        if (root == null || ctx.Settings == null ||
+            !ctx.Settings.TryGet(VirtualGeometryFeatureSpec.KeyRoot, out var settings) ||
+            !settings.TryGet(VirtualGeometryFeatureSpec.Key_Enabled, out var enabled) || !enabled.BoolValue)
+        {
+            foreach (Mesh mesh in data.Meshes)
+                MeshFeatureImporter.Generate(mesh, ctx.Settings, ctx, usedIds, allowVirtualGeometry: false);
+            return;
+        }
+
+        // Finish material remapping and collect the old components before changing the hierarchy.
+        // Meshes referenced only by a skinned or morph renderer retain their deformation path.
+        var renderers = new List<MeshRenderer>(root.GetComponentsInChildren<MeshRenderer>(includeSelf: true, includeInactive: true));
+        var staticMeshes = new HashSet<Guid>();
+        foreach (MeshRenderer renderer in renderers)
+            staticMeshes.Add(renderer.Mesh.AssetID);
+
+        var features = new Dictionary<Guid, VirtualGeometryData>();
+        foreach (Mesh mesh in data.Meshes)
+        {
+            var geometry = MeshFeatureImporter.Generate(mesh, ctx.Settings, ctx, usedIds, staticMeshes.Contains(mesh.AssetID));
+            if (geometry is { Clusters.Length: > 0, Levels.Length: > 0 })
+                features.Add(mesh.AssetID, geometry);
+        }
+
+        var replaced = new HashSet<string>(StringComparer.Ordinal);
+        foreach (MeshRenderer renderer in renderers)
+        {
+            if (!features.TryGetValue(renderer.Mesh.AssetID, out var geometry)) continue;
+            GameObject owner = renderer.GameObject;
+            var vg = owner.AddComponent<VirtualGeometryRenderer>();
+            vg.Enabled = renderer.Enabled;
+            vg.Geometry = new AssetRef<VirtualGeometryData>(geometry);
+            vg.Materials.AddRange(renderer.Materials);
+            vg.RenderingLayers = renderer.RenderingLayers;
+            owner.RemoveComponent(renderer);
+            if (data.Animations.Count > 0)
+                replaced.Add(Transform.GetRelativePath(owner.Transform, root.Transform));
+        }
+
+        foreach (AnimationClip clip in data.Animations)
+            foreach (var curve in clip.GenericCurves)
+                if (curve.TypeName == typeof(MeshRenderer).FullName && curve.Property == nameof(MonoBehaviour.Enabled)
+                    && replaced.Contains(curve.Path))
+                    curve.TypeName = typeof(VirtualGeometryRenderer).FullName!;
     }
 
     private static void AddModelSubAsset(

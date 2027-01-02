@@ -194,33 +194,36 @@ public sealed class ReflectionProbeManager
 
     private void UploadSlot(CommandBuffer cmd, int slot, ReflectionProbe? probe)
     {
-        string prefix = slot == 0 ? "_Probe0" : "_Probe1";
+        string position = slot == 0 ? "_Probe0Position" : "_Probe1Position";
+        string minimum = slot == 0 ? "_Probe0BoxMin" : "_Probe1BoxMin";
+        string maximum = slot == 0 ? "_Probe0BoxMax" : "_Probe1BoxMax";
+        string parameters = slot == 0 ? "_Probe0Params" : "_Probe1Params";
         float globalRotDeg = PropertyState.s_globalFloats.TryGetValue("_RotateSceneCubeMap", out float rot) ? rot : 0f;
         if (probe == null)
         {
             if (slot == 0 && _ambientFallbackPrepared && _ambientFallbackCube != null)
             {
-                cmd.SetGlobalVector(prefix + "Position", _ambientFallbackPosition);
-                cmd.SetGlobalVector(prefix + "BoxMin", _ambientFallbackPosition - new Float3(100000f, 100000f, 100000f));
-                cmd.SetGlobalVector(prefix + "BoxMax", _ambientFallbackPosition + new Float3(100000f, 100000f, 100000f));
-                cmd.SetGlobalVector(prefix + "Params", new Float4(
+                cmd.SetGlobalVector(position, _ambientFallbackPosition);
+                cmd.SetGlobalVector(minimum, _ambientFallbackPosition - new Float3(100000f, 100000f, 100000f));
+                cmd.SetGlobalVector(maximum, _ambientFallbackPosition + new Float3(100000f, 100000f, 100000f));
+                cmd.SetGlobalVector(parameters, new Float4(
                     _ambientFallbackIntensity, 0f, _ambientFallbackCube.MipLevels, globalRotDeg * (MathF.PI / 180f)));
                 return;
             }
-            cmd.SetGlobalVector(prefix + "Position", Float3.Zero);
-            cmd.SetGlobalVector(prefix + "BoxMin", Float3.Zero);
-            cmd.SetGlobalVector(prefix + "BoxMax", Float3.Zero);
-            cmd.SetGlobalVector(prefix + "Params", Float4.Zero);
+            cmd.SetGlobalVector(position, Float3.Zero);
+            cmd.SetGlobalVector(minimum, Float3.Zero);
+            cmd.SetGlobalVector(maximum, Float3.Zero);
+            cmd.SetGlobalVector(parameters, Float4.Zero);
             return;
         }
 
         probe.GetWorldBounds(out Float3 boxMin, out Float3 boxMax);
         Cubemap? cube = probe.ResolvedTexture;
         float rotRad = (probe.RotationY + globalRotDeg) * (MathF.PI / 180f);
-        cmd.SetGlobalVector(prefix + "Position", probe.Transform.Position);
-        cmd.SetGlobalVector(prefix + "BoxMin", boxMin);
-        cmd.SetGlobalVector(prefix + "BoxMax", boxMax);
-        cmd.SetGlobalVector(prefix + "Params", new Float4(
+        cmd.SetGlobalVector(position, probe.Transform.Position);
+        cmd.SetGlobalVector(minimum, boxMin);
+        cmd.SetGlobalVector(maximum, boxMax);
+        cmd.SetGlobalVector(parameters, new Float4(
             probe.Intensity * probe.HdrDecodeMultiplier,
             probe.BoxProjection ? 1f : 0f,
             cube != null ? cube.MipLevels : 1f,

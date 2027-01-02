@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define XENGINE_ANDROID_PLAYER_ABI_VERSION 2u
+#define XENGINE_ANDROID_PLAYER_ABI_VERSION 3u
 
 typedef struct xengine_android_player xengine_android_player;
 
@@ -51,6 +51,19 @@ typedef int32_t (*xengine_android_read_shader_package_fn)(
     int64_t* out_length,
     void* context);
 
+typedef int32_t (*xengine_android_open_asset_fd_fn)(
+    const char* asset_path_utf8,
+    int32_t* out_fd,
+    int64_t* out_offset,
+    int64_t* out_length,
+    void* context);
+
+typedef int32_t (*xengine_android_open_shader_package_fd_fn)(
+    int32_t* out_fd,
+    int64_t* out_offset,
+    int64_t* out_length,
+    void* context);
+
 typedef int32_t (*xengine_android_set_keep_screen_on_fn)(
     int32_t enabled,
     void* context);
@@ -84,6 +97,8 @@ typedef struct xengine_android_player_create_args {
     xengine_android_set_preferred_orientation_fn set_preferred_orientation;
     xengine_android_set_soft_keyboard_fn set_soft_keyboard;
     xengine_android_set_target_frame_rate_fn set_target_frame_rate;
+    xengine_android_open_asset_fd_fn open_asset_fd;
+    xengine_android_open_shader_package_fd_fn open_shader_package_fd;
 } xengine_android_player_create_args;
 
 uint32_t xengine_android_player_abi_version(void);

@@ -29,65 +29,76 @@ Pass "PatchUpdate"
         [[vk::binding(0, 1)]] RWStructuredBuffer<SurfaceCachePatch> _Patches : register(u0);
         #endif
 
+        // A bounded subset contributes to every patch. Snapshot it once, then have
+        // one group stride over the outputs. In-place filtering by multiple groups
+        // would race a neighbor's write against the next patch's read.
+        groupshared SurfaceCachePatch neighbors[64];
+
         [numthreads(64, 1, 1)]
-        void main(uint3 tid : SV_DispatchThreadID)
+        void main(uint lane : SV_GroupIndex)
         {
-            uint idx = tid.x;
             uint count = (uint)_PatchCount;
-            if (idx >= count)
-                return;
-
-            // Spatial-angular multi-bounce patch radiance exchange & energy-conserving filter.
-            SurfaceCachePatch self = _Patches[idx];
-            float3 pos = self.position.xyz;
-            float3 nrm = normalize(self.normal.xyz + float3(0.0, 1e-6, 0.0));
-            float3 baseIrr = max(self.irradianceConfidence.xyz, 0.0.xxx);
-            float conf = saturate(self.irradianceConfidence.w);
-
-            float3 coplanarSum = baseIrr;
-            float coplanarWeight = 1.0;
-            float3 bounceSum = 0.0.xxx;
-            float bounceWeight = 0.0;
-
+            // For count = 32*k + r and k >= 1 this needs 32 + ceil(r/k)
+            // entries at most. Smaller sets are copied in full.
             uint stride = max(count / 32u, 1u);
-            [loop]
-            for (uint j = 0u; j < count; j += stride)
-            {
-                if (j == idx) continue;
-                SurfaceCachePatch other = _Patches[j];
-                float3 delta = other.position.xyz - pos;
-                float distSq = dot(delta, delta);
-                if (distSq > 64.0 || distSq < 1e-5) continue;
+            if (lane * stride < count)
+                neighbors[lane] = _Patches[lane * stride];
+            GroupMemoryBarrierWithGroupSync();
 
-                float3 otherN = normalize(other.normal.xyz + float3(0.0, 1e-6, 0.0));
-                float3 otherIrr = max(other.irradianceConfidence.xyz, 0.0.xxx);
-                float nAlign = dot(nrm, otherN);
-                if (nAlign > 0.7 && distSq < 9.0)
+            [loop]
+            for (uint idx = lane; idx < count; idx += 64u)
+            {
+                // Spatial-angular multi-bounce patch radiance exchange & energy-conserving filter.
+                SurfaceCachePatch self = _Patches[idx];
+                float3 pos = self.position.xyz;
+                float3 nrm = normalize(self.normal.xyz + float3(0.0, 1e-6, 0.0));
+                float3 baseIrr = max(self.irradianceConfidence.xyz, 0.0.xxx);
+                float conf = saturate(self.irradianceConfidence.w);
+
+                float3 coplanarSum = baseIrr;
+                float coplanarWeight = 1.0;
+                float3 bounceSum = 0.0.xxx;
+                float bounceWeight = 0.0;
+
+                [loop]
+                for (uint j = 0u; j < count; j += stride)
                 {
-                    float w = (nAlign - 0.7) * exp(-distSq * 0.5) * 0.25;
-                    coplanarSum += otherIrr * w;
-                    coplanarWeight += w;
-                }
-                else
-                {
-                    float invD = rsqrt(distSq);
-                    float3 dir = delta * invD;
-                    float cosSelf = max(dot(nrm, dir), 0.0);
-                    float cosOther = max(dot(otherN, -dir), 0.0);
-                    float formFactor = (cosSelf * cosOther) / (1.0 + distSq);
-                    if (formFactor > 1e-4)
+                    if (j == idx) continue;
+                    SurfaceCachePatch other = neighbors[j / stride];
+                    float3 delta = other.position.xyz - pos;
+                    float distSq = dot(delta, delta);
+                    if (distSq > 64.0 || distSq < 1e-5) continue;
+
+                    float3 otherN = normalize(other.normal.xyz + float3(0.0, 1e-6, 0.0));
+                    float3 otherIrr = max(other.irradianceConfidence.xyz, 0.0.xxx);
+                    float nAlign = dot(nrm, otherN);
+                    if (nAlign > 0.7 && distSq < 9.0)
                     {
-                        bounceSum += otherIrr * formFactor;
-                        bounceWeight += formFactor;
+                        float w = (nAlign - 0.7) * exp(-distSq * 0.5) * 0.25;
+                        coplanarSum += otherIrr * w;
+                        coplanarWeight += w;
+                    }
+                    else
+                    {
+                        float invD = rsqrt(distSq);
+                        float3 dir = delta * invD;
+                        float cosSelf = max(dot(nrm, dir), 0.0);
+                        float cosOther = max(dot(otherN, -dir), 0.0);
+                        float formFactor = (cosSelf * cosOther) / (1.0 + distSq);
+                        if (formFactor > 1e-4)
+                        {
+                            bounceSum += otherIrr * formFactor;
+                            bounceWeight += formFactor;
+                        }
                     }
                 }
-            }
 
-            float3 filtered = coplanarSum / max(coplanarWeight, 1.0);
-            float3 bounce = bounceWeight > 1e-4 ? (bounceSum / (bounceWeight + 1.0)) * 0.35 : 0.0.xxx;
-            float3 resolved = clamp(filtered + bounce, 0.0.xxx, float3(64.0, 64.0, 64.0));
-            self.irradianceConfidence = float4(resolved, conf);
-            _Patches[idx] = self;
+                float3 filtered = coplanarSum / max(coplanarWeight, 1.0);
+                float3 bounce = bounceWeight > 1e-4 ? (bounceSum / (bounceWeight + 1.0)) * 0.35 : 0.0.xxx;
+                float3 resolved = clamp(filtered + bounce, 0.0.xxx, float3(64.0, 64.0, 64.0));
+                self.irradianceConfidence = float4(resolved, conf);
+                _Patches[idx] = self;
+            }
         }
     }
     ENDSLANG
@@ -162,16 +173,17 @@ Pass "EstimateCompute"
         [[vk::binding(8, 1)]] RWStructuredBuffer<SurfaceCachePatch> _Patches : register(u8);
         #endif
 
+        // Cosine-weighted disk strata shared with SurfaceCacheLightingIntegrator.
         static const float3 kBounceDirs[8] =
         {
-            float3( 0.57735026,  0.57735026,  0.57735026),
-            float3(-0.57735026,  0.57735026,  0.57735026),
-            float3( 0.57735026, -0.57735026,  0.57735026),
-            float3(-0.57735026, -0.57735026,  0.57735026),
-            float3( 0.57735026,  0.57735026, -0.57735026),
-            float3(-0.57735026,  0.57735026, -0.57735026),
-            float3( 0.57735026, -0.57735026, -0.57735026),
-            float3(-0.57735026, -0.57735026, -0.57735026)
+            float3(0.25000000, 0.00000000, 0.96824584),
+            float3(-0.31929009, 0.29249588, 0.90138782),
+            float3(0.04887247, -0.55687654, 0.82915620),
+            float3(0.40244448, 0.52491756, 0.75000000),
+            float3(-0.73853511, -0.13063646, 0.66143783),
+            float3(0.69960493, -0.44503139, 0.55901699),
+            float3(-0.23400416, 0.87048380, 0.43301270),
+            float3(-0.44627131, -0.85926825, 0.25000000)
         };
 
         float3 SafeInvDir(float3 d)
@@ -407,44 +419,67 @@ Pass "EstimateCompute"
             return clamp(result, 0.0.xxx, float3(64.0, 64.0, 64.0));
         }
 
+        // One workgroup covers eight patches. Each patch has eight independent
+        // bounce lanes instead of one worker serially traversing both BVHs eight
+        // times. Even the unused lanes of the last group must reach the barrier.
+        groupshared float3 s_energy[64];
+
         [numthreads(64, 1, 1)]
-        void main(uint3 tid : SV_DispatchThreadID)
+        void main(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex)
         {
             GpuEstimateParams p = _Params[0];
             uint patchCount = (uint)p.countsAndFlags.x;
             uint startPatch = (uint)p.sliceRange.x;
             uint batchCount = (uint)p.sliceRange.y;
             if (batchCount == 0u) batchCount = patchCount;
-            uint idx = startPatch + tid.x;
-            if (tid.x >= batchCount || idx >= patchCount)
+            uint localPatch = lane & 7u;
+            uint rayIndex = lane >> 3u;
+            uint offset = groupId.x * 8u + localPatch;
+            uint idx = startPatch + offset;
+            bool valid = offset < batchCount && idx < patchCount;
+            float3 energy = 0.0.xxx;
+            SurfaceCachePatch patch;
+            if (valid)
+            {
+                uint lightCount = (uint)p.countsAndFlags.y;
+                uint tlasCount = (uint)p.countsAndFlags.z;
+                bool multiBounce = p.countsAndFlags.w > 0.5;
+                float3 sky = p.skyAndIntensity.rgb;
+                float skyIntensity = p.skyAndIntensity.a;
+                patch = _Patches[idx];
+                float3 pos = patch.position.xyz;
+                float3 nrm = normalize(patch.normal.xyz + float3(0.0, 1e-6, 0.0));
+                float3 axis = abs(nrm.y) < 0.95 ? float3(0,1,0) : float3(1,0,0);
+                float3 tangent = normalize(cross(axis, nrm));
+                float3 bitangent = cross(nrm, tangent);
+                float3 xi = kBounceDirs[rayIndex];
+                float3 dir = tangent * xi.x + bitangent * xi.y + nrm * xi.z;
+                GpuHit hit;
+                float3 ambient = max(sky, 0.0.xxx) * max(skyIntensity, 0.0);
+                if (TraceScene(pos + nrm * 0.003, dir, 0.001, 1e6, tlasCount, false, hit))
+                {
+                    float3 incoming = hit.emission;
+                    if (multiBounce)
+                    {
+                        float3 face = dot(hit.normal, dir) > 0.0 ? -hit.normal : hit.normal;
+                        incoming += EvaluateDirectGpu(hit.pos, face, hit.albedo, lightCount, tlasCount, ambient, 0.12);
+                    }
+                    energy = incoming * (0.5 / 8.0);
+                }
+                else
+                {
+                    energy = ambient * (saturate(0.25 + dir.y * 1.5) / 8.0);
+                }
+            }
+            s_energy[lane] = energy;
+            GroupMemoryBarrierWithGroupSync();
+            if (!valid || rayIndex != 0u)
                 return;
 
-            uint lightCount = (uint)p.countsAndFlags.y;
-            uint tlasCount = (uint)p.countsAndFlags.z;
-            bool multiBounce = p.countsAndFlags.w > 0.5;
-            float3 sky = p.skyAndIntensity.rgb;
-            float skyIntensity = p.skyAndIntensity.a;
-
-            SurfaceCachePatch patch = _Patches[idx];
-            float3 pos = patch.position.xyz;
-            float3 nrm = normalize(patch.normal.xyz + float3(0.0, 1e-6, 0.0));
-
-            float3 irr = EvaluateDirectGpu(pos, nrm, float3(1.0, 1.0, 1.0), lightCount, tlasCount, sky, skyIntensity);
-
-            [loop]
-            for (int r = 0; r < 8; r++)
-            {
-                float3 dir = kBounceDirs[r];
-                float cosN = dot(dir, nrm);
-                if (cosN <= 0.0) continue;
-                GpuHit hit;
-                if (!TraceScene(pos + nrm * 0.003, dir, 0.001, 1e6, tlasCount, false, hit))
-                    continue;
-                float3 incoming = hit.emission;
-                if (multiBounce)
-                    incoming += EvaluateDirectGpu(hit.pos, hit.normal, hit.albedo, lightCount, tlasCount, sky, skyIntensity);
-                irr += incoming * (cosN * 0.5 / 8.0);
-            }
+            float3 irr = s_energy[localPatch];
+            [unroll]
+            for (uint i = 1u; i < 8u; i++)
+                irr += s_energy[localPatch + i * 8u];
 
             irr = clamp(irr, 0.0.xxx, float3(64.0, 64.0, 64.0));
             float prevConf = saturate(patch.irradianceConfidence.w);

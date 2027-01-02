@@ -4,7 +4,9 @@
 using System;
 using System.Linq;
 using System.Collections.Generic;
+using System.Runtime.Loader;
 using System.Threading;
+using XEngine.Runtime;
 
 namespace XEngine.Editor.Projects.Build;
 
@@ -49,6 +51,21 @@ public static class BuildPostProcessor
             if (_registered.Any(p => p.GetType() == processor.GetType())) return;
             _registered.Add(processor);
             _discovered = null; // force re-snapshot
+        }
+    }
+
+    [OnAssemblyUnload]
+    internal static void ClearCollectibleForReload()
+    {
+        lock (_lock)
+        {
+            _discovered = null;
+            for (int i = _registered.Count - 1; i >= 0; i--)
+            {
+                AssemblyLoadContext? alc = AssemblyLoadContext.GetLoadContext(_registered[i].GetType().Assembly);
+                if (alc != null && alc.IsCollectible)
+                    _registered.RemoveAt(i);
+            }
         }
     }
 

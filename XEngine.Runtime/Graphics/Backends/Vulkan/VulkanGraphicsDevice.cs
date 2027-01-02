@@ -76,6 +76,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
     private string? _pipelineCachePath;
     private int _pipelineCacheLoadedBytes;
     private int _pipelineCachePersistedBytes;
+    private int _pipelineCacheLastPersistedCreateCount;
     private ExtDebugUtils? _debugUtils;
     private DebugUtilsMessengerEXT _debugMessenger;
 
@@ -83,6 +84,8 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
     private SwapchainKHR _swapchain;
     private Format _swapchainFormat;
     private Extent2D _swapchainExtent;
+    private SurfaceTransformFlagsKHR _swapchainCurrentTransform = SurfaceTransformFlagsKHR.IdentityBitKhr;
+    private SurfaceTransformFlagsKHR _swapchainPreTransform = SurfaceTransformFlagsKHR.IdentityBitKhr;
     private Image[] _swapchainImages = Array.Empty<Image>();
     private bool[] _swapchainImageInitialized = Array.Empty<bool>();
     private Fence[] _imagesInFlight = Array.Empty<Fence>();
@@ -160,7 +163,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
     private ulong _nextTimestampFrameId;
     private GpuTimestampFrame _lastGpuTimestampFrame;
     private bool _hasGpuTimestampFrame;
-    private const int MaxGpuCommandTimingsPerFrame = 16;
+    private const int MaxGpuCommandTimingsPerFrame = 32;
     private const int TimestampQueriesPerFrame = 2 + MaxGpuCommandTimingsPerFrame * 2;
     private readonly int[] _gpuCommandTimingCounts = new int[MaxFramesInFlight];
     private readonly string?[,] _gpuCommandTimingNames = new string?[MaxFramesInFlight, MaxGpuCommandTimingsPerFrame];
@@ -224,9 +227,10 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
     public GraphicsBackend Backend => GraphicsBackend.Vulkan;
     public GraphicsDeviceCapabilities Capabilities => _capabilities;
 
-    // Desktop Intel Arc drivers rasterize negative-height viewports with the opposite orientation
-    // to NVIDIA/AMD, whereas Android emulator Vulkan proxies exposing a host Intel GPU (e.g.
-    // BlueStacks) composite like standard Android Vulkan and render upright with negative height.
+    // Windows Intel players use the same negative height as the editor. The fullscreen
+    // copy preserves rows with this convention, including the extra presentation copy
+    // for the swapchain and the single copy followed by Canvas on a capture target.
+    // Android emulators exposing a host Intel GPU also use negative height.
     // Android Mali/Maleoon surfaces are composited flipped, so they render upright with the
     // positive-height convention plus the matching winding and blit _FlipY compensation.
     // HarmonyOS is excluded from the mobile-driver match: its vkCreateSurfaceOHOS compositor does
@@ -259,6 +263,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
 #endif
 #if !XENGINE_ANDROID
         if (runtimePlatform != ApplicationRuntimePlatform.Android &&
+            runtimePlatform != ApplicationRuntimePlatform.Windows &&
             backendName.Contains("Intel", StringComparison.OrdinalIgnoreCase))
         {
             return true;
@@ -1094,8 +1099,52 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
     internal static bool ShouldRecreateForSuboptimal(int suboptimalStreak) =>
         suboptimalStreak <= MaxSuboptimalStreak;
 
+    /// <summary>
+    /// True when the swapchain intentionally chose <see cref="SurfaceTransformFlagsKHR.IdentityBitKhr"/>
+    /// on a rotated panel (e.g. Android landscape on a portrait display), which causes drivers to
+    /// report <c>VK_SUBOPTIMAL_KHR</c> on every present even when the surface extent has not changed.
+    /// </summary>
+    internal static bool IsRotationOnlySuboptimal(
+        SurfaceTransformFlagsKHR currentTransform,
+        SurfaceTransformFlagsKHR preTransform) =>
+        preTransform == SurfaceTransformFlagsKHR.IdentityBitKhr && currentTransform != preTransform;
+
+    /// <summary>
+    /// Selects the swapchain image count. Mobile targets stay at <c>max(MinImageCount, 3)</c> to avoid
+    /// over-allocating 5 full-screen swapchain images on devices where <c>MinImageCount == 4</c>,
+    /// while desktop keeps <c>max(MinImageCount + 1, 3)</c> for flash-free DWM presentation.
+    /// </summary>
+    internal static uint SelectSwapchainImageCount(in SurfaceCapabilitiesKHR caps, bool isMobile)
+    {
+        uint desired = isMobile
+            ? Math.Max(caps.MinImageCount, 3u)
+            : Math.Max(caps.MinImageCount + 1, 3u);
+        if (caps.MaxImageCount > 0 && desired > caps.MaxImageCount)
+            desired = caps.MaxImageCount;
+        return Math.Max(1u, desired);
+    }
+
     private void NoteSuboptimalResult()
     {
+        if (IsRotationOnlySuboptimal(_swapchainCurrentTransform, _swapchainPreTransform)
+            && _khrSurface != null && _surface.Handle != 0)
+        {
+            _khrSurface.GetPhysicalDeviceSurfaceCapabilities(_physicalDevice, _surface, out SurfaceCapabilitiesKHR liveCaps);
+            if (liveCaps.CurrentTransform == _swapchainCurrentTransform
+                && liveCaps.CurrentExtent.Width == _swapchainExtent.Width
+                && liveCaps.CurrentExtent.Height == _swapchainExtent.Height)
+            {
+                if (_suboptimalStreak == 0)
+                {
+                    Debug.Log(
+                        $"Vulkan surface reports rotation-only SUBOPTIMAL (current={_swapchainCurrentTransform}, preTransform={_swapchainPreTransform}); keeping swapchain without recreation.");
+                }
+                _frameSawSuboptimal = true;
+                _suboptimalStreak = MaxSuboptimalStreak + 1;
+                return;
+            }
+        }
+
         _frameSawSuboptimal = true;
         _suboptimalStreak++;
         if (ShouldRecreateForSuboptimal(_suboptimalStreak))
@@ -1160,6 +1209,11 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
                     "A command buffer presentation target must be the surface active in BeginFrame(surface).");
             if (_frameCmdActive)
             {
+                // GetTexImage and cube-face reads perform their own synchronous
+                // transfer while translating. Submit the frame so far before
+                // recording timestamps or handing the new command to the translator.
+                if (commandBuffer.ReadsTexture)
+                    FlushFrameRecordingAndWait();
                 int timingSlot = BeginGpuCommandTiming(commandBuffer, _frameCmd);
                 _translator!.Translate(commandBuffer, _frameCmd, _frameCmdSamplers, _frameCmdBuffers, _frameCmdImages, _frameCmdFramebuffers, preserveUniformArena: true);
                 if (timingSlot >= 0)
@@ -1456,6 +1510,168 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
     public long DroppedGpuCommandTimings => _gpuCommandTimings.Dropped;
     public bool TryDequeueGpuCommandTiming(out GpuCommandTiming timing) => _gpuCommandTimings.TryRead(out timing);
 
+    private bool? _supportsMemoryBudgetExt;
+
+    public bool TryCaptureMemorySnapshot(out RhiMemorySnapshot snapshot)
+    {
+        snapshot = default;
+        if (!_initialized || _shutdown || _device.Handle == 0 || _physicalDevice.Handle == 0)
+            return false;
+
+        // Collect all tracked framebuffer-attached image handles to distinguish RenderTextures.
+        var rtImageIds = new HashSet<uint>();
+        foreach (var fb in _framebuffers.Values)
+        {
+            if (fb.ColorHandles != null)
+            {
+                for (int i = 0; i < fb.ColorHandles.Length; i++)
+                    if (fb.ColorHandles[i] != 0) rtImageIds.Add(fb.ColorHandles[i]);
+            }
+            if (fb.DepthHandle != 0)
+                rtImageIds.Add(fb.DepthHandle);
+        }
+
+        int capacity = _images.Count + _buffers.Count + _accelerationStructures.Count;
+        var entries = new List<RhiResourceEntry>(capacity);
+        long texBytes = 0, rtBytes = 0, bufBytes = 0, asBytes = 0;
+        int texCount = 0, rtCount = 0, bufCount = 0, asCount = 0;
+
+        foreach (var kv in _images)
+        {
+            VkImageResource img = kv.Value;
+            long bytes = RhiMemoryHelper.EstimateImageBytes(
+                img.EngineFormat, img.Type, img.Width, img.Height, img.Depth, img.MipLevels, img.SampleCount);
+            bool isRt = rtImageIds.Contains(kv.Key);
+            if (isRt) { rtBytes += bytes; rtCount++; }
+            else { texBytes += bytes; texCount++; }
+
+            entries.Add(new RhiResourceEntry(
+                kv.Key,
+                isRt ? $"RT #{kv.Key} ({img.Width}x{img.Height})" : $"Texture #{kv.Key} ({img.Type})",
+                isRt ? RhiResourceCategory.RenderTexture : RhiResourceCategory.Texture,
+                bytes,
+                (int)img.Width,
+                (int)img.Height,
+                (int)img.Depth,
+                (int)img.MipLevels,
+                (int)img.SampleCount,
+                img.EngineFormat.ToString()));
+        }
+
+        foreach (var kv in _buffers)
+        {
+            VkBufferResource buf = kv.Value;
+            long bytes = (long)buf.Size;
+            bufBytes += bytes;
+            bufCount++;
+            entries.Add(new RhiResourceEntry(
+                kv.Key,
+                $"Buffer #{kv.Key} ({buf.Type})",
+                RhiResourceCategory.Buffer,
+                bytes,
+                0, 0, 0, 0, 1,
+                buf.Dynamic ? $"{buf.Type} (Dynamic)" : buf.Type.ToString()));
+        }
+
+        foreach (var kv in _accelerationStructures)
+        {
+            VkAccelerationStructureResource accel = kv.Value;
+            long bytes = (long)(accel.ResultSizeBytes + accel.ScratchSizeBytes);
+            asBytes += bytes;
+            asCount++;
+            entries.Add(new RhiResourceEntry(
+                kv.Key,
+                $"AccelStruct #{kv.Key} ({accel.Level})",
+                RhiResourceCategory.AccelerationStructure,
+                bytes,
+                0, 0, 0, 0, 1,
+                accel.Level.ToString()));
+        }
+
+        QueryVulkanVramBudget(out long budgetBytes, out long usageBytes);
+
+        int pipelineCount = _graphicsPipelines.Count + _computePipelines.Count + _rayTracingPipelines.Count;
+        long totalTracked = texBytes + rtBytes + bufBytes + asBytes;
+        snapshot = new RhiMemorySnapshot(
+            GraphicsBackend.Vulkan,
+            _capabilities.BackendName,
+            totalTracked,
+            budgetBytes,
+            usageBytes,
+            texBytes,
+            rtBytes,
+            bufBytes,
+            asBytes,
+            texCount,
+            rtCount,
+            bufCount,
+            pipelineCount,
+            asCount,
+            entries.ToArray());
+        return true;
+    }
+
+    private void QueryVulkanVramBudget(out long budgetBytes, out long usageBytes)
+    {
+        budgetBytes = 0;
+        usageBytes = 0;
+        try
+        {
+            if (!_supportsMemoryBudgetExt.HasValue)
+            {
+                IReadOnlyList<string>? exts = _capabilities.Baseline?.DeviceExtensions;
+                bool found = false;
+                if (exts != null)
+                {
+                    for (int i = 0; i < exts.Count; i++)
+                    {
+                        if (string.Equals(exts[i], "VK_EXT_memory_budget", StringComparison.Ordinal))
+                        {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                _supportsMemoryBudgetExt = found;
+            }
+
+            if (_supportsMemoryBudgetExt.Value)
+            {
+                var budgetProps = new PhysicalDeviceMemoryBudgetPropertiesEXT
+                {
+                    SType = StructureType.PhysicalDeviceMemoryBudgetPropertiesExt,
+                };
+                var memProps2 = new PhysicalDeviceMemoryProperties2
+                {
+                    SType = StructureType.PhysicalDeviceMemoryProperties2,
+                    PNext = &budgetProps,
+                };
+                _vk.GetPhysicalDeviceMemoryProperties2(_physicalDevice, &memProps2);
+                uint heapCount = memProps2.MemoryProperties.MemoryHeapCount;
+                for (uint i = 0; i < heapCount; i++)
+                {
+                    if ((memProps2.MemoryProperties.MemoryHeaps[(int)i].Flags & MemoryHeapFlags.DeviceLocalBit) != 0)
+                    {
+                        budgetBytes += (long)budgetProps.HeapBudget[(int)i];
+                        usageBytes += (long)budgetProps.HeapUsage[(int)i];
+                    }
+                }
+                return;
+            }
+
+            _vk.GetPhysicalDeviceMemoryProperties(_physicalDevice, out PhysicalDeviceMemoryProperties memProps);
+            for (uint i = 0; i < memProps.MemoryHeapCount; i++)
+            {
+                if ((memProps.MemoryHeaps[(int)i].Flags & MemoryHeapFlags.DeviceLocalBit) != 0)
+                    budgetBytes += (long)memProps.MemoryHeaps[(int)i].Size;
+            }
+        }
+        catch
+        {
+            // Keep graceful zero fallback on restricted drivers.
+        }
+    }
+
     private int BeginGpuCommandTiming(global::XEngine.Runtime.CommandBuffer buffer, VkCommandBuffer command)
     {
         if (!buffer.CaptureGpuTiming || _timestampQueryPool.Handle == 0 || !_timestampFrameSubmitted[_currentFrame]) return -1;
@@ -1478,20 +1694,36 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
 
     // ─────────────────────── Resource helpers used by translator ───────────────────────
 
-    internal uint FindMemoryType(uint typeFilter, MemoryPropertyFlags properties)
+    internal uint FindMemoryType(uint typeFilter, MemoryPropertyFlags properties, MemoryPropertyFlags preferred = 0)
     {
         _vk.GetPhysicalDeviceMemoryProperties(_physicalDevice, out PhysicalDeviceMemoryProperties memProps);
+        return SelectMemoryType(ref memProps, typeFilter, properties, preferred);
+    }
+
+    internal static uint SelectMemoryType(ref PhysicalDeviceMemoryProperties memProps, uint typeFilter,
+        MemoryPropertyFlags required, MemoryPropertyFlags preferred)
+    {
+        uint fallback = uint.MaxValue;
         for (uint i = 0; i < memProps.MemoryTypeCount; i++)
         {
-            if ((typeFilter & (1u << (int)i)) != 0 &&
-                (memProps.MemoryTypes[(int)i].PropertyFlags & properties) == properties)
-                return i;
+            if ((typeFilter & (1u << (int)i)) == 0) continue;
+            var flags = memProps.MemoryTypes[(int)i].PropertyFlags;
+            if ((flags & required) != required) continue;
+            if ((flags & preferred) == preferred) return i;
+            if (fallback == uint.MaxValue) fallback = i;
         }
+        if (fallback != uint.MaxValue) return fallback;
         throw new InvalidOperationException("Failed to find suitable Vulkan memory type.");
     }
 
+    // Write-combined staging is suited to uploads, but a CPU read of a large
+    // image can stall for hundreds of milliseconds. Prefer cached readback
+    // memory if available. Coherency is still required for both paths.
+    private static MemoryPropertyFlags ReadbackPreference =>
+        OperatingSystem.IsWindows() || OperatingSystem.IsAndroid() ? MemoryPropertyFlags.HostCachedBit : 0;
+
     internal void CreateBuffer(ulong size, BufferUsageFlags usage, MemoryPropertyFlags memProps,
-        out Buffer buffer, out DeviceMemory memory)
+        out Buffer buffer, out DeviceMemory memory, MemoryPropertyFlags preferred = 0)
     {
         var info = new BufferCreateInfo
         {
@@ -1512,7 +1744,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
         {
             SType = StructureType.MemoryAllocateInfo,
             AllocationSize = reqs.Size,
-            MemoryTypeIndex = FindMemoryType(reqs.MemoryTypeBits, memProps),
+            MemoryTypeIndex = FindMemoryType(reqs.MemoryTypeBits, memProps, preferred),
             PNext = needsAddress ? &allocFlags : null,
         };
         AllocateDeviceMemory(in alloc, out memory, "vkAllocateMemory");
@@ -1833,6 +2065,16 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
     {
         if (length <= 0)
             return Array.Empty<byte>();
+        lock (_gate)
+        {
+            EnsureInitialized();
+            if (_frameCmdActive) FlushFrameRecordingAndWait();
+            return ReadSubmittedBuffer(resource, offset, length);
+        }
+    }
+
+    private byte[] ReadSubmittedBuffer(VkBufferResource resource, ulong offset, int length)
+    {
         if (resource.Buffer.Handle == 0)
             throw new InvalidOperationException("Vulkan buffer has been released.");
 
@@ -1841,7 +2083,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
             BufferUsageFlags.TransferDstBit,
             MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit,
             out Buffer readbackBuffer,
-            out DeviceMemory readbackMemory);
+            out DeviceMemory readbackMemory, ReadbackPreference);
         try
         {
             VkCommandBuffer commandBuffer = AllocateTransientCommandBuffer();
@@ -1898,6 +2140,18 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
 
     internal byte[] ReadTexture2D(VkImageResource resource, uint mipLevel, int bytesPerPixel)
     {
+        lock (_gate)
+        {
+            EnsureInitialized();
+            if (_frameCmdActive) FlushFrameRecordingAndWait();
+            return ReadSubmittedTexture2D(resource, mipLevel, bytesPerPixel);
+        }
+    }
+
+    // Called under _gate, after frame writes have reached the queue. Flushing
+    // from within Translate would invalidate its command buffer and its arenas.
+    internal byte[] ReadSubmittedTexture2D(VkImageResource resource, uint mipLevel, int bytesPerPixel)
+    {
         if (mipLevel >= resource.MipLevels)
             throw new ArgumentOutOfRangeException(nameof(mipLevel));
         uint width = Math.Max(1u, resource.Width >> checked((int)mipLevel));
@@ -1905,7 +2159,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
         return ReadTextureSubresource(resource, width, height, 0, mipLevel, bytesPerPixel);
     }
 
-    internal byte[] ReadTextureCubeFace(VkImageResource resource, uint face, uint mipLevel, int bytesPerPixel)
+    internal byte[] ReadSubmittedCubeFace(VkImageResource resource, uint face, uint mipLevel, int bytesPerPixel)
     {
         if (face >= 6)
             throw new ArgumentOutOfRangeException(nameof(face));
@@ -1930,7 +2184,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
             BufferUsageFlags.TransferDstBit,
             MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit,
             out Buffer readbackBuffer,
-            out DeviceMemory readbackMemory);
+            out DeviceMemory readbackMemory, ReadbackPreference);
         try
         {
             VkCommandBuffer commandBuffer = AllocateTransientCommandBuffer();
@@ -3244,7 +3498,13 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
         _vk.GetPhysicalDeviceFeatures(_physicalDevice, out PhysicalDeviceFeatures supportedFeatures);
         _vk.GetPhysicalDeviceProperties(_physicalDevice, out PhysicalDeviceProperties properties);
 
-        bool canProbeRayTracing = properties.ApiVersion >= Vk.Version12
+        bool isMobilePlatform = OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()
+            || Application.RuntimePlatform == ApplicationRuntimePlatform.HarmonyOS;
+        bool allowRayTracingProbe = !isMobilePlatform
+            || string.Equals(Environment.GetEnvironmentVariable("XENGINE_ENABLE_MOBILE_RT"), "1", StringComparison.Ordinal);
+
+        bool canProbeRayTracing = allowRayTracingProbe
+            && properties.ApiVersion >= Vk.Version12
             && availableExts.Contains("VK_KHR_deferred_host_operations")
             && availableExts.Contains("VK_KHR_acceleration_structure")
             && availableExts.Contains("VK_KHR_ray_query");
@@ -3274,7 +3534,13 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
             SType = StructureType.PhysicalDeviceRayTracingPipelineFeaturesKhr,
         };
 
-        void* probeNext = null;
+        // Slang's SV_VertexID lowering can use BaseVertex (DrawParameters).
+        // Query core 1.1 support even on devices without ray tracing.
+        var drawParameters = new PhysicalDeviceShaderDrawParametersFeatures
+        {
+            SType = StructureType.PhysicalDeviceShaderDrawParametersFeatures,
+        };
+        void* probeNext = properties.ApiVersion >= Vk.Version11 ? &drawParameters : null;
         if (deviceFaultSupported)
         {
             faultFeatures.PNext = probeNext;
@@ -3341,7 +3607,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
             RayTracingPipeline = true,
         };
 
-        void* createNext = null;
+        void* createNext = drawParameters.ShaderDrawParameters ? &drawParameters : null;
         if (deviceFaultSupported)
         {
             deviceExtList.Add("VK_EXT_device_fault");
@@ -3907,13 +4173,12 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
 
         _swapchainExtent = new Extent2D(width, height);
         SurfaceTransformFlagsKHR preTransform = SelectSwapchainPreTransform(caps);
+        _swapchainCurrentTransform = caps.CurrentTransform;
+        _swapchainPreTransform = preTransform;
 
-        // Request triple buffering (>= 3 images when the surface allows it) so Windows DWM can
-        // keep compositing the front image while the engine alternates cleanly between the other
-        // two buffers, making ImmediateKhr safe and flash-free on GPUs without MailboxKhr (Intel Arc).
-        uint imageCount = Math.Max(caps.MinImageCount + 1, 3u);
-        if (caps.MaxImageCount > 0 && imageCount > caps.MaxImageCount)
-            imageCount = caps.MaxImageCount;
+        bool isMobile = OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()
+            || Application.RuntimePlatform == ApplicationRuntimePlatform.HarmonyOS;
+        uint imageCount = SelectSwapchainImageCount(caps, isMobile);
 
         uint presentModeCount = 0;
         _khrSurface.GetPhysicalDeviceSurfacePresentModes(_physicalDevice, _surface, ref presentModeCount, null);
@@ -4333,8 +4598,19 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
                 anisotropy),
             DeviceExtensions = extensions,
         };
+        // Use one device-local heap as a bound. Multiple heaps can alias the
+        // same physical memory through different mappings, particularly on UMA.
+        _vk.GetPhysicalDeviceMemoryProperties(_physicalDevice, out PhysicalDeviceMemoryProperties memory);
+        ulong localMemory = 0;
+        for (int i = 0; i < memory.MemoryHeapCount; i++)
+        {
+            var heap = memory.MemoryHeaps[i];
+            if ((heap.Flags & MemoryHeapFlags.DeviceLocalBit) != 0)
+                localMemory = Math.Max(localMemory, heap.Size);
+        }
         _capabilities = new GraphicsDeviceCapabilities
         {
+            LocalMemoryBytes = (long)Math.Min(localMemory, (ulong)long.MaxValue),
             MaxTextureSize = (int)props.Limits.MaxImageDimension2D,
             MaxCubeMapTextureSize = (int)props.Limits.MaxImageDimensionCube,
             MaxArrayTextureLayers = (int)props.Limits.MaxImageArrayLayers,
@@ -4598,33 +4874,78 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
         Debug.Log($"[Vulkan] pipeline-cache initialized bytes={_pipelineCacheLoadedBytes} persistent={_pipelineCachePath}");
     }
 
-    private void PersistPipelineCache()
+    /// <summary>
+    /// Persists the Vulkan pipeline cache to disk if new pipelines were compiled since the last save.
+    /// Mobile hosts call this after initial scene warmup and on <c>onPause</c> so background SIGKILL
+    /// never discards compiled PSOs and forces a cold PSO storm on the next launch.
+    /// </summary>
+    public bool PersistPipelineCacheIfDirty(bool backgroundWrite = true)
+    {
+        lock (_gate)
+        {
+            return PersistPipelineCacheLocked(backgroundWrite, force: false);
+        }
+    }
+
+    private void PersistPipelineCache() => PersistPipelineCacheLocked(backgroundWrite: false, force: true);
+
+    private bool PersistPipelineCacheLocked(bool backgroundWrite, bool force)
     {
         if (_deviceLoss.IsLost || _pipelineCache.Handle == 0 || string.IsNullOrWhiteSpace(_pipelineCachePath))
-            return;
+            return false;
+        if (!force && _pipelineCreateCount <= _pipelineCacheLastPersistedCreateCount)
+            return false;
         try
         {
             nuint size = 0;
             Check(_vk.GetPipelineCacheData(_device, _pipelineCache, ref size, null),
                 "vkGetPipelineCacheData(size)");
             if (size == 0 || size > int.MaxValue)
-                return;
+                return false;
 
             byte[] data = new byte[(int)size];
             fixed (byte* dataPointer = data)
                 Check(_vk.GetPipelineCacheData(_device, _pipelineCache, ref size, dataPointer),
                     "vkGetPipelineCacheData");
-            string directory = Path.GetDirectoryName(_pipelineCachePath)!;
-            Directory.CreateDirectory(directory);
-            string temporaryPath = _pipelineCachePath + ".tmp";
-            File.WriteAllBytes(temporaryPath, data);
-            File.Move(temporaryPath, _pipelineCachePath, overwrite: true);
+
+            _pipelineCacheLastPersistedCreateCount = _pipelineCreateCount;
             _pipelineCachePersistedBytes = data.Length;
-            Debug.Log($"[Vulkan] pipeline-cache persisted bytes={_pipelineCachePersistedBytes}");
+            string cachePath = _pipelineCachePath;
+
+            if (backgroundWrite)
+            {
+                System.Threading.ThreadPool.UnsafeQueueUserWorkItem(
+                    static state => WritePipelineCacheBlob(state.Path, state.Data),
+                    (Path: cachePath, Data: data),
+                    preferLocal: false);
+            }
+            else
+            {
+                WritePipelineCacheBlob(cachePath, data);
+            }
+            return true;
         }
         catch (Exception exception)
         {
             Debug.LogWarning($"[Vulkan] pipeline cache persist failed: {exception.Message}");
+            return false;
+        }
+    }
+
+    private static void WritePipelineCacheBlob(string cachePath, byte[] data)
+    {
+        try
+        {
+            string directory = Path.GetDirectoryName(cachePath)!;
+            Directory.CreateDirectory(directory);
+            string temporaryPath = cachePath + ".tmp";
+            File.WriteAllBytes(temporaryPath, data);
+            File.Move(temporaryPath, cachePath, overwrite: true);
+            Debug.Log($"[Vulkan] pipeline-cache persisted bytes={data.Length}");
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning($"[Vulkan] pipeline cache write failed: {exception.Message}");
         }
     }
 

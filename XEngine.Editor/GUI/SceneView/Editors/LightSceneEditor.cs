@@ -22,7 +22,7 @@ public class LightSceneEditor : ISceneViewEditor
     private const string AngleHandleId = "light_angle";
 
     private Light? _light;
-    private bool _dragging;
+    private Undo.ComponentDrag? _drag;
 
     public int Priority => 10;
 
@@ -30,8 +30,9 @@ public class LightSceneEditor : ISceneViewEditor
 
     public void OnDeactivate()
     {
+        _drag?.Complete(cancel: false);
+        _drag = null;
         _light = null;
-        _dragging = false;
         Handles.Forget(RangeHandleId);
         Handles.Forget(AngleHandleId);
     }
@@ -81,16 +82,19 @@ public class LightSceneEditor : ISceneViewEditor
             return false;
         }
 
-        if (!Handles.IsScalarDragging) _dragging = false;
+        if (!Handles.IsScalarDragging && _drag != null)
+        {
+            _drag.Complete(cancel: false);
+            _drag = null;
+        }
         return hot || changed;
     }
 
-    /// <summary>One Undo entry per drag: snapshot on the first change, then leave it armed.</summary>
+    /// <summary>One Undo delta entry covering the entire drag from press to release.</summary>
     private void ArmUndo()
     {
-        if (_dragging || _light == null) return;
-        _dragging = true;
-        Undo.Snapshot(_light);
+        if (_drag is { Active: true } || _light == null) return;
+        _drag = new Undo.ComponentDrag(_light, "Edit Light");
     }
 
     public void DrawOverlay(Quill.Canvas canvas, Rect viewport) => Handles.Draw(canvas);

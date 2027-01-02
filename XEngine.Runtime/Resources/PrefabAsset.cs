@@ -18,6 +18,27 @@ public enum PrefabInstanceType
     Prefab,
     /// <summary>Produced by a model import (.obj/.fbx/...). Read-only as a whole; re-import instead.</summary>
     Model,
+    /// <summary>Prefab variant inheriting from a base prefab, model prefab, or another variant — fully editable.</summary>
+    Variant,
+}
+
+/// <summary>Classification of a prefab asset or instance source.</summary>
+public enum PrefabAssetType
+{
+    NotAPrefab = 0,
+    Regular = 1,
+    Model = 2,
+    Variant = 3,
+    MissingAsset = 4,
+}
+
+/// <summary>Connection state of a prefab instance in a scene or prefab.</summary>
+public enum PrefabInstanceStatus
+{
+    NotAPrefab = 0,
+    Connected = 1,
+    Disconnected = 2,
+    MissingAsset = 3,
 }
 
 /// <summary>
@@ -37,10 +58,30 @@ public class PrefabAsset : EngineObject
     }
 
     /// <summary>
-    /// Model imports and other non-authored prefabs are read-only as a whole: edit the source file
-    /// and re-import instead of editing the asset.
+    /// Model imports are read-only as a whole: edit the source model and re-import instead,
+    /// or create a Prefab Variant from it. Regular prefabs and variants are fully editable.
     /// </summary>
-    public bool IsReadOnly => InstanceType != PrefabInstanceType.Prefab;
+    public bool IsReadOnly => InstanceType == PrefabInstanceType.Model;
+
+    /// <summary>Base prefab asset GUID when <see cref="InstanceType"/> is <see cref="PrefabInstanceType.Variant"/>.</summary>
+    [SerializeField]
+    public Guid BasePrefabAssetId;
+
+    /// <summary>
+    /// Echo text of the sparse <see cref="PrefabVariantData"/> delta when this asset is a Prefab Variant.
+    /// Stored as text rather than an inline nested object graph so Echo <c>$id</c> reference tables in
+    /// <see cref="GameObjectData"/> and variant payloads remain completely isolated, and runtime loads
+    /// pay zero deserialization cost for editor-only variant deltas.
+    /// </summary>
+    [SerializeField]
+    public string VariantDataEcho = "";
+
+    /// <summary>In-memory editor-facing variant delta (populated at import time).</summary>
+    [SerializeIgnore]
+    public PrefabVariantData? VariantData;
+
+    /// <summary>True when this asset is a Prefab Variant referencing a base prefab.</summary>
+    public bool IsVariant => InstanceType == PrefabInstanceType.Variant && BasePrefabAssetId != Guid.Empty;
 
     /// <summary>The serialized GameObject hierarchy in Echo format.</summary>
     [SerializeField]

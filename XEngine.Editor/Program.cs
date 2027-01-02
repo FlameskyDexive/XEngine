@@ -141,6 +141,9 @@ public static class Program
     /// <summary>Optional output PNG path for <see cref="PanelScreenshotType"/>.</summary>
     public static string? PanelScreenshotOut { get; private set; }
 
+    /// <summary>Optional case-sensitive log prefix to wait for before settling a panel capture.</summary>
+    public static string? PanelScreenshotReadyPrefix { get; private set; }
+
     /// <summary>When set, select this asset (project-relative path or GUID) after the project is ready.</summary>
     public static string? SelectAssetPath { get; private set; }
 
@@ -210,9 +213,14 @@ public static class Program
     /// <summary>If set via --output arg, it builds the game into this path when built through the --build arg.</summary>
     public static string? BuildOutputPath { get; private set; }
 
+    /// <summary>If set via --build-report arg, writes the JSON BuildReport to this file after a build completes.</summary>
+    public static string? BuildReportPath { get; private set; }
+
     public static string? BuildPipelineId { get; private set; }
 
     public static DesktopGraphicsBackends? DesktopGraphicsBackendsOverride { get; private set; }
+
+    public static bool PreferWebGpu { get; private set; }
 
     public static WebSubTarget? WebSubTargetOverride { get; private set; }
 
@@ -344,6 +352,9 @@ public static class Program
 
         (["--screenshot-out"], (args) => PanelScreenshotOut = args[0], 1,
             "Output PNG path for --panel-screenshot"),
+
+        (["--screenshot-ready"], (args) => PanelScreenshotReadyPrefix = args[0], 1,
+            "Wait for a new info or success log starting with this text before settling --panel-screenshot (120s default timeout)"),
 
         (["--select-asset"], (args) => SelectAssetPath = args[0], 1,
             "Select an asset (project-relative path or GUID) after the project is ready"),
@@ -496,6 +507,9 @@ public static class Program
         (["--output", "-output", "-o"], (args) => BuildOutputPath = args[0], 1,
             "Specifies the build output path when the editor builds a project"),
 
+        (["--build-report"], (args) => BuildReportPath = args[0], 1,
+            "Writes the unified JSON BuildReport to this file path when a --buildmode build finishes"),
+
         (["--platform"], (args) =>
         {
             BuildPipelineId = NormalizeBuildPipelineId(args[0]);
@@ -507,6 +521,8 @@ public static class Program
         (["--graphics-backends"], (args) => DesktopGraphicsBackendsOverride = ParseDesktopGraphicsBackends(args[0]), 1,
             "Overrides DesktopBuildProfile.GraphicsBackends during --buildmode (comma-separated: auto|vulkan|d3d12|d3d11|metal|opengl|webgpu)"),
 
+        (["--prefer-webgpu"], (_) => PreferWebGpu = true, 0,
+            "Prefer WebGPU with native fallback on Windows/Android or WebGL2 fallback on Browser/WeChat"),
         (["--web-subtarget"], (args) => WebSubTargetOverride = ParseWebSubTarget(args[0]), 1,
             "Overrides WebBuildProfile.SubTarget during --buildmode (browser|wechat|douyin|alipay|baidu|taobao|kuaishou|qq|wechat-miniprogram)"),
 
@@ -795,7 +811,7 @@ public static class Program
         }
         if (!BuildMode &&
             (!string.IsNullOrWhiteSpace(BuildPipelineId) || !string.IsNullOrWhiteSpace(BuildProfileToken) ||
-             DesktopGraphicsBackendsOverride.HasValue ||
+             DesktopGraphicsBackendsOverride.HasValue || PreferWebGpu ||
              BuildAndRun || WebSubTargetOverride.HasValue || WebOutputModeOverride.HasValue ||
              HarmonyOSBuildOutputMode.HasValue ||
              !string.IsNullOrWhiteSpace(HarmonyOSBuildLockPath) || !string.IsNullOrWhiteSpace(HarmonyOSDeviceId) ||
@@ -830,6 +846,31 @@ public static class Program
                 webProfile.SubTarget = WebSubTargetOverride.Value;
             if (WebOutputModeOverride.HasValue)
                 webProfile.OutputMode = WebOutputModeOverride.Value;
+        }
+
+        if (PreferWebGpu)
+        {
+            switch (settings.ActivePipelineId)
+            {
+                case "xengine.web":
+                    WebBuildProfile web = settings.GetProfile<WebBuildProfile>(typeof(WebBuildPipeline));
+                    if (!XEngine.Editor.Build.Web.MiniGamePlatformRegistry.Get(web.SubTarget).AllowWebGpu)
+                        throw new InvalidOperationException($"WebGPU is unavailable for {web.SubTarget}.");
+                    web.GraphicsMode = WebGraphicsMode.WebGpuWithWebGL2Fallback;
+                    web.FeatureStrip.EnableWebGpu = true;
+                    break;
+                case "xengine.desktop":
+                    DesktopBuildProfile desktop = settings.GetProfile<DesktopBuildProfile>(typeof(DesktopBuildPipeline));
+                    if (desktop.Platform != XEngine.Editor.Projects.Settings.BuildTarget.Windows)
+                        throw new InvalidOperationException("This editor bundles wgpu-native only for Windows x64.");
+                    desktop.GraphicsBackends = DesktopGraphicsBackends.WebGPU | DesktopGraphicsBackends.Vulkan;
+                    break;
+                case "xengine.android":
+                    settings.GetProfile<AndroidBuildProfile>(typeof(AndroidBuildPipeline)).PreferWebGpu = true;
+                    break;
+                default:
+                    throw new InvalidOperationException("--prefer-webgpu requires a compatible platform.");
+            }
         }
 
         bool hasHarmonyOSOverride = HarmonyOSTargetApiSpecified || HarmonyOSTargetAbiSpecified ||
@@ -1199,19 +1240,19 @@ public static class Program
 
         if (!string.IsNullOrWhiteSpace(AndroidToolchainImportSource))
         {
-            RunAndroidToolchainImport();
+            RunAndroidToolchainCommand(RunAndroidToolchainImport);
             return;
         }
 
         if (!string.IsNullOrWhiteSpace(AndroidToolchainResolveLockPath))
         {
-            RunAndroidToolchainResolve();
+            RunAndroidToolchainCommand(RunAndroidToolchainResolve);
             return;
         }
 
         if (!string.IsNullOrWhiteSpace(AndroidToolchainVerifyLockPath))
         {
-            RunAndroidToolchainLockVerification();
+            RunAndroidToolchainCommand(RunAndroidToolchainLockVerification);
             return;
         }
 
@@ -1327,14 +1368,15 @@ public static class Program
 
         if (BuildMode)
         {
-            // A headless build has no Console panel: start the persistent editor log so every
-            // engine log entry of the run — including the errors behind a failed build — is on
-            // disk next to PlayerBuild.log.
-            Core.EditorLog.Initialize(StartupProjectPath);
-
+            // Acquire the lease before rotating the project's Editor.log. A
+            // competing build must not disturb the editor that owns the project.
+            if (!TryOpenBuildProject(StartupProjectPath, out Project project))
+            {
+                Environment.ExitCode = 1;
+                return;
+            }
+            Core.EditorLog.Initialize(project.RootPath);
             EditorRegistries.Initialize();
-
-            var project = Project.Open(StartupProjectPath, exclusive: true);
             project.SetActive();
 
             // Load user script assemblies before registry scanning
@@ -1507,6 +1549,42 @@ public static class Program
         finally
         {
             db?.Dispose();
+        }
+    }
+
+    internal static bool TryOpenBuildProject(string path, out Project project)
+    {
+        try
+        {
+            project = Project.Open(path, exclusive: true);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            project = null!;
+            bool locked = HubSession.IsLeaseConflict(ex);
+            Console.Error.WriteLine($"[Build] {ex.Message}");
+            HubSession.Emit(locked ? HubSession.LockConflict : HubSession.OpenFailed,
+                new { message = ex.Message }, locked ? HubSession.CodeProjectLocked : HubSession.CodeProjectOpenFailed);
+            return false;
+        }
+    }
+
+    // Missing SDK files, invalid locks and non-zero probe exits are actionable
+    // command failures. Preserve stderr (including MSBuild diagnostics) and
+    // the non-zero exit without registering a fatal interactive editor crash.
+    internal static void RunAndroidToolchainCommand(Action command)
+    {
+        try
+        {
+            command();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
+            or InvalidOperationException or PlatformNotSupportedException or System.ComponentModel.Win32Exception
+            or JsonException or TimeoutException)
+        {
+            Console.Error.WriteLine($"[Android] {ex.Message}");
+            Environment.ExitCode = 1;
         }
     }
 

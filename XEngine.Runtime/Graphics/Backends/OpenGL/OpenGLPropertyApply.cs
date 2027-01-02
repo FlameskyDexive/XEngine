@@ -2,7 +2,6 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
@@ -136,7 +135,7 @@ internal sealed class OpenGLPropertyApply
     /// <summary>
     /// Fast path for WebGL2 Slang programs whose scalar/vector/matrix uniforms live exclusively
     /// in std140 UBOs: binds only global UBOs and samplers, skipping all 11 scalar/matrix
-    /// ConcurrentDictionary walks and their enumerator allocations.
+    /// walking unrelated global values.
     /// </summary>
     public void ApplyGlobalTexturesAndBuffers(GraphicsProgram p, OpenGLCommandExecutor exec)
     {
@@ -327,7 +326,7 @@ internal sealed class OpenGLPropertyApply
         foreach (var kv in d) SetFloatCached(p, kv.Key, kv.Value);
     }
 
-    private void WalkFloats(ConcurrentDictionary<string, float> d, GraphicsProgram p)
+    private void WalkFloats(GlobalPropertyTable<float> d, GraphicsProgram p)
     {
         if (d.IsEmpty) return;
         foreach (var kv in d) SetFloatCached(p, kv.Key, kv.Value);
@@ -338,7 +337,7 @@ internal sealed class OpenGLPropertyApply
         foreach (var kv in d) SetIntCached(p, kv.Key, kv.Value);
     }
 
-    private void WalkInts(ConcurrentDictionary<string, int> d, GraphicsProgram p)
+    private void WalkInts(GlobalPropertyTable<int> d, GraphicsProgram p)
     {
         if (d.IsEmpty) return;
         foreach (var kv in d) SetIntCached(p, kv.Key, kv.Value);
@@ -349,7 +348,7 @@ internal sealed class OpenGLPropertyApply
         foreach (var kv in d) SetVec2Cached(p, kv.Key, kv.Value);
     }
 
-    private void WalkVec2(ConcurrentDictionary<string, Float2> d, GraphicsProgram p)
+    private void WalkVec2(GlobalPropertyTable<Float2> d, GraphicsProgram p)
     {
         if (d.IsEmpty) return;
         foreach (var kv in d) SetVec2Cached(p, kv.Key, kv.Value);
@@ -360,7 +359,7 @@ internal sealed class OpenGLPropertyApply
         foreach (var kv in d) SetVec3Cached(p, kv.Key, kv.Value);
     }
 
-    private void WalkVec3(ConcurrentDictionary<string, Float3> d, GraphicsProgram p)
+    private void WalkVec3(GlobalPropertyTable<Float3> d, GraphicsProgram p)
     {
         if (d.IsEmpty) return;
         foreach (var kv in d) SetVec3Cached(p, kv.Key, kv.Value);
@@ -371,7 +370,7 @@ internal sealed class OpenGLPropertyApply
         foreach (var kv in d) SetVec4Cached(p, kv.Key, kv.Value);
     }
 
-    private void WalkVec4(ConcurrentDictionary<string, Float4> d, GraphicsProgram p)
+    private void WalkVec4(GlobalPropertyTable<Float4> d, GraphicsProgram p)
     {
         if (d.IsEmpty) return;
         foreach (var kv in d) SetVec4Cached(p, kv.Key, kv.Value);
@@ -386,7 +385,7 @@ internal sealed class OpenGLPropertyApply
         }
     }
 
-    private void WalkColors(ConcurrentDictionary<string, Color> d, GraphicsProgram p)
+    private void WalkColors(GlobalPropertyTable<Color> d, GraphicsProgram p)
     {
         if (d.IsEmpty) return;
         foreach (var kv in d)
@@ -401,7 +400,7 @@ internal sealed class OpenGLPropertyApply
         foreach (var kv in d) { var v = kv.Value; SetMatrixCached(p, kv.Key, in v); }
     }
 
-    private void WalkMatrices(ConcurrentDictionary<string, Float4x4> d, GraphicsProgram p)
+    private void WalkMatrices(GlobalPropertyTable<Float4x4> d, GraphicsProgram p)
     {
         if (d.IsEmpty) return;
         foreach (var kv in d) { var v = kv.Value; SetMatrixCached(p, kv.Key, in v); }
@@ -418,7 +417,7 @@ internal sealed class OpenGLPropertyApply
         }
     }
 
-    private void WalkMatrixArraysNumeric(ConcurrentDictionary<string, System.Numerics.Matrix4x4[]> d, GraphicsProgram p)
+    private void WalkMatrixArraysNumeric(GlobalPropertyTable<System.Numerics.Matrix4x4[]> d, GraphicsProgram p)
     {
         if (d.IsEmpty) return;
         foreach (var kv in d)
@@ -441,7 +440,7 @@ internal sealed class OpenGLPropertyApply
         }
     }
 
-    private void WalkFloatArrays(ConcurrentDictionary<string, float[]> d, GraphicsProgram p)
+    private void WalkFloatArrays(GlobalPropertyTable<float[]> d, GraphicsProgram p)
     {
         if (d.IsEmpty) return;
         foreach (var kv in d)
@@ -464,7 +463,7 @@ internal sealed class OpenGLPropertyApply
         }
     }
 
-    private void WalkVec4Arrays(ConcurrentDictionary<string, Float4[]> d, GraphicsProgram p)
+    private void WalkVec4Arrays(GlobalPropertyTable<Float4[]> d, GraphicsProgram p)
     {
         if (d.IsEmpty) return;
         foreach (var kv in d)
@@ -487,7 +486,7 @@ internal sealed class OpenGLPropertyApply
         }
     }
 
-    private void WalkBuffers(ConcurrentDictionary<string, GraphicsBuffer> d, ConcurrentDictionary<string, uint> bindings, GraphicsProgram p, OpenGLCommandExecutor exec)
+    private void WalkBuffers(GlobalPropertyTable<GraphicsBuffer> d, GlobalPropertyTable<uint> bindings, GraphicsProgram p, OpenGLCommandExecutor exec)
     {
         if (d.IsEmpty) return;
         foreach (var kv in d)
@@ -623,7 +622,7 @@ internal sealed class OpenGLPropertyApply
         if (cube != 0) _gl.DeleteTexture(cube);
     }
 
-    private void WalkGlobalTexturesCube(ConcurrentDictionary<string, Cubemap> d, GraphicsProgram p, OpenGLCommandExecutor exec)
+    private void WalkGlobalTexturesCube(GlobalPropertyTable<Cubemap> d, GraphicsProgram p, OpenGLCommandExecutor exec)
     {
         if (d.IsEmpty) return;
         foreach (var kv in d)
@@ -634,7 +633,7 @@ internal sealed class OpenGLPropertyApply
         }
     }
 
-    private void WalkGlobalTextures(ConcurrentDictionary<string, Texture2D> d, GraphicsProgram p, OpenGLCommandExecutor exec)
+    private void WalkGlobalTextures(GlobalPropertyTable<Texture2D> d, GraphicsProgram p, OpenGLCommandExecutor exec)
     {
         if (d.IsEmpty) return;
         foreach (var kv in d)
@@ -645,7 +644,7 @@ internal sealed class OpenGLPropertyApply
         }
     }
 
-    private void WalkGlobalTextures3D(ConcurrentDictionary<string, Texture3D> d, GraphicsProgram p, OpenGLCommandExecutor exec)
+    private void WalkGlobalTextures3D(GlobalPropertyTable<Texture3D> d, GraphicsProgram p, OpenGLCommandExecutor exec)
     {
         if (d.IsEmpty) return;
         foreach (var kv in d)
@@ -656,7 +655,7 @@ internal sealed class OpenGLPropertyApply
         }
     }
 
-    private void WalkGlobalTextures2DArray(ConcurrentDictionary<string, Texture2DArray> d, GraphicsProgram p, OpenGLCommandExecutor exec)
+    private void WalkGlobalTextures2DArray(GlobalPropertyTable<Texture2DArray> d, GraphicsProgram p, OpenGLCommandExecutor exec)
     {
         if (d.IsEmpty) return;
         foreach (var kv in d)

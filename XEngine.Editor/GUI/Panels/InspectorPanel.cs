@@ -115,6 +115,7 @@ public partial class InspectorPanel : DockPanel, IScriptReloadCleanup
     // Last package asset editor that drew into the preview bar; its render resources must be
     // released on hot-reload (the editor singleton itself lives in EditorRegistries' cache).
     private Inspector.AssetImporterEditor? _customPreviewEditor;
+    private bool _pointerCapturedInInspector;
 
     // The cached inspectable is usually a scene GameObject/component (a user type), which would
     // pin the script AssemblyLoadContext across a hot-reload. Drop it before the unload.
@@ -428,6 +429,24 @@ public partial class InspectorPanel : DockPanel, IScriptReloadCleanup
 
         using (paper.Column("insp_root").Size(width, height).Enter())
         {
+            bool hovered = paper.IsParentHovered;
+            bool anyPointerDown = paper.IsPointerDown(PaperMouseBtn.Left)
+                || paper.IsPointerDown(PaperMouseBtn.Right)
+                || paper.IsPointerDown(PaperMouseBtn.Middle);
+            if (!anyPointerDown)
+                _pointerCapturedInInspector = false;
+            else if (hovered && (paper.IsPointerPressed(PaperMouseBtn.Left)
+                || paper.IsPointerPressed(PaperMouseBtn.Right)
+                || paper.IsPointerPressed(PaperMouseBtn.Middle)
+                || paper.HasPendingButtonEdge))
+                _pointerCapturedInInspector = true;
+            bool kbdInput = paper.InputString.Count > 0
+                || paper.IsKeyPressedOrRepeating(PaperKey.Backspace) || paper.IsKeyPressedOrRepeating(PaperKey.Delete)
+                || paper.IsKeyPressed(PaperKey.Enter) || paper.IsKeyPressed(PaperKey.Space)
+                || ((paper.IsKeyDown(PaperKey.LeftControl) || paper.IsKeyDown(PaperKey.RightControl))
+                    && (paper.IsKeyPressedOrRepeating(PaperKey.V) || paper.IsKeyPressedOrRepeating(PaperKey.X)));
+            using var undoGate = Undo.PushInteractiveSnapshotGate(hovered || _pointerCapturedInInspector || kbdInput);
+
             if (_debugMode && fit.AuxiliaryHeight > 0f)
                 DrawDebugBanner(paper, font, width, fit.AuxiliaryHeight);
 

@@ -45,6 +45,7 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
         _bodyPaintRegion?.Dispose();
         _bodyPaintRegion = null;
         _paintRegionPaper = null;
+        _buildPlatforms = null;
     }
 
     public override void OnClosed()
@@ -74,7 +75,6 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
 
     public static BuildSettingsPanel Instance { get; set; }
 
-    // Unity 7000 BuildProfileWindow.ShowBuildProfileWindow sets minSize to 725x400.
     public override XEngine.Vector.Float2 MinimumSize => new(725f, 400f);
 
     public class BuildStatusReport
@@ -226,7 +226,21 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
             HandleSceneDrop(paper, list);
             HeaderStrip(paper, "bp_scenes_h", Loc.Get("build.scenes_header"), font, () =>
             {
-                EditorGUI.Chip(paper, "bp_scenes_add", Loc.Get("build.add_open"), () => AddScene(EditorSceneManager.CurrentScenePath));
+                EditorGUI.Chip(paper, "bp_scenes_add", Loc.Get("build.add_open"), () =>
+                {
+                    var openScenes = EditorSceneManager.OpenScenes;
+                    bool addedAny = false;
+                    for (int idx = 0; idx < openScenes.Count; idx++)
+                    {
+                        if (!string.IsNullOrEmpty(openScenes[idx].Path))
+                        {
+                            AddScene(openScenes[idx].Path);
+                            addedAny = true;
+                        }
+                    }
+                    if (!addedAny)
+                        AddScene(EditorSceneManager.CurrentScenePath);
+                });
                 EditorGUI.Chip(paper, "bp_scenes_pick", $"{EditorIcons.Plus}  {Loc.Get("build.add_scene")}", () =>
                 {
                     Guid profileGuid = _buildSettings.ActiveProfileGuid;
@@ -329,8 +343,14 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
             using (paper.Row($"bp_sc_{sk}_sww").Width(UnitValue.Auto).Height(UnitValue.Auto).Margin(4, 4, UnitValue.StretchOne, UnitValue.StretchOne).Enter())
                 Origami.Switch(paper, $"bp_sc_{sk}_sw", scene.Enabled, v =>
                 {
+                    bool prev = scene.Enabled;
                     list.SetEnabled(idx, v);
                     list.Save();
+                    var capturedList = list;
+                    Undo.RegisterAssetAction("Toggle Build Scene Enabled",
+                        undo: () => { if (idx < capturedList.Entries.Count) { capturedList.SetEnabled(idx, prev); capturedList.Save(); } },
+                        redo: () => { if (idx < capturedList.Entries.Count) { capturedList.SetEnabled(idx, v); capturedList.Save(); } },
+                        affectsScene: false);
                 }).NoLabel().Show();
 
             paper.Box($"bp_sc_{sk}_nm").IsNotInteractable()
@@ -344,8 +364,27 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
                 .FontSize(9f).Alignment(TextAlignment.MiddleCenter)
                 .OnClick(idx, (ci, _) =>
                 {
+                    if (ci < 0 || ci >= list.Entries.Count) return;
+                    var removed = list.Entries[ci];
                     list.RemoveAt(ci);
                     list.Save();
+                    var capturedList = list;
+                    Undo.RegisterAssetAction("Remove Build Scene",
+                        undo: () =>
+                        {
+                            int insertAt = Math.Clamp(ci, 0, capturedList.Entries.Count);
+                            capturedList.Entries.Insert(insertAt, removed);
+                            capturedList.Save();
+                        },
+                        redo: () =>
+                        {
+                            if (ci < capturedList.Entries.Count && capturedList.Entries[ci].SceneGuid == removed.SceneGuid)
+                            {
+                                capturedList.RemoveAt(ci);
+                                capturedList.Save();
+                            }
+                        },
+                        affectsScene: false);
                 });
         }
     }
@@ -841,6 +880,9 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
                     v => { profile.AssetImportOverrides.MaxTextureSize = Math.Max(0, v); SaveActiveProfile(); })
                     .Min(0).Show(), separator: false);
 
+            EditorGUI.SettingsRow(paper, "bp_prof_imp_bytes", Loc.Get("buildprofile.binary_variant"), () =>
+                Origami.TextField(paper, "bp_prof_imp_bytes_v", profile.AssetImportOverrides.BinaryVariant,
+                    v => { profile.AssetImportOverrides.BinaryVariant = v; SaveActiveProfile(); }).Show(), separator: false);
             EditorGUI.SettingsToggle(paper, "bp_prof_imp_unc", Loc.Get("buildprofile.import_uncompressed"),
                 profile.AssetImportOverrides.ForceUncompressed,
                 v => { profile.AssetImportOverrides.ForceUncompressed = v; SaveActiveProfile(); }, separator: false);
@@ -895,6 +937,12 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
                     () => EditorApplication.Instance?.OpenPanel(typeof(ConsolePanel)), leftGap: 8);
                 paper.Box("bp_log_gap").Width(8).Height(1).IsNotInteractable();
             }
+
+            EditorGUI.Chip(paper, "bp_report", $"{EditorIcons.ChartBar}  Build Report", () =>
+            {
+                EditorApplication.Instance?.OpenPanel(typeof(BuildReportPanel));
+            });
+            paper.Box("bp_rep_gap").Width(8).Height(1).IsNotInteractable();
 
             if (_activeProgress is { } build)
             {

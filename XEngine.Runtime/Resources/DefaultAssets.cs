@@ -101,6 +101,8 @@ public enum DefaultShader
     PathTracing,
     /// <summary>RT-6b — Unified GPU Lightmap and L2 SH Light Probe Baker (Hardware &amp; Compute).</summary>
     LightmapBake,
+    /// <summary>Reconstruct camera velocity from depth when the prepass has a single color attachment.</summary>
+    CameraMotion,
 }
 
 /// <summary>

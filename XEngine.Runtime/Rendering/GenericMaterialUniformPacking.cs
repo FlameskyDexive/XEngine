@@ -240,7 +240,16 @@ internal static class GenericMaterialUniformPacking
     {
         // Zero the buffer first so implicit padding (not reflected as fields) and Skip ops stay zero.
         destination.Clear();
+        PackFields(plan, properties, shader, destination, textureDecodeOverrides);
+    }
 
+    /// <summary>Apply field writes to a zeroed buffer or to an immutable
+    /// material template. Padding and fields absent from the span survive.</summary>
+    [HotPath]
+    internal static unsafe void PackFields(ReadOnlySpan<GenericUniformOp> plan,
+        PropertyState? properties, Shader? shader, Span<byte> destination,
+        Dictionary<string, float>? textureDecodeOverrides = null)
+    {
         if (plan.Length == 0)
             return;
 

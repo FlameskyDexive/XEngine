@@ -26,11 +26,19 @@ public static class AssetCollector
         public Dictionary<Guid, AssetRetentionReason> RetentionReasons;
     }
 
-    // Profiles are editor inputs. Following their references would also pull in scenes
-    // and settings from other build targets. Keep the editor's own dependency graph intact.
+    // A shader include (for example) is watched for reimport, but has no
+    // player payload, even when a shipping asset depends on it. Keep the
+    // dependency graph intact for the editor. Do not infer this from an
+    // absent cache file: real import failures must still fail the build.
+    internal static bool IsTrackedWithoutAsset(AssetEntry entry) =>
+        string.Equals(entry.ImporterType, nameof(Importers.DefaultImporter), StringComparison.Ordinal);
+
+    // Profiles can also reference scenes and settings from other build targets.
     internal static HashSet<Guid> CollectPlayerDependencies(EditorAssetBackend db, IEnumerable<Guid> roots)
         => db.Dependencies.GetTransitiveDependencies(roots,
-            guid => !BuildProfileRegistry.IsProfilePath(db.GuidToPathIncludingSubAssets(guid)));
+            guid => db.GetEntry(guid) is { } entry
+                ? !IsTrackedWithoutAsset(entry) && !BuildProfileRegistry.IsProfilePath(entry.Path)
+                : !BuildProfileRegistry.IsProfilePath(db.GuidToPathIncludingSubAssets(guid)));
 
     /// <summary>
     /// Collect all assets needed for a set of scenes.
@@ -77,7 +85,7 @@ public static class AssetCollector
             // All assets
             foreach (var entry in db.GetAllEntries())
             {
-                if (entry.IsFolder || SkipScene(entry)) continue;
+                if (entry.IsFolder || IsTrackedWithoutAsset(entry) || SkipScene(entry)) continue;
                 if (BuildProfileRegistry.IsProfilePath(entry.Path)) continue;
                 allAssets.Add(entry.Guid);
                 if (entry.SubAssets != null)
@@ -89,7 +97,7 @@ public static class AssetCollector
         // Always include Resources/ folder assets regardless of dependency mode
         foreach (var entry in db.GetAllEntries())
         {
-            if (entry.IsFolder || BuildProfileRegistry.IsProfilePath(entry.Path)) continue;
+            if (entry.IsFolder || IsTrackedWithoutAsset(entry) || BuildProfileRegistry.IsProfilePath(entry.Path)) continue;
             if (IsResourcesAsset(entry.Path) && !SkipScene(entry))
             {
                 allAssets.Add(entry.Guid);

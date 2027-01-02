@@ -203,7 +203,8 @@ public class ProjectSettingsPanel : DockPanel, IScriptReloadCleanup
         var capturedEntry = entry;
         Undo.RegisterCoalescableAction($"Modify {entry.Name}",
             undo: () => ApplyJsonToEntry(capturedEntry, beforeJson),
-            redo: () => ApplyJsonToEntry(capturedEntry, afterJson));
+            redo: () => ApplyJsonToEntry(capturedEntry, afterJson),
+            affectsScene: false);
     }
 
     private static void ApplyJsonToEntry(EditorRegistries.SettingsEntry entry, string json)

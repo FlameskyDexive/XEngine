@@ -859,7 +859,69 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
 
         string uniqueName = AssetCreateMenu.FindUniqueName(absFolder, go.Name, ".prefab");
         string relPath = string.IsNullOrEmpty(destRelFolder) ? uniqueName : destRelFolder + "/" + uniqueName;
+
+        if (go.IsPrefabInstance)
+        {
+            var capturedGo = go;
+            var capturedRelPath = relPath;
+            var capturedAbsFolder = absFolder;
+            var capturedDestRel = destRelFolder;
+            Origami.Modal("Create Prefab")
+                .Width(390)
+                .Message($"'{go.Name}' is already a Prefab instance. Would you like to create a new Original Prefab or a Prefab Variant inheriting from its base?")
+                .PrimaryButton("Prefab Variant", () =>
+                {
+                    string variantUnique = AssetCreateMenu.FindUniqueName(capturedAbsFolder, capturedGo.Name + " Variant", ".prefab");
+                    string variantRel = string.IsNullOrEmpty(capturedDestRel) ? variantUnique : capturedDestRel + "/" + variantUnique;
+                    Guid created = Prefabs.PrefabUtility.CreatePrefabVariant(capturedGo, variantRel);
+                    if (created != Guid.Empty)
+                        Selection.Ping(created);
+                })
+                .Button("Original Prefab", () =>
+                {
+                    Prefabs.PrefabUtility.CreatePrefab(capturedGo, capturedRelPath);
+                })
+                .Button("Cancel", () => { })
+                .Show();
+            return;
+        }
+
         Prefabs.PrefabUtility.CreatePrefab(go, relPath);
+    }
+
+    private static bool CanCreatePrefabVariantFrom(ContentItem item, EditorAssetBackend? db)
+    {
+        if (item.IsFolder || item.IsSubAsset || item.Guid == Guid.Empty || db == null)
+            return false;
+        AssetEntry? entry = db.GetEntry(item.Guid);
+        if (entry == null || entry.IsFolder) return false;
+        return entry.ImporterType == nameof(Importers.PrefabImporter)
+            || entry.ImporterType == nameof(Importers.EditorModelImporter)
+            || entry.MainAssetType == typeof(Runtime.Resources.PrefabAsset);
+    }
+
+    private void CreatePrefabVariantFromItem(ContentItem item)
+    {
+        if (Project.Current == null || item.Guid == Guid.Empty) return;
+
+        string targetRelFolder = IsPackagesTreePath(item.RelativePath)
+            ? ""
+            : (Path.GetDirectoryName(item.RelativePath)?.Replace('\\', '/') ?? "");
+        string absFolder = string.IsNullOrEmpty(targetRelFolder)
+            ? Project.Current.AssetsPath
+            : Path.Combine(Project.Current.AssetsPath, targetRelFolder);
+        Directory.CreateDirectory(absFolder);
+
+        string baseName = Path.GetFileNameWithoutExtension(item.Name);
+        string uniqueName = AssetCreateMenu.FindUniqueName(absFolder, baseName + " Variant", ".prefab");
+        string relPath = string.IsNullOrEmpty(targetRelFolder) ? uniqueName : targetRelFolder + "/" + uniqueName;
+
+        Guid variantGuid = Prefabs.PrefabUtility.CreatePrefabVariant(item.Guid, relPath);
+        if (variantGuid != Guid.Empty)
+        {
+            InvalidateContentCache();
+            Selection.Ping(variantGuid);
+        }
     }
 
     /// <summary>
@@ -1409,12 +1471,29 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
                     enabled: favorite ? Project.Current?.FolderFavorites.CanWrite == true : CanAddFolderFavorite(item.RelativePath), icon: EditorIcons.Star);
             }
 
+            bool canCreateVariant = !isMulti && CanCreatePrefabVariantFrom(item, EditorAssetBackend.Instance);
+
             if (!isPkgTree)
             {
                 builder.Separator();
-                builder.Submenu(Loc.Get("project.create"), sub => MenuItemAttribute.BuildContextMenu(sub, "Assets/Create"), icon: EditorIcons.FileCirclePlus);
+                builder.Submenu(Loc.Get("project.create"), sub =>
+                {
+                    if (canCreateVariant)
+                    {
+                        sub.Item("Prefab Variant", () => CreatePrefabVariantFromItem(item), icon: EditorIcons.Cubes);
+                        sub.Separator();
+                    }
+                    MenuItemAttribute.BuildContextMenu(sub, "Assets/Create");
+                }, icon: EditorIcons.FileCirclePlus);
+                if (canCreateVariant)
+                    builder.Item("Create Prefab Variant", () => CreatePrefabVariantFromItem(item), icon: EditorIcons.Cubes);
                 string importFolder = item.IsFolder ? item.RelativePath : Path.GetDirectoryName(item.RelativePath)?.Replace('\\', '/') ?? "";
                 builder.Item(Loc.Get("project.import_new_asset"), () => ImportNewAsset(importFolder), icon: EditorIcons.FileArrowUp);
+            }
+            else if (canCreateVariant)
+            {
+                builder.Separator();
+                builder.Item("Create Prefab Variant", () => CreatePrefabVariantFromItem(item), icon: EditorIcons.Cubes);
             }
 
             builder.Separator();
@@ -1620,7 +1699,7 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
     /// Arrow keys move the active selection through the visible entries: ±1 horizontally,
     /// ±columns vertically in grid mode (±1 in list mode). Shift extends the range.
     /// </summary>
-    private void HandleArrowNavigation(Paper paper, List<ContentItem> entries, float width, bool isList)
+    internal void HandleArrowNavigation(Paper paper, List<ContentItem> entries, float width, bool isList)
     {
         if (entries.Count == 0) return;
         int dx = 0, dy = 0;
@@ -1629,6 +1708,7 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
         else if (paper.IsKeyPressedOrRepeating(PaperKey.Up)) dy = -1;
         else if (paper.IsKeyPressedOrRepeating(PaperKey.Down)) dy = 1;
         if (dx == 0 && dy == 0) return;
+        if (!ShortcutManager.CanHandleArrowKeys(paper, this)) return;
 
         // Column count mirrors the flex-wrap math of DrawGridView: cellSize-wide cards with a
         // 6px gap inside a 9px-margined container.

@@ -8,13 +8,13 @@
 
 [简体中文](README.md) · **English**
 
-[![Release](https://img.shields.io/badge/release-V1.2.7f1-blue?style=flat-square)](#-project-status)
+[![Release](https://img.shields.io/badge/release-V1.3.0f1-blue?style=flat-square)](#-project-status)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-11.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
 [![Language](https://img.shields.io/badge/language-C%23-239120?style=flat-square)](https://learn.microsoft.com/dotnet/csharp/)
 [![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20D3D11%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-graphics--rendering)
 
-🎉 **V1.2.7f1 (XHub 0.1.6) — officially open source under MIT, with accepted WeChat / Douyin mini-game pipelines, live CLI/MCP scene editing, and XHub resumable installs & Game Library.**
+🎉 **V1.3.0f1 (XHub 0.1.6) — introduces Virtual Geometry page streaming & Surface Cache GI (comparable to Unreal Engine 5 Nanite / Lumen), the full 14-package DOTS data-oriented stack, and 58 documented public packages.**
 
 </div>
 
@@ -41,9 +41,31 @@ of the start and win states, and results for each check. Explain any gaps.
 
 ---
 
+### 🎬 Live Rendering Demo (Paris Streets)
+
+<img src="docs/readme/paris-streets-preview.gif" width="100%" alt="XEngine Paris Streets live rendering preview — real-time GI, geometry clusters and high-detail materials" />
+
+<div align="center"><sub>XEngine Paris Streets live demo preview · 1920×1080 ultra-HD keyframes (30 frames · 192 colors) · Real-time GI, geometry clusters & high-detail materials</sub></div>
+
+> 📺 **[Watch the full 1080p60 demo video on Bilibili (BV1Ky2SzJEVA)](https://www.bilibili.com/video/BV1Ky2SzJEVA/)**
+>
+> <sub>Note: GitHub README strips external <code>&lt;iframe&gt;</code> embeds, so Bilibili links cannot play inline directly on GitHub; the HD GIF above previews the full clip — click through to watch the full 1080p60 video on Bilibili.</sub>
+
+---
+
 <img src="docs/readme/xengine-lvbu.gif" width="100%" alt="XEngine Lvbu live demo — high-resolution 3D rendering and combat" />
 
 <div align="center"><sub>XEngine live demo · High-resolution 3D rendering and character combat</sub></div>
+
+---
+
+### 🧊 DOTS Large-World Voxel Demo ([`com.xengine.dots.voxelworld`](Packages/com.xengine.dots.voxelworld/))
+
+<img src="docs/readme/dots-voxelworld-demo.gif" width="100%" alt="XEngine DOTS large-world voxel demo — 20-biome hang-glider flythrough, day/night lighting and massive ECS entities" />
+
+<div align="center"><sub>XEngine DOTS large-world voxel stress demo (Vulkan · 20-biome glider flythrough · day / sunset / moonlit lava transitions) · unmanaged <code>VoxelSlabPool</code> (99.6%+ reuse), AVX2 terrain generation &amp; 2-level frustum culling, parallel greedy meshing with 4-corner AO · up to 105M+ voxels &amp; 85k+ ECS entities at R=32 with <code>0 B/frame</code> steady-state alloc</sub></div>
+
+> 📦 **[Read `com.xengine.dots.voxelworld` docs & runner modes](Packages/com.xengine.dots.voxelworld/README.md)** · **[All 14 DOTS packages → `docs/packages.md`](docs/packages.md)**
 
 ---
 
@@ -73,7 +95,7 @@ of the start and win states, and results for each check. Explain any gaps.
 ## 🎮 What is XEngine
 
 XEngine is an **open source, MIT-licensed real-time 2D/3D engine** — runtime, editor and toolchain —
-written entirely in modern C# on .NET 11 / CoreCLR. See **[README.md](README.md)** for the full Chinese documentation and **[docs/features.md](docs/features.md)** for the module inventory.
+written entirely in modern C# on .NET 11 / CoreCLR. See **[README.md](README.md)** for the full Chinese documentation, **[docs/features.md](docs/features.md)** for the module inventory, and **[docs/packages.md](docs/packages.md)** for all 58 built-in & public optional packages with Unity ecosystem mappings.
 
 ## 🌍 Platform support
 
@@ -90,7 +112,11 @@ written entirely in modern C# on .NET 11 / CoreCLR. See **[README.md](README.md)
 
 ## 📌 Project status
 
-**V1.2.7f1 (XHub 0.1.6) — MIT open source release.** Includes runtime, editor, D3D11 fallback & hardware ray tracing pipeline, WeChat/Douyin mini-games (M1–M8), crash reporting, and XHub 0.1.6 (Game Library, rate-limit-free release feed, self-update badge, resumable installs, and Unity Hub-style per-project version switcher).
+**V1.3.0f1 (XHub 0.1.6) — MIT open source stable release.** Highlights include **Virtual Geometry page streaming & Surface Cache GI** (comparable in concept to Unreal Engine 5 Nanite & Lumen; see **[docs/world-rendering.md](docs/world-rendering.md)**), the **14-package DOTS stack** (with zero-overhead `EcsLoopHooks`, zero-alloc `delegate*` jobs, and `DOTS0001–0005` analyzers), Profiler 2.0, Memory Profiler, multi-scene `SceneManager`, Prefab Variants, headless CLI captures, and **58 public packages** (including `localsql`, `savesystem`, `tile3d`, `xtween`, `gas`, `nodeplay`, and `xgui` 0.2.1; see **[docs/packages.md](docs/packages.md)**).
+
+## 🌐 Server Framework Ecosystem
+
+- **[FlameskyDexive/ET-XEngine](https://github.com/FlameskyDexive/ET-XEngine)** — Full **ET11 server & networking framework port** for XEngine on `.NET 11`, supporting both state sync and lockstep frame sync.
 
 ## 💖 Donate
 
@@ -103,3 +129,11 @@ XEngine is a hobby project maintained in one person's spare time. Improving the 
 ## 📜 License
 
 XEngine is distributed under the **MIT License** — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## 💬 Community
+
+Join the XEngine QQ Group (**`1106962336`**):
+
+<div align="center">
+  <img src="docs/readme/qq-group.png" width="230" alt="XEngine QQ Group 1106962336" />
+</div>

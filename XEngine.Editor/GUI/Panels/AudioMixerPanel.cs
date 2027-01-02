@@ -245,23 +245,55 @@ public sealed class AudioMixerPanel : DockPanel
                     .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
 
                 // Active mute/solo get a filled primary variant; inactive stay default.
+                int groupIdx = i;
                 var muteBtn = Origami.Button(paper, $"amx_g{i}_mute", group.Mute ? "MUTE" : "Mute",
-                        () => _instance!.SetMute(i, !group.Mute))
+                        () =>
+                        {
+                            bool before = _asset!.Groups[groupIdx].Mute;
+                            bool after = !before;
+                            _instance!.SetMute(groupIdx, after);
+                            var inst = _instance;
+                            Undo.RegisterAssetAction($"Toggle Mixer Mute ({group.Name})",
+                                undo: () => inst?.SetMute(groupIdx, before),
+                                redo: () => inst?.SetMute(groupIdx, after),
+                                affectsScene: false);
+                        })
                     .Width(56).Height(RowHeight - 6);
                 if (group.Mute) muteBtn.Primary();
                 muteBtn.Show();
 
                 var soloBtn = Origami.Button(paper, $"amx_g{i}_solo", group.Solo ? "SOLO" : "Solo",
-                        () => _instance!.SetSolo(i, !group.Solo))
+                        () =>
+                        {
+                            bool before = _asset!.Groups[groupIdx].Solo;
+                            bool after = !before;
+                            _instance!.SetSolo(groupIdx, after);
+                            var inst = _instance;
+                            Undo.RegisterAssetAction($"Toggle Mixer Solo ({group.Name})",
+                                undo: () => inst?.SetSolo(groupIdx, before),
+                                redo: () => inst?.SetSolo(groupIdx, after),
+                                affectsScene: false);
+                        })
                     .Width(56).Height(RowHeight - 6);
                 if (group.Solo) soloBtn.Primary();
                 soloBtn.Show();
             }
 
             // fader writes through the instance: playing sources hear it this frame
+            int volIdx = i;
+            float currentVol = _instance.GetEffectiveVolumeDB(i);
             EditorGUI.SliderRow(paper, $"amx_g{i}_vol", $"{indent}volume dB",
-                _instance.GetEffectiveVolumeDB(i), AudioMixerMath.MinVolumeDB, AudioMixerMath.MaxVolumeDB,
-                v => _instance.SetGroupVolumeDB(i, v), format: "F1");
+                currentVol, AudioMixerMath.MinVolumeDB, AudioMixerMath.MaxVolumeDB,
+                v =>
+                {
+                    float before = _asset!.Groups[volIdx].VolumeDB;
+                    _instance!.SetGroupVolumeDB(volIdx, v);
+                    var inst = _instance;
+                    Undo.RegisterCoalescableAction($"Edit Mixer Volume ({group.Name})",
+                        undo: () => inst?.SetGroupVolumeDB(volIdx, before),
+                        redo: () => inst?.SetGroupVolumeDB(volIdx, v),
+                        affectsScene: false);
+                }, format: "F1");
 
             // live post-fader meter (peak fills the bar; rms dims underneath) — N2
             _instance.GetMetering(i, out float meterPeak, out float meterRms);
@@ -291,9 +323,31 @@ public sealed class AudioMixerPanel : DockPanel
             Origami.Button(paper, "amx_addgroup_btn", "+ Group", () =>
                 {
                     if (string.IsNullOrWhiteSpace(_newGroupName)) return;
-                    _asset.AddGroup(_newGroupName.Trim(), AudioMixer.MasterGroupName);
+                    string addedName = _newGroupName.Trim();
+                    _asset.AddGroup(addedName, AudioMixer.MasterGroupName);
                     _instance!.ForceRecompile();
                     _newGroupName = "";
+                    var assetRef = _asset;
+                    var instRef = _instance;
+                    Undo.RegisterAssetAction($"Add Mixer Group '{addedName}'",
+                        undo: () =>
+                        {
+                            for (int idx = assetRef.Groups.Count - 1; idx >= 0; idx--)
+                            {
+                                if (assetRef.Groups[idx].Name == addedName)
+                                {
+                                    assetRef.Groups.RemoveAt(idx);
+                                    break;
+                                }
+                            }
+                            instRef.ForceRecompile();
+                        },
+                        redo: () =>
+                        {
+                            assetRef.AddGroup(addedName, AudioMixer.MasterGroupName);
+                            instRef.ForceRecompile();
+                        },
+                        affectsScene: false);
                 })
                 .Width(110).Height(RowHeight - 6).Show();
         }

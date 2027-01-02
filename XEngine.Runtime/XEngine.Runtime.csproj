@@ -53,6 +53,8 @@
     <DefineConstants Condition="'$(XEngineIncludeD3D11)' == 'true'">$(DefineConstants);XENGINE_BACKEND_D3D11</DefineConstants>
     <DefineConstants Condition="'$(XEngineIncludeOpenGL)' == 'true'">$(DefineConstants);XENGINE_BACKEND_OPENGL</DefineConstants>
     <DefineConstants Condition="'$(XEngineIncludeMetal)' == 'true'">$(DefineConstants);XENGINE_BACKEND_METAL</DefineConstants>
+    <XEngineWebGpuDxgi Condition="'$(XEngineIncludeWebGPU)' == 'true' AND ($(RuntimeIdentifier.StartsWith('win-')) OR ('$(RuntimeIdentifier)' == '' AND '$(OS)' == 'Windows_NT' AND '$(IsBrowserTarget)' != 'true' AND '$(IsAndroidTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true'))">true</XEngineWebGpuDxgi>
+    <DefineConstants Condition="'$(XEngineWebGpuDxgi)' == 'true'">$(DefineConstants);XENGINE_WEBGPU_DXGI</DefineConstants>
     <DefineConstants Condition="'$(XEngineIncludeWebGPU)' == 'true'">$(DefineConstants);XENGINE_BACKEND_WEBGPU</DefineConstants>
     <DefineConstants Condition="'$(XEngineIncludeWebGL2)' == 'true'">$(DefineConstants);XENGINE_BACKEND_WEBGL2</DefineConstants>
     <DefineConstants Condition="'$(XEngineIncludeRuntimeShaderCompilers)' != 'true'">$(DefineConstants);XENGINE_OFFLINE_SHADERS_ONLY</DefineConstants>
@@ -130,7 +132,7 @@
 
     <!-- Vendored Anthology libraries (formerly external XEngine.* NuGet packages).
          Consumed as source via ProjectReference to ThirdParty/ for a self-contained build. -->
-    <ProjectReference Include="..\ThirdParty\Clay\Clay\Clay.csproj" />
+    <ProjectReference Include="..\ThirdParty\Clay\Clay\Clay.csproj" Condition="'$(IsPlayerRuntimeBuild)' != 'true'" />
     <ProjectReference Include="..\ThirdParty\Echo\Echo\Echo.csproj" />
     <!-- Echo serializer source generator: compiles [GenerateSerializer] types' ISerializable
          implementations (Transform + high-frequency built-in components), replacing per-field
@@ -147,15 +149,16 @@
     <ProjectReference Include="..\ThirdParty\Jitter2\Jitter2\Jitter2.csproj" />
 
     <!-- Explicit Silk.NET subpackages instead of the giant Silk.NET metapackage or unused OpenAL
-         native binaries (audio uses miniaudioex across all platforms). -->
-    <PackageReference Include="Silk.NET.Core" Version="2.23.0" />
+         native binaries (audio uses miniaudioex across all platforms). Browser/MiniGame builds
+         use the source-owned WebGL2SilkShim instead of the 2.74 MiB Silk.NET.OpenGL + Silk.NET.Core packages. -->
+    <PackageReference Include="Silk.NET.Core" Version="2.23.0" Condition="'$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
     <PackageReference Include="Silk.NET.Maths" Version="2.23.0" />
     <PackageReference Include="Silk.NET.GLFW" Version="2.23.0" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
     <PackageReference Include="Silk.NET.Windowing.Common" Version="2.23.0" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
     <PackageReference Include="Silk.NET.Windowing.Glfw" Version="2.23.0" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
     <PackageReference Include="Silk.NET.Input.Common" Version="2.23.0" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
     <PackageReference Include="Silk.NET.Input.Glfw" Version="2.23.0" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
-    <PackageReference Include="Silk.NET.OpenGL" Version="2.23.0" Condition="'$(XEngineIncludeOpenGL)' == 'true' OR '$(IsBrowserTarget)' == 'true'" />
+    <PackageReference Include="Silk.NET.OpenGL" Version="2.23.0" Condition="'$(XEngineIncludeOpenGL)' == 'true'" />
 
     <!-- CROSS-PLATFORM: kept when Vulkan backend is compiled in. -->
     <PackageReference Include="Silk.NET.Vulkan" Version="2.23.0" Condition="'$(XEngineIncludeVulkan)' == 'true'" />
@@ -164,7 +167,7 @@
     <!-- (3) D3D12 / D3D11 backends (Windows only). -->
     <PackageReference Include="Vortice.Direct3D12" Version="3.6.2" Condition="'$(XEngineIncludeD3D12)' == 'true'" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.6.2" Condition="'$(XEngineIncludeD3D11)' == 'true'" />
-    <PackageReference Include="Vortice.DXGI" Version="3.6.2" Condition="'$(XEngineIncludeD3D12)' == 'true' OR '$(XEngineIncludeD3D11)' == 'true'" />
+    <PackageReference Include="Vortice.DXGI" Version="3.6.2" Condition="'$(XEngineIncludeD3D12)' == 'true' OR '$(XEngineIncludeD3D11)' == 'true' OR '$(XEngineWebGpuDxgi)' == 'true'" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(XEngineIncludeVideo)' != 'true'">
@@ -172,7 +175,13 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(IsPlayerRuntimeBuild)' == 'true'">
+    <Compile Remove="AssetImporting\ClayBackedImporter.cs" />
     <Compile Remove="AssetImporting\LightmapUVGenerator.cs" />
+    <Compile Remove="AssetImporting\ModelImporter.cs" />
+    <Compile Remove="AssetImporting\ModelMeshOrderOptimizer.cs" />
+    <Compile Remove="AssetImporting\ModelNormalWeights.cs" />
+    <Compile Remove="AssetImporting\ModelSkinPalette.cs" />
+    <Compile Remove="AssetImporting\ModelTangentSpace.cs" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(XEngineIncludeVulkan)' != 'true'">
@@ -218,7 +227,7 @@
     <Compile Remove="Graphics\Backends\OpenGL\**\*.cs" />
     <Compile Remove="Graphics\Backends\D3D12\**\*.cs" />
     <Compile Remove="Graphics\Backends\D3D11\**\*.cs" />
-    <Compile Remove="Graphics\Backends\WebGPU\**\*.cs" />
+    <Compile Remove="Graphics\Backends\WebGPU\**\*.cs" Condition="'$(XEngineIncludeWebGPU)' != 'true'" />
     <Compile Remove="Graphics\Backends\WebGL2\**\*.cs" />
     <Compile Remove="Graphics\Backends\Metal\**\*.cs" />
     <Compile Remove="Graphics\RHI\Shaders\DxcShaderCompiler.cs" />
@@ -269,6 +278,50 @@
     <EmbeddedResource Remove="Assets\Defaults\icon_*.png" />
     <EmbeddedResource Remove="Assets\Defaults\grid.png" />
     <EmbeddedResource Remove="Assets\Defaults\handle_ui.png" />
+    <EmbeddedResource Remove="Assets\Defaults\Capsule.obj" />
+    <EmbeddedResource Remove="Assets\Defaults\Grid.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\FrameDebugPreview.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\LightmapBake.shader" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(XEngineIncludeRuntimeShaderCompilers)' != 'true'">
+    <EmbeddedResource Remove="Assets\Defaults\**\*.hlsl" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(IsBrowserTarget)' == 'true'">
+    <!-- Desktop ray-tracing and compute-only shaders never execute on WebGL2 / mini-games. -->
+    <EmbeddedResource Remove="Assets\Defaults\PathTracing.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\RayTracedAO.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\RayTracedGI.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\RayTracedReflections.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\RayTracedShadows.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\RayTracingDenoiser.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\RayTracingSkinning.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\RecursiveRendering.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\SurfaceCacheCompute.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\SurfaceCacheUnified.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\VirtualGeometryCull.shader" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(XEngineInclude3DAssets)' == 'false'">
+    <EmbeddedResource Remove="Assets\brdf_lut.brdf" />
+    <EmbeddedResource Remove="Assets\Defaults\Sphere.obj" />
+    <EmbeddedResource Remove="Assets\Defaults\SkyDome.obj" />
+    <EmbeddedResource Remove="Assets\Defaults\Cylinder.obj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(XEngineIncludePostProcessAssets)' == 'false'">
+    <EmbeddedResource Remove="Assets\Defaults\SMAAAreaTex.bin" />
+    <EmbeddedResource Remove="Assets\Defaults\SMAASearchTex.bin" />
+    <EmbeddedResource Remove="Assets\Defaults\SMAA.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\SMAA.glsl" />
+    <EmbeddedResource Remove="Assets\Defaults\Bloom.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\BokehDoF.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\SSGI.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\SSR.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\GTAO.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\VolumetricFog.shader" />
+    <EmbeddedResource Remove="Assets\Defaults\TAA.shader" />
   </ItemGroup>
 
   <!-- Build-time compression of raw embedded LUTs, meshes, shader text, and font files.
@@ -459,13 +512,13 @@
           CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest"
           Visible="false"
-          Condition="'$(XEngineIncludeWebGPU)' == 'true'" />
+          Condition="'$(XEngineIncludeWebGPU)' == 'true' AND '$(IsAndroidTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true'" />
     <None Include="..\ThirdParty\wgpu-native\runtimes\win-x64\native\wgpu_native.dll"
           Link="runtimes\win-x64\native\wgpu_native.dll"
           CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest"
           Visible="false"
-          Condition="'$(XEngineIncludeWebGPU)' == 'true'" />
+          Condition="'$(XEngineIncludeWebGPU)' == 'true' AND '$(IsAndroidTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true'" />
   </ItemGroup>
 
   <!-- ThirdParty multi-targeted class libraries must not inherit browser-wasm (that demands wasm-tools-net8). -->

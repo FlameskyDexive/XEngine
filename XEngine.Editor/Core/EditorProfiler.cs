@@ -45,7 +45,10 @@ public static class EditorProfiler
         CpuScopeBuffer? buffer = t_cpuScopes;
         if (buffer is null)
             return BeginCpuScopeCold(name);
-        return new CpuScope(buffer, name, Volatile.Read(ref s_cpuFrameIndex), Stopwatch.GetTimestamp());
+        ProfilerScope profScope = ProfilerFrames.CaptureEditorScopes
+            ? ProfilerFrames.Begin(buffer.ResolveEditorMarkerId(name), ProfilerCategory.Editor.Id)
+            : default;
+        return new CpuScope(buffer, name, Volatile.Read(ref s_cpuFrameIndex), Stopwatch.GetTimestamp(), profScope);
     }
 
     /// <summary>Returns the current thread's bounded scope frame summary.</summary>
@@ -130,6 +133,23 @@ public static class EditorProfiler
         if (sample.GpuFrameTimeMs.HasValue)
             capabilities |= ProfilerTelemetryCapabilities.GpuFrameTimestampSample;
 
+        long rhiBytes = 0;
+        long vramBudget = 0;
+        ProfilerMetricSource rhiSource = ProfilerMetricSource.Unavailable;
+        ProfilerMetricSource budgetSource = ProfilerMetricSource.Unavailable;
+        if (device != null && device.TryCaptureMemorySnapshot(out RhiMemorySnapshot rhiSnap))
+        {
+            rhiBytes = Math.Max(0, rhiSnap.TotalAllocatedBytes);
+            rhiSource = ProfilerMetricSource.Rhi;
+            capabilities |= ProfilerTelemetryCapabilities.RhiMemory;
+            if (rhiSnap.AdapterBudgetBytes > 0)
+            {
+                vramBudget = rhiSnap.AdapterBudgetBytes;
+                budgetSource = ProfilerMetricSource.Rhi;
+                capabilities |= ProfilerTelemetryCapabilities.AdapterVramBudget;
+            }
+        }
+
         s_lastTelemetry = new ProfilerTelemetryFrame(
             timestamp,
             ++s_nextTelemetryFrameIndex,
@@ -137,16 +157,16 @@ public static class EditorProfiler
             sample.GpuFrameTimeMs ?? 0f,
             sample.WorkingSetBytes,
             sample.ManagedHeapBytes,
-            RhiMemoryBytes: 0,
-            AdapterVramBudgetBytes: 0,
+            RhiMemoryBytes: rhiBytes,
+            AdapterVramBudgetBytes: vramBudget,
             device?.Backend ?? GraphicsBackend.Null,
             ProfilerTelemetryTarget.LocalEditor,
             capabilities,
             s_lastTelemetry.FrameIndex == 0 ? ProfilerMetricSource.Unavailable : ProfilerMetricSource.OperatingSystem,
             ProfilerMetricSource.OperatingSystem,
             ProfilerMetricSource.Runtime,
-            ProfilerMetricSource.Unavailable,
-            ProfilerMetricSource.Unavailable);
+            rhiSource,
+            budgetSource);
         return s_lastTelemetry;
     }
 
@@ -167,7 +187,10 @@ public static class EditorProfiler
     {
         var buffer = new CpuScopeBuffer();
         t_cpuScopes = buffer;
-        return new CpuScope(buffer, name, Volatile.Read(ref s_cpuFrameIndex), Stopwatch.GetTimestamp());
+        ProfilerScope profScope = ProfilerFrames.CaptureEditorScopes
+            ? ProfilerFrames.Begin(buffer.ResolveEditorMarkerId(name), ProfilerCategory.Editor.Id)
+            : default;
+        return new CpuScope(buffer, name, Volatile.Read(ref s_cpuFrameIndex), Stopwatch.GetTimestamp(), profScope);
     }
 
     private static EditorSurfaceSample SampleSurface()
@@ -200,10 +223,35 @@ public static class EditorProfiler
 
     internal sealed class CpuScopeBuffer
     {
+        private const int MarkerCacheSize = 128;
         private readonly CpuScopeSample[] _samples = new CpuScopeSample[MaxCpuScopesPerThread];
+        private readonly string?[] _markerKeys = new string?[MarkerCacheSize];
+        private readonly int[] _markerIds = new int[MarkerCacheSize];
         private long _frameIndex = long.MinValue;
         private int _count;
         private int _dropped;
+
+        [HotPath]
+        public int ResolveEditorMarkerId(string name)
+        {
+            int mask = MarkerCacheSize - 1;
+            int idx = RuntimeHelpers.GetHashCode(name) & mask;
+            for (int probe = 0; probe < 8; probe++)
+            {
+                int slot = (idx + probe) & mask;
+                string? existing = _markerKeys[slot];
+                if (ReferenceEquals(existing, name))
+                    return _markerIds[slot];
+                if (existing == null)
+                {
+                    int id = ProfilerFrames.Intern(name, ProfilerCategory.Editor.Id);
+                    _markerKeys[slot] = name;
+                    _markerIds[slot] = id;
+                    return id;
+                }
+            }
+            return ProfilerFrames.Intern(name, ProfilerCategory.Editor.Id);
+        }
 
         [HotPath]
         public void Record(string name, long frameIndex, long startedAt)
@@ -258,17 +306,23 @@ public readonly struct CpuScope : IDisposable
     private readonly string _name;
     private readonly long _frameIndex;
     private readonly long _startedAt;
+    private readonly ProfilerScope _profilerScope;
 
-    internal CpuScope(EditorProfiler.CpuScopeBuffer buffer, string name, long frameIndex, long startedAt)
+    internal CpuScope(EditorProfiler.CpuScopeBuffer buffer, string name, long frameIndex, long startedAt, ProfilerScope profilerScope)
     {
         _buffer = buffer;
         _name = name;
         _frameIndex = frameIndex;
         _startedAt = startedAt;
+        _profilerScope = profilerScope;
     }
 
     [HotPath]
-    public void Dispose() => _buffer?.Record(_name, _frameIndex, _startedAt);
+    public void Dispose()
+    {
+        _profilerScope.Dispose();
+        _buffer?.Record(_name, _frameIndex, _startedAt);
+    }
 }
 
 /// <summary>A retained CPU scope duration. Scope storage is bounded per thread and per frame.</summary>

@@ -155,6 +155,14 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
         set => SetField(ref _text, value ?? string.Empty, UIDirtyFlags.Vertices | UIDirtyFlags.Layout);
     }
 
+    [SerializeField] private bool _rightToLeft;
+    /// <summary>When true, lays out lines with right-to-left base direction (keeping embedded digits and English runs LTR).</summary>
+    public bool RightToLeft
+    {
+        get => _rightToLeft;
+        set => SetField(ref _rightToLeft, value, UIDirtyFlags.Vertices | UIDirtyFlags.Layout);
+    }
+
     [SerializeField] private TAlignment _alignment = TAlignment.CenterMiddle;
     public TAlignment Alignment
     {
@@ -975,7 +983,7 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
     private int ComputeRichSignature(FontFile fontFile, float pixelSize, float w, Color tinted, FontQuality rasterQuality, bool usePixelGrid = false, float layoutScale = 1f)
         => HashCode.Combine(_text, pixelSize, (int)rasterQuality, w,
             HashCode.Combine(usePixelGrid, layoutScale, _lineSpacing, _characterSpacing, _wordSpacing),
-            HashCode.Combine((int)_alignment, (int)_horizontalOverflow, (int)_verticalOverflow, _bestFit, tinted),
+            HashCode.Combine((int)_alignment, (int)_horizontalOverflow, (int)_verticalOverflow, _bestFit, tinted, _rightToLeft),
             HashCode.Combine(
                 System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(fontFile),
                 System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(ResolveStyleFont(_boldFont, fontFile)),
@@ -1014,6 +1022,7 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
             TabSize       = 4,
             LetterSpacing = _characterSpacing * spacingScale,
             WordSpacing   = _wordSpacing * spacingScale,
+            RightToLeft   = _rightToLeft,
         };
 
     private void BeginClippedCapture(UIFontSystem fs, UIMeshBuilder builder, GameCanvas? canvas, Rect computedRect, Float2 pivot,

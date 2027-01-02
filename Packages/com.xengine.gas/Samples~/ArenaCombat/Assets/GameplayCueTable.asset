@@ -1,0 +1,13 @@
+{
+  "$id": 1,
+  "$type": "XEngine.GAS.GameplayCueTableAsset, XEngine.GAS.Runtime",
+  "Entries": {
+    "$id": 2,
+    "$values": [
+
+    ]
+  },
+  "AssetPath": "",
+  "AssetID": "00000000-0000-0000-0000-000000000000",
+  "Name": "GameplayCueTable"
+}

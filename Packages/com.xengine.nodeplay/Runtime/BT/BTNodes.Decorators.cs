@@ -424,3 +424,69 @@ public class BTRemapper : BTDecorator
             bb.SetValue(GraphVariables[i], Aliases[i].GetValue(bb));
     }
 }
+
+/// <summary>
+/// Skill/action cooldown gate: fails immediately while cooling down; starts cooldown when the
+/// child finishes with a matching outcome (distinct from <see cref="BTFilter"/>, which always cools down).
+/// </summary>
+[NPName("Cooldown", 79)]
+[NPCategory("Decorators")]
+[NPDescription("Blocks re-entry for CooldownSeconds after the child completes with Success (or Failure if enabled).")]
+public class BTCooldown : BTDecorator
+{
+    public float CooldownSeconds = 1f;
+    public bool TriggerOnSuccess = true;
+    public bool TriggerOnFailure;
+
+    [SerializeIgnore]
+    private float _remaining;
+
+    public float CooldownRemaining => _remaining;
+    public bool IsCoolingDown => _remaining > 0f;
+
+    public void ResetCooldown() => _remaining = 0f;
+
+    internal override NPStatus Execute(NPBehaviourTreeAsset graph, NPRunner runner)
+    {
+        if (_remaining > 0f)
+        {
+            _remaining -= graph.ElapsedDelta();
+            if (_remaining > 0f)
+                return NPStatus.Failure;
+            _remaining = 0f;
+        }
+
+        if (Child is not { } child)
+            return NPStatus.Failure;
+
+        NPStatus status = graph.ExecuteNode(child, runner);
+        if (status == NPStatus.Running)
+            return NPStatus.Running;
+
+        bool start = (status is NPStatus.Success or NPStatus.Optional && TriggerOnSuccess)
+            || (status == NPStatus.Failure && TriggerOnFailure);
+        if (start && CooldownSeconds > 0f)
+            _remaining = CooldownSeconds;
+        return status;
+    }
+}
+
+/// <summary>Repeats the child while it succeeds or runs; returns Success when the child fails.</summary>
+[NPName("Repeat Until Fail", 69)]
+[NPCategory("Decorators")]
+[NPDescription("Loops the child until it returns Failure, then finishes with Success.")]
+public class BTRepeatUntilFail : BTDecorator
+{
+    internal override NPStatus Execute(NPBehaviourTreeAsset graph, NPRunner runner)
+    {
+        if (Child is not { } child)
+            return NPStatus.Success;
+
+        NPStatus status = graph.ExecuteNode(child, runner);
+        if (status == NPStatus.Failure)
+            return NPStatus.Success;
+        if (status != NPStatus.Running)
+            graph.ResetBranch(child);
+        return NPStatus.Running;
+    }
+}

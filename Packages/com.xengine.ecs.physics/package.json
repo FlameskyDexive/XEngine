@@ -1,0 +1,14 @@
+{
+  "name": "com.xengine.ecs.physics",
+  "version": "0.1.0",
+  "displayName": "XEngine ECS Physics",
+  "description": "Optional ECS physics bridge. The first backend reuses the existing XEngine Jitter2 world through this adapter contract.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "dependencies": { "com.xengine.ecs": "0.1.0", "com.xengine.mathematics": "0.1.0" },
+  "documentationUrl": "Documentation~/index.md",
+  "license": "MIT",
+  "keywords": ["xengine", "dots", "ecs", "physics", "jitter2", "bridge"]
+}

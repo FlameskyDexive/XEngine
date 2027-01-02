@@ -26,6 +26,12 @@ internal enum WGPUFeatureLevel : uint
     Core = 0x00000002,
 }
 
+internal enum WGPUFeatureName : uint
+{
+    TextureCompressionETC2 = 0x00000006,
+    TextureCompressionASTC = 0x00000007,
+}
+
 internal enum WGPUInstanceFeatureName : uint
 {
     TimedWaitAny = 0x00000001,
@@ -570,7 +576,7 @@ internal unsafe struct WGPUDeviceDescriptor
     public WGPUChainedStruct* nextInChain;
     public WGPUStringView label;
     public nuint requiredFeatureCount;
-    public uint* requiredFeatures;
+    public WGPUFeatureName* requiredFeatures;
     public WGPULimits* requiredLimits;
     public WGPUQueueDescriptor defaultQueue;
     public WGPUCallbackInfo deviceLostCallbackInfo;

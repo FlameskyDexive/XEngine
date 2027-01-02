@@ -1,0 +1,6 @@
+{
+  "name": "XEngine.Collections.Runtime",
+  "references": ["XEngine.Runtime"],
+  "includePlatforms": [], "excludePlatforms": [], "allowUnsafeCode": true,
+  "autoReferenced": false, "overrideReferences": false
+}

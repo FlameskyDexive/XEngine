@@ -8,6 +8,7 @@ using XEngine.Editor.Core;
 using XEngine.OrigamiUI.Gizmo;
 using XEngine.Runtime;
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.SceneManagement;
 using XEngine.Vector;
 
 namespace XEngine.Editor.GUI.SceneView;
@@ -55,6 +56,28 @@ internal sealed class RubberBandSelector
         Float4x4 viewProjection = camera.ProjectionMatrix * camera.ViewMatrix;
 
         _hits.Clear();
+        if (!PrefabEditingMode.IsEditing && SceneManager.SceneCount > 1)
+        {
+            for (int s = 0; s < SceneManager.SceneCount; s++)
+            {
+                Scene loaded = SceneManager.GetSceneAt(s);
+                if (loaded.IsDisposed || !loaded.IsLoaded) continue;
+                CollectMarqueeHitsInScene(loaded, viewport, viewProjection, minX, minY, maxX, maxY);
+            }
+            if (SceneManager.GetDontDestroyOnLoadScene() is { IsDisposed: false } ddol)
+                CollectMarqueeHitsInScene(ddol, viewport, viewProjection, minX, minY, maxX, maxY);
+        }
+        else
+        {
+            CollectMarqueeHitsInScene(scene, viewport, viewProjection, minX, minY, maxX, maxY);
+        }
+
+        ApplySelection(ctrl, shift);
+    }
+
+    private void CollectMarqueeHitsInScene(Scene scene, Rect viewport, Float4x4 viewProjection,
+        float minX, float minY, float maxX, float maxY)
+    {
         foreach (var go in scene.ActiveObjects)
         {
             if (go.HideFlags.HasFlag(HideFlags.Hide)) continue;
@@ -65,8 +88,6 @@ internal sealed class RubberBandSelector
             if (goMaxX < minX || goMinX > maxX || goMaxY < minY || goMinY > maxY) continue;
             _hits.Add(go);
         }
-
-        ApplySelection(ctrl, shift);
     }
 
     private void ApplySelection(bool ctrl, bool shift)

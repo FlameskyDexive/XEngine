@@ -6,6 +6,7 @@ using System.Buffers.Binary;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
+using System.Threading;
 
 namespace XEngine.Runtime.AssetBundles;
 
@@ -80,7 +81,8 @@ public readonly struct BundleHash : IEquatable<BundleHash>, IComparable<BundleHa
     public static BundleHash Compute(Stream stream) => Compute(stream, false, out _);
 
     // Validate both manifest fields in one pass over the stream, including short reads.
-    internal static BundleHash Compute(Stream stream, bool includeCrc, out uint fileCrc)
+    internal static BundleHash Compute(Stream stream, bool includeCrc, out uint fileCrc,
+        CancellationToken cancellation = default)
     {
         uint crc = Crc32Algorithm.InitialValue;
         const ulong fnvOffset = 0xcbf29ce484222325UL;
@@ -95,6 +97,7 @@ public readonly struct BundleHash : IEquatable<BundleHash>, IComparable<BundleHa
         int read;
         while ((read = stream.Read(buffer)) > 0)
         {
+            cancellation.ThrowIfCancellationRequested();
             if (includeCrc) crc = Crc32Algorithm.Append(crc, buffer[..read]);
             for (int i = 0; i < read; i++)
             {
